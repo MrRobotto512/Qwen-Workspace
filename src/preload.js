@@ -57,10 +57,11 @@ contextBridge.exposeInMainWorld('api', {
   modelProbe: (baseUrl, model, opts) => ipcRenderer.invoke('model:probe', baseUrl, model, opts),
   nodesDiagnose: (baseUrl) => ipcRenderer.invoke('nodes:diagnose', baseUrl),
   ollamaTags: () => ipcRenderer.invoke('ollama:tags'),
+  ollamaLibrary: (tag, opts) => ipcRenderer.invoke('ollama:library', tag, opts),
   ollamaPull: (model) => ipcRenderer.invoke('ollama:pull', model),
   ollamaPullCancel: (model) => ipcRenderer.invoke('ollama:pull-cancel', model),
   ollamaShow: (model) => ipcRenderer.invoke('ollama:show', model),
-  hfResolve: (repo) => ipcRenderer.invoke('hf:resolve', repo),
+  hfResolve: (repo, opts) => ipcRenderer.invoke('hf:resolve', repo, opts),
   onPullProgress: (cb) => {
     const fn = (_e, p) => cb(p);
     ipcRenderer.on('ollama:pull-progress', fn);

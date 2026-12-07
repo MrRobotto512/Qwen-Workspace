@@ -38,7 +38,9 @@ async function openModels(mode) {
   const [specs, tags] = await Promise.all([api.systemSpecs(), api.ollamaTags()]);
   state.specs = specs;
   state.tags = tags;
+  forgetMissing();
   renderModels();
+  discoverModels();
   renderOtherNodes();
   refreshNodeHealth(true).then(renderOtherNodes);
 }
@@ -75,6 +77,40 @@ function installedNames() {
   return new Set((state.tags?.models || []).map((m) => m.name));
 }
 
+// Announced models (DISCOVER_CATALOG): look for each in Ollama's library, then as a Hugging
+// Face GGUF, once per opening of Models (v0.65). Re-renders when an answer arrives.
+async function discoverModels({ fresh = false } = {}) {
+  for (const m of DISCOVER_CATALOG) {
+    const cur = state.discover[m.id];
+    if (cur?.status === 'checking' || cur?.status === 'ok') continue;
+    state.discover[m.id] = { status: 'checking' };
+    let found = null;
+    let error = null;
+    for (const tag of m.discover.tags) {
+      const r = await api.ollamaLibrary(tag, { fresh }).catch((e) => ({ status: 'error', error: cleanError(e) }));
+      if (r?.status === 'ok') {
+        found = { status: 'ok', id: r.id, sizeGB: r.sizeGB, source: 'ollama' };
+        break;
+      }
+      if (r?.status === 'error') error = r.error;
+    }
+    if (!found && m.discover.hf) {
+      const h = await api.hfResolve(m.discover.hf, { fresh }).catch(() => null);
+      if (h?.status === 'ok') found = { status: 'ok', id: h.ollamaId, sizeGB: h.sizeGB, source: 'huggingface' };
+      else if (h?.status === 'error') error = error || h.error;
+    }
+    state.discover[m.id] = found || { status: error ? 'error' : 'missing', error };
+    if (!$('#models-modal').classList.contains('hidden')) renderModels();
+  }
+}
+// A model not found last time is looked for again: forget the "missing" and "error" answers
+// (found ones stay, and a check still running is left to finish rather than started twice).
+function forgetMissing() {
+  state.discover = Object.fromEntries(Object.entries(state.discover).filter(([, d]) => d.status === 'ok' || d.status === 'checking'));
+}
+// The discovered models to list now (found, or already downloaded).
+const discoveredNow = () => discoveredModels(state.discover, [...installedNames()]);
+
 function renderModels() {
   const specs = state.specs;
   if (!specs) return;
@@ -108,6 +144,16 @@ function renderModels() {
       el('span', { class: 'grow', text: 'Without a supported GPU, local models run on the CPU and respond slowly. For faster answers, use Qwen through a cloud provider (DashScope or OpenRouter) in Settings.' }),
       el('button', { class: 'ghost', onclick: openSettings }, 'Open Settings')));
   }
+  // Announced models not found (yet): one line each, so their absence is explained.
+  for (const m of DISCOVER_CATALOG) {
+    const d = state.discover[m.id];
+    if (discoveredNow().some((x) => x.name === m.name) || !d || d.status === 'checking') continue;
+    notices.push(el('div', { class: 'notice' }, iconEl('info'),
+      el('span', { class: 'grow', text: d.status === 'missing'
+        ? `${m.name} is not in Ollama's library yet, and no Hugging Face build Ollama can pull was found. QWS looks again each time you open Models.`
+        : `Couldn't check whether ${m.name} is in Ollama's library (${d.error || 'no answer'}).` }),
+      el('button', { class: 'ghost', onclick: () => { forgetMissing(); discoverModels({ fresh: true }); renderModels(); } }, iconEl('refresh'), 'Check again')));
+  }
   $('#m-ollama').replaceChildren(...notices);
 
   $$('#m-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.modelsMode));
@@ -116,12 +162,12 @@ function renderModels() {
     notices.push(el('div', { class: 'notice' }, iconEl('info'),
       el('span', { class: 'grow', text: "YaRN stretches a model's position encoding so it can read past the 32K tokens it was trained on, up to 128K. Ollama can't switch YaRN on by itself, so these are separate downloads with YaRN built in (Unsloth's builds on Hugging Face). Qwen notes YaRN can slightly lower quality on short prompts: use these for big tasks and keep a standard model for everyday work. Tip: setting OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0 for Ollama roughly halves the memory long contexts need." })));
     $('#m-ollama').replaceChildren(...notices);
-    const { models, recommended } = recommendLongContext(specs);
+    const { models, recommended } = recommendLongContext(specs, discoveredNow());
     const sorted = [...models].sort((a, b) => (b.id === recommended?.id) - (a.id === recommended?.id) || fitOrder[b.fit] - fitOrder[a.fit] || b.rank - a.rank);
     $('#m-list').replaceChildren(...sorted.map((plan) => modelRow(longVariant(plan), plan.id === recommended?.id, false)));
     return;
   }
-  const { models, recommended, stronger } = recommendModels(specs);
+  const { models, recommended, stronger } = recommendModels(specs, discoveredNow());
   const sorted = [...models].sort((a, b) => {
     const pri = (m) => (m.id === recommended?.id ? 2 : m.id === stronger?.id ? 1 : 0);
     return pri(b) - pri(a) || fitOrder[b.fit] - fitOrder[a.fit] || b.rank - a.rank;
@@ -240,6 +286,17 @@ api.onPullProgress((p) => {
 
 async function downloadModel(m) {
   if (state.pulls.has(m.id)) return;
+  // A model that needs a newer Ollama would download and then fail to load ("unknown model
+  // architecture"): say so first.
+  // A source build reports 0.0.0: unknown, not old.
+  if (m.minOllama && state.tags?.version && state.tags.version !== '0.0.0' && CacheKeep.versionAtLeast(state.tags.version, m.minOllama) === false) {
+    toast({
+      key: `pull-${m.id}`, icon: 'alert', timeout: 30000,
+      text: `${m.name} needs Ollama ${m.minOllama} or newer; this PC has ${state.tags.version}. Update Ollama, then download it.`,
+      actions: [{ label: 'Get Ollama', primary: true, onClick: () => api.openExternal('https://ollama.com/download') }]
+    });
+    return;
+  }
   state.pulls.set(m.id, { status: 'starting', completed: 0, total: 0 });
   if (!$('#models-modal').classList.contains('hidden')) renderModels();
   flash(`Downloading ${m.id}…`);
@@ -247,7 +304,7 @@ async function downloadModel(m) {
   state.pulls.delete(m.id);
   state.tags = await api.ollamaTags();
   if (res.ok) {
-    const entry = state.specs ? recommendModels(state.specs).models.find((x) => x.id === m.id) : null;
+    const entry = state.specs ? recommendModels(state.specs, discoveredNow()).models.find((x) => x.id === m.id) : null;
     const target = m.ctx ? m : entry || m;
     toast({
       key: `pull-${m.id}`,

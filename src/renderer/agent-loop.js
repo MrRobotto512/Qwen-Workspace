@@ -2206,7 +2206,7 @@ async function pickHighPerfTarget(currentModel) {
   if (!nodes.length) return null;
   const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   const health = Object.fromEntries(results.map((r) => [r.id, r]));
-  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...MODEL_CATALOG, ...Strata.CATALOG]);
+  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG]);
   if (!pick) return null;
   return {
     nodeId: pick.node.id,

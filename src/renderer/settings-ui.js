@@ -844,7 +844,7 @@ async function pickDefaultModel() {
   if (state.settings.modelPicked || state.settings.model) return;
   let model = '';
   try {
-    const { recommended } = recommendModels(await api.systemSpecs());
+    const { recommended } = recommendModels(await api.systemSpecs(), discoveredModels(state.discover, (state.tags?.models || []).map((m) => m.name)));
     model = recommended?.id || '';
   } catch {
     /* hardware probe failed */
@@ -867,14 +867,14 @@ async function checkConnection() {
     if (found && ollama) checkContextFits();
     else state.modelInfo = null;
     if (ollama && !found) warnOnce(`missing:${state.settings.model}`, () => {
-      const known = MODEL_CATALOG.find((m) => m.id === state.settings.model);
+      const known = KNOWN_MODELS.find((m) => m.id === state.settings.model) || catalogEntryFor(state.settings.model);
       toast({
         key: 'model',
         icon: 'download',
         text: [el('b', { text: `${state.settings.model} isn't downloaded yet.` }), models.length ? ' Download it, or pick one of your installed models from the model menu.' : ' Download it, or let the app suggest a model that suits this PC.'],
         actions: [
           { label: 'Suggest a model', onClick: openModels },
-          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known || { id: state.settings.model, name: state.settings.model }) }
+          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known ? { ...known, id: state.settings.model } : { id: state.settings.model, name: state.settings.model }) }
         ]
       });
     });
