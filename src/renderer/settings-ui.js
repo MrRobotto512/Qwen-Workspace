@@ -844,7 +844,7 @@ async function pickDefaultModel() {
   if (state.settings.modelPicked || state.settings.model) return;
   let model = '';
   try {
-    const { recommended } = recommendModels(await api.systemSpecs());
+    const { recommended } = recommendModels(await api.systemSpecs(), discoveredModels(state.discover, (state.tags?.models || []).map((m) => m.name)));
     model = recommended?.id || '';
   } catch {
     /* hardware probe failed */
@@ -867,7 +867,7 @@ async function checkConnection() {
     if (found && ollama) checkContextFits();
     else state.modelInfo = null;
     if (ollama && !found) warnOnce(`missing:${state.settings.model}`, () => {
-      const known = MODEL_CATALOG.find((m) => m.id === state.settings.model);
+      const known = KNOWN_MODELS.find((m) => m.id === state.settings.model) || catalogEntryFor(state.settings.model);
       toast({
         key: 'model',
         icon: 'download',

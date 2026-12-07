@@ -34,6 +34,29 @@ const MODEL_CATALOG = [
   { id: 'qwen2.5-coder:1.5b', name: 'Qwen2.5-Coder 1.5B', sizeGB: 1, kvKB: 28, rank: 0, agent: 'Weak', note: 'Very small; quick answers only.', nativeCtx: 32768 }
 ];
 
+// Models announced but maybe not in Ollama's library yet (v0.65). They are shown only once QWS
+// has found them: in Ollama's library under one of `discover.tags` (checked each time Models
+// opens), as a Hugging Face GGUF Ollama can pull (`discover.hf`), or already downloaded.
+// Qwen4-35B-A3B (Qwen, 2026-12-04): Qwen4's hybrid linear + sparse attention keeps the cache
+// tiny and reaches 1M tokens natively; kvKB and sizeGB are estimates until Ollama's own figures
+// replace them (the library check reads the real download size). Ollama runs it from 0.40.21.
+const DISCOVER_CATALOG = [
+  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B', sizeGB: 24, kvKB: 16, moe: true, rank: 9.9, agent: 'Excellent', note: 'Qwen4, the newest Qwen generation: a mixture-of-experts model with about 3B parameters active per token, built for long agent tasks, with a very small conversation memory and a native 1M-token window. Ranked just under Qwen3-Coder 30B until a benchmark on your setup says otherwise. Reads images too. Needs Ollama 0.40.21 or newer.', nativeCtx: 1048576, minOllama: '0.40.21', family: /^qwen4(?:[-:.]|$)|qwen4-/i, discover: { tags: ['qwen4:35b-a3b', 'qwen4:35b', 'qwen4:latest'], hf: 'unsloth/Qwen4-35B-A3B-GGUF' } }
+];
+
+// The discovered entries to list: `found` maps a DISCOVER_CATALOG id to what the check found
+// ({ status: 'ok', id, sizeGB }); `installed` names downloaded models, which count as found.
+function discoveredModels(found = {}, installed = []) {
+  const out = [];
+  for (const m of DISCOVER_CATALOG) {
+    const have = (installed || []).find((n) => m.family.test(String(n).replace(/^hf\.co\/[^/]+\//i, '')));
+    const f = found[m.id];
+    if (have) out.push({ ...m, id: have, discoveredFrom: 'installed' });
+    else if (f?.status === 'ok' && f.id) out.push({ ...m, id: f.id, sizeGB: Number(f.sizeGB) > 0 ? Math.round(f.sizeGB * 10) / 10 : m.sizeGB, discoveredFrom: f.source || 'ollama' });
+  }
+  return out;
+}
+
 const CONTEXT_STEPS = [32768, 24576, 16384, 12288, 8192];
 const RUNTIME_OVERHEAD_GB = 0.8;
 
@@ -75,8 +98,8 @@ function evaluateModel(model, specs) {
 // Returns every catalog model rated for this machine, plus the two worth highlighting:
 // the best one that runs fully on the GPU with a useful context, and the most capable one
 // that still runs at a usable speed.
-function recommendModels(specs) {
-  const models = MODEL_CATALOG.map((m) => evaluateModel(m, specs));
+function recommendModels(specs, extra = []) {
+  const models = [...MODEL_CATALOG, ...(extra || [])].map((m) => evaluateModel(m, specs));
   const byRank = [...models].sort((a, b) => b.rank - a.rank);
   const fast = byRank.find((m) => m.fit === 'gpu' && m.ctx >= 16384) || byRank.find((m) => m.fit === 'gpu');
   const capable = byRank.find((m) => m.fit === 'gpu' || m.fit === 'mixed');
@@ -102,8 +125,8 @@ function planLongContext(model, specs) {
   return plan(65536, fitAt(model, specs, 65536));
 }
 
-function recommendLongContext(specs) {
-  const models = MODEL_CATALOG.map((m) => planLongContext(m, specs)).filter(Boolean);
+function recommendLongContext(specs, extra = []) {
+  const models = [...MODEL_CATALOG, ...(extra || [])].map((m) => planLongContext(m, specs)).filter(Boolean);
   const byRank = [...models].sort((a, b) => b.rank - a.rank);
   const recommended =
     byRank.find((m) => m.fit === 'gpu' && m.ctx >= 65536) || byRank.find((m) => m.fit === 'gpu') || byRank.find((m) => m.fit === 'mixed') || null;
@@ -113,7 +136,8 @@ function recommendLongContext(specs) {
 // Finds the catalog entry for an Ollama model id, including the hf.co YaRN builds.
 function catalogEntryFor(id) {
   const lower = String(id || '').toLowerCase();
-  return MODEL_CATALOG.find((m) => m.id === lower || (m.yarn && lower.startsWith(`hf.co/${m.yarn.repo.toLowerCase()}:`)));
+  return MODEL_CATALOG.find((m) => m.id === lower || (m.yarn && lower.startsWith(`hf.co/${m.yarn.repo.toLowerCase()}:`)))
+    || DISCOVER_CATALOG.find((m) => m.id === lower || m.family.test(lower.replace(/^hf\.co\/[^/]+\//, '')));
 }
 
 function describeSpecs(specs) {
@@ -133,5 +157,8 @@ function formatContext(ctx) {
   return ctx >= 1048576 ? `${+(ctx / 1048576).toFixed(1)}M` : `${Math.round(ctx / 1024)}K`;
 }
 
-const ModelsExports = { MODEL_CATALOG, memoryNeededGB, fitAt, FIT_INFO, evaluateModel, recommendModels, planLongContext, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext };
+// Every model QWS can rank, for picking among what a node has installed.
+const KNOWN_MODELS = [...MODEL_CATALOG, ...DISCOVER_CATALOG];
+
+const ModelsExports = { MODEL_CATALOG, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, memoryNeededGB, fitAt, FIT_INFO, evaluateModel, recommendModels, planLongContext, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModelsExports;

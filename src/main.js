@@ -2050,7 +2050,9 @@ ipcMain.handle('ollama:tags', async () => {
     const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return { running: false, base, error: `HTTP ${res.status}` };
     const json = await res.json();
-    return { running: true, base, models: (json.models || []).map((m) => ({ name: m.name, size: m.size, params: m.details?.parameter_size, quant: m.details?.quantization_level })) };
+    // The version gates models that need a newer Ollama (Qwen4: 0.40.21).
+    const version = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
+    return { running: true, base, version, models: (json.models || []).map((m) => ({ name: m.name, size: m.size, params: m.details?.parameter_size, quant: m.details?.quantization_level })) };
   } catch (err) {
     return { running: false, base, error: err.cause?.code || err.message };
   }
@@ -2251,14 +2253,50 @@ ipcMain.handle('ollama:show', async (_e, model) => {
   }
 });
 
+// Is a model in Ollama's library? Asks Ollama's registry for the tag's manifest, the same
+// request `ollama pull` starts with (no download). { status: 'ok', id, sizeGB } with the
+// download size from the manifest's layers, 'missing', or 'error'. Found tags are kept for the
+// session; a missing one is asked again after 10 minutes (a new model can appear any day).
+const libraryCache = new Map();
+ipcMain.handle('ollama:library', async (_e, tag, opts = {}) => {
+  const m = /^([a-z0-9][a-z0-9._-]*)(?::([a-z0-9][a-z0-9._-]*))?$/i.exec(String(tag || ''));
+  if (!m) return { status: 'error', error: 'Invalid model name' };
+  const name = m[1].toLowerCase();
+  const ver = (m[2] || 'latest').toLowerCase();
+  const id = `${name}:${ver}`;
+  const hit = libraryCache.get(id);
+  if (hit && (hit.status === 'ok' || (!opts.fresh && Date.now() - hit.at < 10 * 60_000))) return hit;
+  let result;
+  try {
+    const registry = (process.env.OLLAMA_REGISTRY || 'https://registry.ollama.ai').replace(/\/+$/, '');
+    const r = await fetch(`${registry}/v2/library/${name}/manifests/${ver}`, {
+      headers: { Accept: 'application/vnd.docker.distribution.manifest.v2+json' },
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (r.status === 404 || r.status === 401) result = { status: 'missing', id };
+    else if (!r.ok) result = { status: 'error', id, error: `Ollama's library answered HTTP ${r.status}` };
+    else {
+      const man = await r.json().catch(() => null);
+      const bytes = [...(man?.layers || []), man?.config].reduce((n, l) => n + (Number(l?.size) || 0), 0);
+      result = { status: 'ok', id: ver === 'latest' && !m[2] ? name : id, sizeGB: bytes / 1e9 };
+    }
+  } catch (err) {
+    result = { status: 'error', id, error: err.cause?.code || err.message };
+  }
+  result.at = Date.now();
+  if (result.status !== 'error') libraryCache.set(id, result);
+  return result;
+});
+
 // Finds the 4-bit GGUF in a Hugging Face repo and the name Ollama pulls it by
 // (hf.co/<repo>:<quant>). Unsharded files only; Ollama can't pull split GGUFs from hf.co.
 const hfCache = new Map();
 const QUANT_PREFERENCE = [/^Q4_K_M$/i, /^UD-Q4_K_XL$/i, /^Q4_K_S$/i, /^Q4_0$/i, /^Q5_K_M$/i, /^Q3_K_M$/i];
 
-ipcMain.handle('hf:resolve', async (_e, repo) => {
+ipcMain.handle('hf:resolve', async (_e, repo, opts = {}) => {
   if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo))) throw new Error('Invalid repository name');
-  if (hfCache.has(repo)) return hfCache.get(repo);
+  // `fresh`: ask again even after a "missing" (a repo that did not exist can appear).
+  if (hfCache.has(repo) && !(opts.fresh && hfCache.get(repo).status !== 'ok')) return hfCache.get(repo);
   let result;
   try {
     // HF_ENDPOINT is the standard way to point Hugging Face tools at a mirror.

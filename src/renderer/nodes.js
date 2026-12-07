@@ -296,6 +296,9 @@ function kvBytesPerToken(info) {
   const arch = info['general.architecture'];
   const get = (k) => info[`${arch}.${k}`];
   if (!arch || get('attention.sliding_window')) return null;
+  // Qwen4 (and Qwen3.8-Flash-Next, its preview) mix linear attention with sparse attention over
+  // a compressed index: the per-token cache is not what the formula below computes.
+  if (/^qwen4/i.test(arch)) return null;
   // Hybrid attention (Qwen3-Next, Qwen3.5/3.6): only every Nth layer is full attention and keeps
   // a KV cache; the others are linear-attention layers with a small fixed state. Counting every
   // layer would put a 256K-context model's cache at about four times its real size.

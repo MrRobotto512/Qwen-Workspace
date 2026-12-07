@@ -1,4 +1,4 @@
-/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
+/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
 'use strict';
 
 // `api` is the bridge exposed by preload.js (window.api).
@@ -59,6 +59,7 @@ const state = {
   pulls: new Map(), // model id -> { status, completed, total }
   modelsMode: 'standard', // or 'long' (YaRN builds) in the Models window
   hf: new Map(), // Hugging Face repo -> resolved YaRN build ({ status, ollamaId, sizeGB, ... })
+  discover: {}, // DISCOVER_CATALOG id -> what the library check found ({ status, id, sizeGB, source })
   modelInfo: null, // { contextLength, rope } of the model in use, from Ollama
   mcp: [], // connected MCP servers and their tools
   nodeHealth: { at: 0, byId: {} }, // Ollama node health: id -> { up, models, error }
@@ -74,7 +75,7 @@ const pastedImages = [];
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 // Model names that see images — a hint only; the model itself has the final word.
-const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma3|gemma4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|mistral-small3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama4/i;
+const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma3|gemma4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|qwen4|mistral-small3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama4/i;
 
 // ===================================================================
 // Boot

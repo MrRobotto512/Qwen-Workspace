@@ -90,6 +90,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:review
       - run: xvfb-run -a npm run test:e2e:strata
       - run: xvfb-run -a npm run test:e2e:cachekeep
+      - run: xvfb-run -a npm run test:e2e:qwen4
 
   build:
     needs: smoke
