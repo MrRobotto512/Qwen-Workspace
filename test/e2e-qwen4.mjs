@@ -34,7 +34,12 @@ const server = http.createServer((req, res) => {
   if (req.method === 'GET' && lib) {
     libraryAsks.push(`${lib[1]}:${lib[2]}`);
     if (published && lib[1] === 'qwen4' && lib[2] === '35b-a3b') {
-      return json(res, { schemaVersion: 2, config: { size: 500 }, layers: [{ size: 22_000_000_000 }, { size: 430_000_000 }, { size: 1_500 }] });
+      return json(res, { schemaVersion: 2, config: { size: 500 }, layers: [{ mediaType: 'application/vnd.ollama.image.model', size: 22_000_000_000 }, { mediaType: 'application/vnd.ollama.image.projector', size: 430_000_000 }, { mediaType: 'application/vnd.ollama.image.template', size: 1_500 }] });
+    }
+    // a qwen4:35b that answers with a page that is not a manifest must not count as found
+    if (published && lib[1] === 'qwen4' && lib[2] === '35b') {
+      res.writeHead(200, { 'Content-Type': 'text/html' });
+      return res.end('<html>proxy login</html>');
     }
     return json(res, { errors: [{ code: 'MANIFEST_UNKNOWN' }] }, 404);
   }
@@ -75,6 +80,7 @@ try {
     .catch(async () => fail(`no "not in the library yet" notice: ${await win.evaluate(() => document.querySelector('#m-ollama')?.textContent)}`));
   if ((await rows()).some((r) => /qwen4/i.test(r.id))) fail('a Qwen4 row was shown before it was found');
   if (!libraryAsks.includes('qwen4:35b-a3b')) fail(`the library was not asked for qwen4:35b-a3b: ${libraryAsks.join(', ')}`);
+  if (libraryAsks.includes('qwen4:latest')) fail('qwen4:latest was asked for (it may be another size)');
 
   // 2. published: Check again finds it, with the manifest's size
   published = true;

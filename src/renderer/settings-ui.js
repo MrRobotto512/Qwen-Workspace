@@ -874,7 +874,7 @@ async function checkConnection() {
         text: [el('b', { text: `${state.settings.model} isn't downloaded yet.` }), models.length ? ' Download it, or pick one of your installed models from the model menu.' : ' Download it, or let the app suggest a model that suits this PC.'],
         actions: [
           { label: 'Suggest a model', onClick: openModels },
-          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known || { id: state.settings.model, name: state.settings.model }) }
+          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known ? { ...known, id: state.settings.model } : { id: state.settings.model, name: state.settings.model }) }
         ]
       });
     });

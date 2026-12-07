@@ -103,9 +103,10 @@ async function discoverModels({ fresh = false } = {}) {
     if (!$('#models-modal').classList.contains('hidden')) renderModels();
   }
 }
-// A model not found last time is looked for again: forget every answer but the found ones.
+// A model not found last time is looked for again: forget the "missing" and "error" answers
+// (found ones stay, and a check still running is left to finish rather than started twice).
 function forgetMissing() {
-  state.discover = Object.fromEntries(Object.entries(state.discover).filter(([, d]) => d.status === 'ok'));
+  state.discover = Object.fromEntries(Object.entries(state.discover).filter(([, d]) => d.status === 'ok' || d.status === 'checking'));
 }
 // The discovered models to list now (found, or already downloaded).
 const discoveredNow = () => discoveredModels(state.discover, [...installedNames()]);
@@ -287,7 +288,8 @@ async function downloadModel(m) {
   if (state.pulls.has(m.id)) return;
   // A model that needs a newer Ollama would download and then fail to load ("unknown model
   // architecture"): say so first.
-  if (m.minOllama && state.tags?.version && CacheKeep.versionAtLeast(state.tags.version, m.minOllama) === false) {
+  // A source build reports 0.0.0: unknown, not old.
+  if (m.minOllama && state.tags?.version && state.tags.version !== '0.0.0' && CacheKeep.versionAtLeast(state.tags.version, m.minOllama) === false) {
     toast({
       key: `pull-${m.id}`, icon: 'alert', timeout: 30000,
       text: `${m.name} needs Ollama ${m.minOllama} or newer; this PC has ${state.tags.version}. Update Ollama, then download it.`,

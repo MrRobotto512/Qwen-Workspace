@@ -27,9 +27,18 @@ test('found as a Hugging Face GGUF, or already downloaded under any Qwen4 name',
   const hf = M.discoveredModels({ 'qwen4:35b-a3b': { status: 'ok', id: 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M', sizeGB: 21, source: 'huggingface' } }, []);
   assert.equal(hf[0].id, 'hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M');
   assert.equal(hf[0].discoveredFrom, 'huggingface');
-  const inst = M.discoveredModels({}, ['qwen3:8b', 'qwen4:latest']);
-  assert.equal(inst[0].id, 'qwen4:latest');
+  const inst = M.discoveredModels({}, ['qwen3:8b', 'qwen4:35b-a3b-q8_0']);
+  assert.equal(inst[0].id, 'qwen4:35b-a3b-q8_0');
   assert.equal(inst[0].discoveredFrom, 'installed');
+  // the tag the library check found counts when installed, whatever its name
+  assert.equal(M.discoveredModels({ 'qwen4:35b-a3b': { status: 'ok', id: 'qwen4:35b', sizeGB: 22 } }, ['qwen4:35b'])[0].discoveredFrom, 'installed');
+  // other Qwen4 sizes and look-alikes are not this entry
+  for (const n of ['qwen4:latest', 'qwen4:0.6b', 'qwen4-coder:30b', 'Qwen4.1:8b', 'myqwen4-x:1b', 'deepseek-r1-distill-qwen4-7b', 'hf.co/unsloth/Qwen4-0.6B-GGUF:Q4_K_M', 'qwen4:350b']) {
+    assert.equal(M.discoveredModels({}, [n]).length, 0, n);
+  }
+  // an installed small Qwen4 does not hide the real 35B-A3B row
+  const both = M.discoveredModels({ 'qwen4:35b-a3b': { status: 'ok', id: 'qwen4:35b-a3b', sizeGB: 22 } }, ['qwen4:0.6b']);
+  assert.equal(both[0].id, 'qwen4:35b-a3b');
   assert.equal(M.discoveredModels({}, ['hf.co/unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M'])[0].discoveredFrom, 'installed');
   // Qwen3.x and other names are not Qwen4
   assert.equal(M.discoveredModels({}, ['qwen3.6:35b-a3b', 'qwen3:4b', 'myqwen40:1b']).length, 0);
@@ -46,6 +55,7 @@ test('catalogEntryFor and KNOWN_MODELS know Qwen4 (for routing and the ⚡ node 
 
 test('Qwen4 needs Ollama 0.40.21 and its cache is not estimated with the dense formula', () => {
   assert.equal(M.DISCOVER_CATALOG[0].minOllama, '0.40.21');
+  assert.ok(!M.DISCOVER_CATALOG[0].discover.tags.includes('qwen4:latest'), ':latest may be another size');
   assert.equal(Nodes.kvBytesPerToken({ 'general.architecture': 'qwen4exp', 'qwen4exp.block_count': 48, 'qwen4exp.attention.head_count': 32, 'qwen4exp.attention.head_count_kv': 4 }), null);
   assert.ok(Nodes.kvBytesPerToken({ 'general.architecture': 'qwen3', 'qwen3.block_count': 36, 'qwen3.attention.head_count': 32, 'qwen3.attention.head_count_kv': 8, 'qwen3.attention.key_length': 128 }) > 0);
 });

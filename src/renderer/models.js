@@ -41,15 +41,17 @@ const MODEL_CATALOG = [
 // tiny and reaches 1M tokens natively; kvKB and sizeGB are estimates until Ollama's own figures
 // replace them (the library check reads the real download size). Ollama runs it from 0.40.21.
 const DISCOVER_CATALOG = [
-  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B', sizeGB: 24, kvKB: 16, moe: true, rank: 9.9, agent: 'Excellent', note: 'Qwen4, the newest Qwen generation: a mixture-of-experts model with about 3B parameters active per token, built for long agent tasks, with a very small conversation memory and a native 1M-token window. Ranked just under Qwen3-Coder 30B until a benchmark on your setup says otherwise. Reads images too. Needs Ollama 0.40.21 or newer.', nativeCtx: 1048576, minOllama: '0.40.21', family: /^qwen4(?:[-:.]|$)|qwen4-/i, discover: { tags: ['qwen4:35b-a3b', 'qwen4:35b', 'qwen4:latest'], hf: 'unsloth/Qwen4-35B-A3B-GGUF' } }
+  { id: 'qwen4:35b-a3b', name: 'Qwen4 35B-A3B', sizeGB: 24, kvKB: 16, moe: true, rank: 9.9, agent: 'Excellent', note: 'Qwen4, the newest Qwen generation: a mixture-of-experts model with about 3B parameters active per token, built for long agent tasks, with a very small conversation memory and a native 1M-token window. Ranked just under Qwen3-Coder 30B until a benchmark on your setup says otherwise. Reads images too. Needs Ollama 0.40.21 or newer.', nativeCtx: 1048576, minOllama: '0.40.21', family: /^qwen4[:-]35b(?:-a3b)?(?=$|[-:_.])/i, discover: { tags: ['qwen4:35b-a3b', 'qwen4:35b'], hf: 'unsloth/Qwen4-35B-A3B-GGUF' } }
 ];
 
 // The discovered entries to list: `found` maps a DISCOVER_CATALOG id to what the check found
 // ({ status: 'ok', id, sizeGB }); `installed` names downloaded models, which count as found.
+// `family` matches this size only (qwen4:35b-a3b, qwen4:35b-a3b-q8_0, Qwen4-35B-A3B-GGUF:…):
+// another Qwen4 size must not take this entry's rank, memory figures and note.
 function discoveredModels(found = {}, installed = []) {
   const out = [];
   for (const m of DISCOVER_CATALOG) {
-    const have = (installed || []).find((n) => m.family.test(String(n).replace(/^hf\.co\/[^/]+\//i, '')));
+    const have = (installed || []).find((n) => m.family.test(String(n).replace(/^hf\.co\/[^/]+\//i, '')) || (found[m.id]?.id && String(n) === found[m.id].id));
     const f = found[m.id];
     if (have) out.push({ ...m, id: have, discoveredFrom: 'installed' });
     else if (f?.status === 'ok' && f.id) out.push({ ...m, id: f.id, sizeGB: Number(f.sizeGB) > 0 ? Math.round(f.sizeGB * 10) / 10 : m.sizeGB, discoveredFrom: f.source || 'ollama' });

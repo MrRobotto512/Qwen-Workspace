@@ -2276,9 +2276,16 @@ ipcMain.handle('ollama:library', async (_e, tag, opts = {}) => {
     if (r.status === 404 || r.status === 401) result = { status: 'missing', id };
     else if (!r.ok) result = { status: 'error', id, error: `Ollama's library answered HTTP ${r.status}` };
     else {
+      // Only a real model manifest counts: a proxy or portal page, or a manifest list with no
+      // model layer, is an error (not cached), never "found".
       const man = await r.json().catch(() => null);
-      const bytes = [...(man?.layers || []), man?.config].reduce((n, l) => n + (Number(l?.size) || 0), 0);
-      result = { status: 'ok', id: ver === 'latest' && !m[2] ? name : id, sizeGB: bytes / 1e9 };
+      const layers = Array.isArray(man?.layers) ? man.layers : [];
+      if (!layers.some((l) => /\.model$/.test(String(l?.mediaType || '')))) {
+        result = { status: 'error', id, error: "Ollama's library sent an answer that is not a model manifest" };
+      } else {
+        const bytes = [...layers, man?.config].reduce((n, l) => n + (Number(l?.size) || 0), 0);
+        result = { status: 'ok', id: ver === 'latest' && !m[2] ? name : id, sizeGB: bytes / 1e9 };
+      }
     }
   } catch (err) {
     result = { status: 'error', id, error: err.cause?.code || err.message };
