@@ -51,25 +51,49 @@ function modelUses(model, baseUrl) {
   const s = state.settings;
   const root = (u) => CacheKeep.serverKey(u);
   const uses = [];
-  const onThisPc = !baseUrl || root(baseUrl) === root(s.baseUrl);
+  // The server the removal goes to: a node's, or the one the Models window lists (main.js
+  // ollamaBase: the configured Ollama, else this PC's default).
+  const target = root(baseUrl || localOllama());
+  const onThisPc = target === root(localOllama());
   if (Nodes.sameModel(model, s.model) && (s.provider === 'ollama' ? onThisPc || Nodes.multiNode(s) : false)) uses.push('the everyday model');
-  if (s.heavy?.enabled && Nodes.sameModel(model, s.heavy.model) && ['ollama'].includes(s.heavy.provider) && (!baseUrl || root(s.heavy.baseUrl) === root(baseUrl))) uses.push('the planner model');
+  if (s.heavy?.enabled && Nodes.sameModel(model, s.heavy.model) && s.heavy.provider === 'ollama' && root(s.heavy.baseUrl) === target) uses.push('the planner model');
   return uses;
 }
 
-// Remove a downloaded model, after asking (v0.66). `node` is a remote node, or null for this PC.
+// The Ollama the Models window lists (state.tags.base from main.js ollamaBase).
+const localOllama = () => state.tags?.base || (state.settings.provider === 'ollama' ? state.settings.baseUrl : 'http://localhost:11434');
+// What to call that server: "this PC" when it is local, else its host (it may be another PC).
+function localName() {
+  try {
+    const host = new URL(localOllama()).hostname;
+    return /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i.test(host) ? 'this PC' : host;
+  } catch {
+    return 'this PC';
+  }
+}
+
+// Remove a downloaded model, after asking (v0.66). `node` is a remote node, or null for the
+// server the Models window lists.
 async function removeModel(model, node = null) {
   const sizeGB = node ? (state.nodeHealth.byId[node.id]?.sizes?.[model] || 0) / 1e9 : (state.tags?.models || []).find((m) => m.name === model)?.size / 1e9 || 0;
   if (state.pulls.has(model) && !node) return flash(`${model} is still downloading: cancel it first`);
-  if (!confirm(removeQuestion(model, { where: node ? node.name : 'this PC', sizeGB, uses: modelUses(model, node?.baseUrl) }))) return;
+  if (!confirm(removeQuestion(model, { where: node ? node.name : localName(), sizeGB, uses: modelUses(model, node?.baseUrl) }))) return;
   const res = await api.ollamaRemove(model, node ? node.baseUrl : undefined);
   if (!res?.ok) {
     toast({ key: `rm-${model}`, icon: 'alert', text: `Couldn't remove ${model}: ${res?.error || 'no answer'}` });
     return;
   }
   flash(`Removed ${model}${node ? ` from ${node.name}` : ''}`);
-  if (node) await refreshNodeHealth(true).catch(() => {});
-  else state.tags = await api.ollamaTags();
+  if (node) {
+    // Re-check just this node (refreshNodeHealth skips everything when only This PC is
+    // enabled, which would leave the removed model listed).
+    const [h] = await api.nodesCheck([{ id: node.id, baseUrl: node.baseUrl, keyEnv: node.keyEnv }]).catch(() => []);
+    if (h) state.nodeHealth.byId[node.id] = h;
+    else {
+      const old = state.nodeHealth.byId[node.id];
+      if (old?.models) old.models = old.models.filter((x) => x !== model);
+    }
+  } else state.tags = await api.ollamaTags();
   if (!$('#models-modal').classList.contains('hidden')) {
     renderModels();
     renderOtherNodes();
@@ -90,14 +114,14 @@ function renderInstalled() {
   }
   const total = list.reduce((n, m) => n + (m.size || 0), 0) / 1e9;
   box.replaceChildren(
-    el('div', { class: 'section-title', text: `Downloaded on this PC · ${formatGB(total)}` }),
+    el('div', { class: 'section-title', text: `Downloaded on ${localName()} · ${formatGB(total)}` }),
     ...list.map((m) => {
       const uses = modelUses(m.name);
       return el('div', { class: 'mcp-item', dataset: { installed: m.name } },
         el('div', { class: 'mcp-main' },
           el('div', { class: 'mcp-name', text: m.name }),
           el('div', { class: 'mcp-sub', text: [formatGB((m.size || 0) / 1e9), m.params, m.quant, uses.length ? `in use as ${uses.join(' and ')}` : ''].filter(Boolean).join(' · ') })),
-        el('button', { class: 'icon-btn', title: `Remove ${m.name} from this PC`, disabled: state.pulls.has(m.name), onclick: () => removeModel(m.name) }, iconEl('trash')));
+        el('button', { class: 'icon-btn', title: `Remove ${m.name} from ${localName()}`, disabled: state.pulls.has(m.name), onclick: () => removeModel(m.name) }, iconEl('trash')));
     }));
 }
 
@@ -315,10 +339,10 @@ function renderModelAction(row, m, installed, inUse, highlight) {
       el('button', { class: 'ghost', onclick: () => api.ollamaPullCancel(m.id) }, 'Cancel'));
   } else if (inUse) {
     act.replaceChildren(el('button', { class: 'ghost', disabled: true }, iconEl('check'), 'In use'),
-      el('button', { class: 'icon-btn', title: `Remove ${m.id} from this PC`, onclick: () => removeModel(m.id) }, iconEl('trash')));
+      el('button', { class: 'icon-btn', title: `Remove ${m.id} from ${localName()}`, onclick: () => removeModel(m.id) }, iconEl('trash')));
   } else if (installed) {
     act.replaceChildren(el('button', { class: 'primary', onclick: () => useModel(m) }, m.ctxDetail ? `Use at ${formatContext(m.ctx)}` : 'Use'),
-      el('button', { class: 'icon-btn', title: `Remove ${m.id} from this PC`, onclick: () => removeModel(m.id) }, iconEl('trash')));
+      el('button', { class: 'icon-btn', title: `Remove ${m.id} from ${localName()}`, onclick: () => removeModel(m.id) }, iconEl('trash')));
   } else {
     act.replaceChildren(el('button', {
       class: highlight ? 'primary' : 'ghost',

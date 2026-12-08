@@ -2068,11 +2068,19 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$/;
 ipcMain.handle('ollama:remove', async (_e, model, baseUrl) => {
   const name = String(model || '').trim();
   if (!MODEL_NAME.test(name) || name.includes('..')) return { ok: false, error: 'Not a model name' };
-  if (pulls.has(name)) return { ok: false, error: `${name} is still downloading: cancel the download first.` };
-  const root = baseUrl ? String(baseUrl).trim().replace(/\/+$/, '').replace(/\/v1$/, '') : await ollamaBase();
+  const key = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '').replace('://127.0.0.1', '://localhost');
+  const local = await ollamaBase();
+  const root = baseUrl ? key(baseUrl) : local;
   if (!/^https?:\/\//.test(root)) return { ok: false, error: 'Not an http(s) node URL' };
+  // Downloads (the pulls map) only ever go to this PC's Ollama: a node elsewhere is not blocked.
+  if (pulls.has(name) && key(root) === key(local)) return { ok: false, error: `${name} is still downloading: cancel the download first.` };
   try {
-    await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, keep_alive: 0 }), signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    // Unload only a model that is loaded: the same request for an idle model would load it first.
+    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
+    if ((ps?.models || []).some((m) => norm(m.name) === norm(name) || norm(m.model) === norm(name))) {
+      await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, keep_alive: 0 }), signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    }
     const r = await fetch(`${root}/api/delete`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, name }), signal: AbortSignal.timeout(30_000) }); // `name` for Ollama before 0.5
     if (r.status === 404) return { ok: false, error: `${name} is not downloaded there (already removed?)` };
     if (!r.ok) return { ok: false, error: `Ollama answered HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}` };

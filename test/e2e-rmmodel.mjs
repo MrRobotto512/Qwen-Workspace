@@ -18,13 +18,13 @@ const fail = (msg) => {
 };
 
 const json = (res, o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
-function makeOllama(models) {
+function makeOllama(models, loaded = []) {
   const log = [];
   let failNext = false;
   const server = http.createServer((req, res) => {
     if (req.method === 'GET' && req.url === '/api/version') return json(res, { version: '0.40.21' });
     if (req.method === 'GET' && req.url === '/api/tags') return json(res, { models: models.map(([name, size]) => ({ name, size, details: { parameter_size: '', quantization_level: 'Q4_K_M' } })) });
-    if (req.method === 'GET' && req.url === '/api/ps') return json(res, { models: [] });
+    if (req.method === 'GET' && req.url === '/api/ps') return json(res, { models: loaded.filter((n) => models.some(([m]) => m === n)).map((name) => ({ name, model: name })) });
     let body = '';
     req.on('data', (d) => (body += d));
     req.on('end', () => {
@@ -49,7 +49,7 @@ function makeOllama(models) {
   });
   return { server, log, failOnce: () => { failNext = true; } };
 }
-const pc = makeOllama([['qwen3:8b', 5.2e9], ['qwen3:14b', 9.3e9], ['llama-custom:7b', 4.1e9]]);
+const pc = makeOllama([['qwen3:8b', 5.2e9], ['qwen3:14b', 9.3e9], ['llama-custom:7b', 4.1e9]], ['llama-custom:7b']);
 const alien = makeOllama([['gemma4:26b', 18e9]]);
 await Promise.all([pc.server, alien.server].map((s) => new Promise((r) => s.listen(0, '127.0.0.1', r))));
 const pcBase = `http://127.0.0.1:${pc.server.address().port}`;
@@ -112,10 +112,13 @@ try {
   // 4. the everyday model: the question says so
   await clickRemove('qwen3:8b');
   await waitGone('qwen3:8b').catch(() => fail('qwen3:8b was not removed'));
+  // qwen3:14b and qwen3:8b were not loaded: removed without an unload request (which would load them)
+  if (pc.log.some((l) => /^unload qwen3:/.test(l))) fail(`an idle model got an unload request: ${pc.log.join(' | ')}`);
   if (!/QWS uses it as the everyday model/.test(questions.at(-1) || '')) fail(`the question for the model in use: ${questions.at(-1)}`);
 
-  // 5. a remote node
-  await win.evaluate(async () => { await refreshNodeHealth(true); renderOtherNodes(); });
+  // 5. a remote node: This PC's only node is disabled meanwhile (refreshNodeHealth then skips),
+  // so the list must still update from a direct check of that node
+  await win.evaluate(async () => { await refreshNodeHealth(true); state.settings = await api.setSettings({ ollamaNodes: state.settings.ollamaNodes.map((n) => (n.id === 'alien' ? { ...n, enabled: false } : n)) }); renderOtherNodes(); });
   await win.waitForFunction(() => !!document.querySelector('#m-nodes [data-node="alien"] [data-model="gemma4:26b"] button'), null, { timeout: 10_000 })
     .catch(async () => fail(`no remove button on the node's model: ${await win.evaluate(() => document.querySelector('#m-nodes')?.textContent)}`));
   if (!/gemma4:26b · 18 GB/.test(await win.evaluate(() => document.querySelector('#m-nodes')?.textContent || ''))) fail('the node model has no size');
