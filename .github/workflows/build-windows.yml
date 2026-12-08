@@ -91,6 +91,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:strata
       - run: xvfb-run -a npm run test:e2e:cachekeep
       - run: xvfb-run -a npm run test:e2e:qwen4
+      - run: xvfb-run -a npm run test:e2e:rmmodel
 
   build:
     needs: smoke

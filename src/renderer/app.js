@@ -1,4 +1,4 @@
-/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
+/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, removeQuestion, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
 'use strict';
 
 // `api` is the bridge exposed by preload.js (window.api).

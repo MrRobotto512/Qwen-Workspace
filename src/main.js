@@ -1882,7 +1882,7 @@ ipcMain.handle('nodes:check', async (_e, nodes) => {
           .then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
         const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(8000) });
         const json = res.ok ? await res.json().catch(() => null) : null;
-        if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), version: await verP };
+        if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), sizes: Object.fromEntries(json.models.filter((m) => m.name).map((m) => [m.name, Number(m.size) || 0])), version: await verP };
         // Not Ollama: maybe LM Studio's server (the app or headless `lms daemon up`).
         const lm = await lmStudioModels(root);
         if (lm) return { id: n.id, up: true, kind: 'lmstudio', ...lm };
@@ -2059,6 +2059,28 @@ ipcMain.handle('ollama:tags', async () => {
 });
 
 const pulls = new Map();
+
+// Remove a downloaded model from an Ollama server (v0.66): Ollama's DELETE /api/delete. The
+// model is unloaded first (keep_alive 0) so its GPU memory is freed at once, not when it would
+// have expired. A model still downloading is refused: cancel the download first. `baseUrl`
+// empty means this PC's Ollama.
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$/;
+ipcMain.handle('ollama:remove', async (_e, model, baseUrl) => {
+  const name = String(model || '').trim();
+  if (!MODEL_NAME.test(name) || name.includes('..')) return { ok: false, error: 'Not a model name' };
+  if (pulls.has(name)) return { ok: false, error: `${name} is still downloading: cancel the download first.` };
+  const root = baseUrl ? String(baseUrl).trim().replace(/\/+$/, '').replace(/\/v1$/, '') : await ollamaBase();
+  if (!/^https?:\/\//.test(root)) return { ok: false, error: 'Not an http(s) node URL' };
+  try {
+    await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, keep_alive: 0 }), signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    const r = await fetch(`${root}/api/delete`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, name }), signal: AbortSignal.timeout(30_000) }); // `name` for Ollama before 0.5
+    if (r.status === 404) return { ok: false, error: `${name} is not downloaded there (already removed?)` };
+    if (!r.ok) return { ok: false, error: `Ollama answered HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}` };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.cause?.code || err.message };
+  }
+});
 
 ipcMain.handle('ollama:pull', async (event, model) => {
   const base = await ollamaBase();

@@ -159,8 +159,17 @@ function formatContext(ctx) {
   return ctx >= 1048576 ? `${+(ctx / 1048576).toFixed(1)}M` : `${Math.round(ctx / 1024)}K`;
 }
 
+// The question asked before removing a downloaded model (v0.66). `uses` lists what in QWS
+// points at it (the everyday model, the planner, a node's pinned model): it is said plainly,
+// because removing it makes those requests fail until another model is chosen.
+function removeQuestion(model, { where = 'this PC', sizeGB = 0, uses = [] } = {}) {
+  const size = sizeGB > 0 ? ` This frees about ${formatGB(sizeGB)} of disk.` : '';
+  const used = uses.length ? `\n\nQWS uses it as ${uses.join(' and ')}: pick another model afterwards, or requests to it will fail.` : '';
+  return `Remove ${model} from ${where}?${size} You can download it again later.${used}`;
+}
+
 // Every model QWS can rank, for picking among what a node has installed.
 const KNOWN_MODELS = [...MODEL_CATALOG, ...DISCOVER_CATALOG];
 
-const ModelsExports = { MODEL_CATALOG, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, memoryNeededGB, fitAt, FIT_INFO, evaluateModel, recommendModels, planLongContext, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext };
+const ModelsExports = { removeQuestion, MODEL_CATALOG, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, memoryNeededGB, fitAt, FIT_INFO, evaluateModel, recommendModels, planLongContext, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext };
 if (typeof module !== 'undefined' && module.exports) module.exports = ModelsExports;
