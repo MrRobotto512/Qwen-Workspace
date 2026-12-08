@@ -66,3 +66,9 @@ test('long-context view lists a found Qwen4 at its native 1M window', () => {
   const q4 = models.find((m) => m.id === 'qwen4:35b-a3b');
   assert.ok(q4 && q4.maxCtx === 1048576 && !q4.needsYarn);
 });
+
+test('removeQuestion: size, where, and what in QWS uses the model', () => {
+  assert.equal(M.removeQuestion('qwen3:8b', { sizeGB: 5.2 }), 'Remove qwen3:8b from this PC? This frees about 5.2 GB of disk. You can download it again later.');
+  assert.match(M.removeQuestion('gemma4:26b', { where: 'Alien', uses: ['the everyday model'] }), /from Alien\?.*QWS uses it as the everyday model: pick another model afterwards/s);
+  assert.doesNotMatch(M.removeQuestion('x:1b'), /frees/);
+});

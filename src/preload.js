@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('api', {
   modelProbe: (baseUrl, model, opts) => ipcRenderer.invoke('model:probe', baseUrl, model, opts),
   nodesDiagnose: (baseUrl) => ipcRenderer.invoke('nodes:diagnose', baseUrl),
   ollamaTags: () => ipcRenderer.invoke('ollama:tags'),
+  ollamaRemove: (model, baseUrl) => ipcRenderer.invoke('ollama:remove', model, baseUrl),
   ollamaLibrary: (tag, opts) => ipcRenderer.invoke('ollama:library', tag, opts),
   ollamaPull: (model) => ipcRenderer.invoke('ollama:pull', model),
   ollamaPullCancel: (model) => ipcRenderer.invoke('ollama:pull-cancel', model),
