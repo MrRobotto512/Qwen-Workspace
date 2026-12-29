@@ -67,7 +67,7 @@ function triage(c) {
   const spill = log.find((e) => e.kind === 'notice' && /partly on the CPU|part of it (?:will|would) run on the CPU|runs on the CPU/.test(e.text || ''));
   const escalations = log.filter((e) => e.kind === 'escalate');
   const loops = responses.filter((e) => e.aborted && e.by === 'loop').length;
-  const stepLimit = display.some((d) => d.t === 'error' && /stopped after \d+ steps/.test(d.text || '')) || errors.some((t) => /stopped after \d+ steps/.test(t));
+  const stepLimit = display.some((d) => d.t === 'error' && /stopped after \d+ steps|worked for \d+ steps/.test(d.text || '')) || errors.some((t) => /stopped after \d+ steps|worked for \d+ steps/.test(t));
   const lastResponse = responses[responses.length - 1];
   const lastErr = [...modelErrors, ...errors].pop() || '';
   const lastTool = log.filter((e) => e.kind === 'tool').pop();
