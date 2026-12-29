@@ -2489,6 +2489,13 @@ async function runConversationInner(c) {
   c.userMemorySnap = state.userMemory || '';
   const useTools = state.settings.agentMode && !!state.ws;
   const maxSteps = Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS);
+  // The limit grows while the steps keep making new changes (stepbudget.js, v0.67).
+  const budget = StepBudget.create(maxSteps);
+  const workSeen = new Set(); // call signature + result fingerprint of each step's work this run
+  let stepRecorded = false; // the step that just ran reached the bottom of the loop and was recorded
+  // Is the model the steps run on billed per token? Taken from the step that just ran (the next
+  // one usually runs on the same model); before the first step, from the main settings.
+  let stepPaid = isPaidTarget(state.settings.provider, state.settings.baseUrl, state.settings.model);
   const seen = new Map(); // call signature -> first step it ran
   let stall = 0; // consecutive rounds with no real progress
   let escalateNext = false; // run the next turn on the heavy model to break an impasse
@@ -2599,8 +2606,21 @@ async function runConversationInner(c) {
       renderNotice(c, item);
     }
   };
-  for (let step = 0; step < maxSteps; step++) {
+  for (let step = 0; step < budget.limit; step++) {
     if (c.stopRequested) return false;
+    if (step > 0) {
+      // A step that ended early (a nudge, a retry, a reasoning loop cut off) did no new work.
+      if (!stepRecorded) StepBudget.record(budget, {});
+      stepRecorded = false;
+      // Before the steer is drained, so a message the user sent lands after a finish-now reminder.
+      const verdict = StepBudget.check(budget, step - 1, stall, { paid: stepPaid, capReached: !c.capApproved && Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD) });
+      if (verdict === 'extend') {
+        DebugLog.add(c, 'notice', { text: `step limit raised to ${budget.limit} (recent steps made new changes)` });
+        if (budget.extensions === 1) note(StepBudget.extendText(budget));
+      } else if (verdict === 'last') {
+        c.history.push({ role: 'user', content: '<system-reminder>\nThis is your last step. Finish now: summarize what you did and what remains for the user, in plain text with no tool call.\n</system-reminder>' });
+      }
+    }
     if (drainSteer(c)) {
       stall = 0; // the user just changed direction; earlier no-progress rounds don't count
       note('Your message reached Qwen.');
@@ -2796,6 +2816,7 @@ async function runConversationInner(c) {
     }
     // A planning turn, or a retry after a reply cut off at the limit, gets room to answer.
     const stepProv = override?.provider || state.settings.provider;
+    stepPaid = isPaidTarget(stepProv, override?.provider ? override.baseUrl : state.settings.baseUrl, override?.model || state.settings.model);
     if ((planTurn || architectTurn || bigBudgetNext) && !['ollama', 'lmstudio', 'openai-local'].includes(stepProv)) {
       override = { ...(override || {}), maxResponseTokens: Math.max(architectTurn ? ARCHITECT_REPLY_TOKENS : PLAN_REPLY_TOKENS, Number(state.settings.maxResponseTokens) || 0) };
     }
@@ -3365,6 +3386,8 @@ async function runConversationInner(c) {
     }
 
     let progressed = false;
+    let stepFresh = false;
+    let stepChange = false;
     let roundFailed = false;
     for (const batch of toolBatches(calls)) {
       if (c.stopRequested) {
@@ -3383,7 +3406,23 @@ async function runConversationInner(c) {
         rows[i].done(outs[i]);
         c.history.push({ role: 'tool', tool_call_id: call.id, content: outs[i].result });
         if (outs[i].images?.length) shots.push(...outs[i].images);
-        if (outs[i].progress) progressed = true;
+        if (outs[i].progress) {
+          progressed = true;
+          // New work: a call (with its result) not seen before this run. The same edit or the
+          // same command with the same output again is progress to the stall rule but not new.
+          // A run's output is compared without its numbers (timings, ports, dates), so the same
+          // command with the same outcome is not new each time its clock moves.
+          const name = call.function.name;
+          const ran = name === 'run_command' || name === 'run_program' || name === 'test_app';
+          const key = `${callSignature(call)}\u0000${ran ? FailStreak.fingerprint(outs[i].result) : LoopGuard.fingerprint(outs[i].result)}`;
+          if (!workSeen.has(key)) {
+            workSeen.add(key);
+            stepFresh = true;
+            // A change is an edit, a write, a plan update or a command that is not a lookup;
+            // test_app and run_program only look at the project, however new their output.
+            if (!READ_ONLY_TOOLS.has(name) && name !== 'test_app' && name !== 'run_program' && !(name === 'run_command' && isReadOnlyCommand(commandOf(call)))) stepChange = true;
+          }
+        }
         if (outs[i].failed && !outs[i].rejected) roundFailed = true;
       });
       // Tool results are text-only on every API, so a screenshot rides in a user turn right
@@ -3477,16 +3516,15 @@ async function runConversationInner(c) {
     }
 
     stall = progressed ? 0 : stall + 1;
+    StepBudget.record(budget, { fresh: stepFresh, change: stepChange });
+    stepRecorded = true;
     // Nudge the model back on track before it burns through the whole budget.
     if (stall === STALL_LIMIT) {
       c.history.push({ role: 'user', content: '<system-reminder>\nYou have repeated steps without making progress. Stop exploring. Either make the next concrete change for the current plan item, or, if you are blocked or the task is done, reply to the user in plain text (no tool call) — ask a question with ask_user if you need a decision.\n</system-reminder>' });
       escalate('Qwen seems stuck');
     }
-    if (step === maxSteps - 2) {
-      c.history.push({ role: 'user', content: '<system-reminder>\nThis is your last step. Finish now: summarize what you did and what remains for the user, in plain text with no tool call.\n</system-reminder>' });
-    }
   }
-  addStopNotice(c);
+  addStopNotice(c, budget);
   return true; // unfinished: show the task as failed, not done
 }
 
@@ -3696,15 +3734,45 @@ function askBudgetCard(c) {
   });
 }
 
-function addStopNotice(c) {
-  const node = el('div', { class: 'msg error' }, iconEl('alert'),
+// Is a model billed per token? Not on this machine or the local network, not a free cloud model
+// (an id ending in ":free", "openrouter/free") unless the user priced it, else yes.
+function isPaidTarget(provider, baseUrl, model) {
+  if (['ollama', 'lmstudio', 'openai-local'].includes(provider)) return false;
+  try {
+    const h = new URL(baseUrl || '').hostname;
+    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/.test(h) || h.endsWith('.local')) return false;
+  } catch { /* no URL (a hosted provider's default): decide by the model */ }
+  const m = String(model || '');
+  const p = state.settings.prices?.[m];
+  const priced = !!p && (Number(p.in) > 0 || Number(p.out) > 0);
+  if (!priced && (/:free$/.test(m) || m === 'openrouter/free')) return false;
+  return true;
+}
+
+// The command a run_command call runs, with a leading `cd <dir> &&` and stderr-to-null
+// redirects taken off, so `cd src && grep -rn foo .` reads as the search it is.
+function commandOf(call) {
+  let cmd = '';
+  try {
+    cmd = String(JSON.parse(call.function.arguments || '{}').command || '');
+  } catch {
+    return '';
+  }
+  cmd = cmd.replace(/\s*2>\s*(\/dev\/null|nul|\$null)\b/gi, '');
+  for (let i = 0; i < 3; i++) cmd = cmd.replace(/^\s*(cd|pushd|Set-Location)\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(&&|;)\s*/i, '');
+  return cmd.trim();
+}
+
+function addStopNotice(c, budget) {
+  const text = StepBudget.stopText(budget);
+  const node = el('div', { class: 'msg error stop-notice' }, iconEl('alert'),
     el('div', {},
-      el('div', { text: `Qwen stopped after ${Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS)} steps without finishing. It may be stuck in a loop.` }),
+      el('div', { text }),
       el('div', { class: 'stop-actions' },
         el('button', { class: 'primary', onclick: () => { if (!c.busy) { setPrompt('Continue.', true); } } }, 'Continue'),
         el('button', { class: 'ghost', onclick: () => { $('#prompt').focus(); } }, 'Give direction'),
         el('button', { class: 'ghost', onclick: () => openSettings() }, 'Raise the step limit'))));
-  c.display.push({ t: 'error', text: `Qwen stopped after ${Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS)} steps without finishing. It may be stuck in a loop. Send a message to continue.` });
+  c.display.push({ t: 'error', text: `${text} Send a message to continue.` });
   c.container.append(node);
   scrollChat(c, true);
 }
