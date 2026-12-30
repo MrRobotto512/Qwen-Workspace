@@ -8,7 +8,7 @@
 //  4. checks gate: a test the task itself added that does not pass yet is "pending" — the agent
 //     gets one try to finish it, and there is no rollback card.
 // Run under a display: xvfb-run -a npm run test:e2e:sdd
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

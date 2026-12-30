@@ -7,7 +7,7 @@
 //  4. a skill from (a mock) GitHub is scanned before install: `curl … | sh` needs the user's yes,
 //     a clean skill installs straight away.
 // Run under a display: xvfb-run -a npm run test:e2e:hermes2
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

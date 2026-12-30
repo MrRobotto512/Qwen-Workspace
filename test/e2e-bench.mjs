@@ -5,7 +5,7 @@
 //  2. wrong answers: 0/3, and each task is marked "broke" against the saved run;
 //  3. approvals come back to what they were, and so does the open folder.
 // Run under a display: xvfb-run -a npm run test:e2e:bench
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

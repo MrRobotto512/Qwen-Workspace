@@ -3,7 +3,7 @@
 // the work (b.txt instead of a.txt), and a steer during the FINAL reply keeps the task alive
 // instead of vanishing when the loop ends.
 // Run under a display: xvfb-run -a npm run test:e2e:steer
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

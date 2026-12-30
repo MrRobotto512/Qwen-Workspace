@@ -7,7 +7,7 @@
 //  5. a request to a cloud provider has secrets replaced by placeholders, and the placeholder
 //     turns back into the real value when a file is written.
 // Run under a display: xvfb-run -a npm run test:e2e:hermes
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -5,7 +5,7 @@
 //     lives in email.header; the typo os.path.joinn gets "Did you mean: join?";
 //  3. the project's own main.py never ran (the project folder is not on the import path).
 // Run under a display: xvfb-run -a npm run test:e2e:checkapi
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -8,7 +8,7 @@
 //  3. one started with its output sent to /dev/null is listed too;
 //  4. Stop in the terminal header stops all three, and the ports go dead.
 // Run under a display: xvfb-run -a npm run test:e2e:bgserver
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';

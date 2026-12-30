@@ -9,7 +9,7 @@
 // On Linux it needs xdotool (clicks) and a window manager (Chromium lists windows through the
 // WM; bare Xvfb has none) — the test starts openbox. CI installs both.
 // Run: xvfb-run -a npm run test:e2e:guiapp
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import { createRequire } from 'node:module';
 import { execFileSync, spawn } from 'node:child_process';
 import http from 'node:http';

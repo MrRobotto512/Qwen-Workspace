@@ -6,7 +6,7 @@
 //     503 → "busy — moving to the next model now" → 2.5-flash; the rest ends → back to 3.1-pro;
 //  3. the cost meter charges the models that actually answered.
 // Run under a display: xvfb-run -a npm run test:e2e:ladder
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

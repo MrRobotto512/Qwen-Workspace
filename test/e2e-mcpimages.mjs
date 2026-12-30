@@ -4,7 +4,7 @@
 //     result says "[image 1: image/png]", and the tool row shows the picture;
 //  2. a text-only model calls it → no image is sent, and the result says the model can't see it.
 // Run under a display: xvfb-run -a npm run test:e2e:mcpimages
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

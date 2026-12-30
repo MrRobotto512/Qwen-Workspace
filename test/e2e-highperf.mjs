@@ -3,7 +3,7 @@
 // must run on the high-performance node's strongest installed model (a scripted Ollama server
 // claiming qwen3-coder:30b). The planner is configured and must NOT be called.
 // Run under a display: xvfb-run -a npm run test:e2e:highperf
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

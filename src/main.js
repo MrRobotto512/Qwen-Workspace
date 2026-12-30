@@ -96,6 +96,9 @@ let mainWindow;
 let workspaceRoot = null;
 const chatControllers = new Map();
 
+// The app's tests run with a settings folder of their own (test/launch.mjs), never the user's.
+if (process.env.QWS_USER_DATA) app.setPath('userData', path.resolve(process.env.QWS_USER_DATA));
+
 // ---------- settings ----------
 function settingsPath() {
   return path.join(app.getPath('userData'), 'settings.json');

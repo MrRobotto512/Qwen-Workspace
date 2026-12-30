@@ -5,7 +5,7 @@
 //     outside the project); approved, the fact lands in USER.md.
 //  3. A brand-new conversation's system prompt carries the fact in <user_memory>.
 // Run under a display: xvfb-run -a npm run test:e2e:memory
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

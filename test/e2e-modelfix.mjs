@@ -4,7 +4,7 @@
 //  2. a model whose file is damaged ("data is not within the file bounds, model is corrupted or
 //     incomplete") stops the task at once with "ollama rm … then ollama pull …", no retries.
 // Run under a display: xvfb-run -a npm run test:e2e:modelfix
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

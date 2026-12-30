@@ -2,7 +2,7 @@
 // strongest model, restricted to planning tools; the scripted plan lands as todos; and the
 // everyday (scripted local) model executes it — writing the file the plan names.
 // Run under a display: xvfb-run -a npm run test:e2e:planfirst
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

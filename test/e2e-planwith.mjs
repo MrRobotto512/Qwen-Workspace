@@ -3,7 +3,7 @@
 //     only, the plan-first reminder, its tokens on the cost meter); the everyday model executes it.
 //  2. Plan with "⚡ node" and no ⚡ node → no planning turn at all (today's behavior).
 // Run under a display: xvfb-run -a npm run test:e2e:planwith
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

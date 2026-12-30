@@ -6,7 +6,7 @@
 //  3. With the check failing beforehand, a task that fixes it → "Checks improved".
 //  4. A checks.json changed outside QWS is not run until allowed again (trust card).
 // Run under a display: xvfb-run -a npm run test:e2e:checksgate
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

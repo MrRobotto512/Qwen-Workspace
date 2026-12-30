@@ -5,7 +5,7 @@
 //  2. a page written and never tested: asked twice, then the task ends with an "untested" note;
 //  3. a user who said "don't run it" is not overruled.
 // Run under a display: xvfb-run -a npm run test:e2e:testgate
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

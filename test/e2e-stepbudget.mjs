@@ -7,7 +7,7 @@
 //  4. new work for 12 steps, then the same command again and again: kept going past 10, stopped
 //     at 20, and the notice says it kept going and then stopped making new changes.
 // Run under a display: xvfb-run -a npm run test:e2e:stepbudget
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

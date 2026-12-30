@@ -2,7 +2,7 @@
 // the fail-streak trigger must hand the next step to a second scripted "planner" server,
 // post the transcript note, and the planner's answer must finish the task.
 // Run under a display: xvfb-run -a npm run test:e2e:escalation
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

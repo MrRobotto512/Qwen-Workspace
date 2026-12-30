@@ -8,7 +8,7 @@
 //  3. /api/ps shows a GPU spill → the context window is set to 14336 on its own (no button),
 //     and the next request asks Ollama for num_ctx 14336.
 // Run under a display: xvfb-run -a npm run test:e2e:progress
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

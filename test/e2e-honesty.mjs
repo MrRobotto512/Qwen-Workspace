@@ -8,7 +8,7 @@
 //  4. it posts the same summary again with an unchanged todo_write: the task ends right there;
 //  5. compaction keeps the user's own words in the summary.
 // Run under a display: xvfb-run -a npm run test:e2e:honesty
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

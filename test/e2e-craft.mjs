@@ -5,7 +5,7 @@
 //  3. the agent calls one of its tools and the result arrives wrapped as untrusted content,
 //     with the inspection rule in the system prompt.
 // Run under a display: xvfb-run -a npm run test:e2e:craft
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -6,7 +6,7 @@
 //     ("animate is not defined") comes back with a screenshot; a second call clicks a button,
 //     clicks a text box, types, and presses Left and "a" — the page's own logs prove each landed.
 // Run under a display: xvfb-run -a npm run test:e2e:runnerfixes
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

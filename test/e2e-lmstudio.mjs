@@ -5,7 +5,7 @@
 //     ttl 300 (the node's 5m keep-alive), draft_model "qwen/qwen3-1.7b", usage in the stream;
 //  3. the debug log records LM Studio's speed and how many draft tokens were kept.
 // Run under a display: xvfb-run -a npm run test:e2e:lmstudio
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

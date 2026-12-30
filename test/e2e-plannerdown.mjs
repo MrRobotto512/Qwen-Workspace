@@ -13,7 +13,7 @@
 //  9. a step handed to a planner that is gone goes back to the model picked for the conversation,
 //     and the planner is not announced again when that model keeps getting stuck.
 // Run under a display: xvfb-run -a npm run test:e2e:plannerdown
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

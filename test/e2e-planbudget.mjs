@@ -6,7 +6,7 @@
 //  4. the same failed edit is answered with the file's text, then refused;
 //  5. a planner that sends back nothing three times never yields "the plan above is approved".
 // Run under a display: xvfb-run -a npm run test:e2e:planbudget
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

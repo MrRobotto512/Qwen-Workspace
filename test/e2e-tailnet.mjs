@@ -8,7 +8,7 @@
 //  6. a login page on another port is not taken for a model server and is sent no key, a node
 //     added by its DNS name is not added again, and Save waits for a computer being looked up.
 // Run under a display: xvfb-run -a npm run test:e2e:tailnet
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

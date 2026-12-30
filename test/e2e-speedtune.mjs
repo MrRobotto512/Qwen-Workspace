@@ -7,7 +7,7 @@
 //  3. when the tuned settings stop loading, the chat still answers and the tuning is turned off;
 //  4. Stop ends a run and saves nothing.
 // Run under a display: xvfb-run -a npm run test:e2e:speedtune
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

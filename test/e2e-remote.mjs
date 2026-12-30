@@ -2,7 +2,7 @@
 // like another device would (401 on a bad code, start a task, read the transcript, continue
 // it, stop), and the viewer UI lists the device and renders the remote transcript.
 // Run under a display: xvfb-run -a npm run test:e2e:remote
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

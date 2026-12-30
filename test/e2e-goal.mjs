@@ -3,7 +3,7 @@
 // and the task resumes on its own — the model writes calc.py, the judge says DONE, the goal
 // clears. This is the field failure goal mode exists for: small models declaring victory early.
 // Run under a display: xvfb-run -a npm run test:e2e:goal
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

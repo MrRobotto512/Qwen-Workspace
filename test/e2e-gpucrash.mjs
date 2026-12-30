@@ -4,7 +4,7 @@
 //     planner, and the task finishes;
 //  2. it keeps crashing everywhere: the task stops with what helps, and no review pass runs.
 // Run under a display: xvfb-run -a npm run test:e2e:gpucrash
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

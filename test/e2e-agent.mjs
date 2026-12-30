@@ -2,7 +2,7 @@
 // issues a real tool call. Proves the whole pipeline — settings UI, streaming, tool-call
 // assembly, execution, follow-up turn, completion — with no human and no real model.
 // Run under a display: xvfb-run -a npm run test:e2e:agent
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

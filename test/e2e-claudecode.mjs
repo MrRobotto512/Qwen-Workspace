@@ -3,7 +3,7 @@
 // flow — node menu → model menu → confirm toast — must produce a terminal launch command that
 // points ANTHROPIC_BASE_URL at the node and runs `claude --model` with the strongest model.
 // Run under a display: xvfb-run -a npm run test:e2e:claudecode
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

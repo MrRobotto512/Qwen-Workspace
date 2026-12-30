@@ -8,7 +8,7 @@
 //     the slow first step runs, with a "Fit to GPU (N)" button that sets the window for the
 //     next request.
 // Run under a display: xvfb-run -a npm run test:e2e:gpufit
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
