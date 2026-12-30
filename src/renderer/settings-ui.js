@@ -637,19 +637,34 @@ async function runSpeedTune(n, url, model, version) {
     }
     const speed = (m) => ({ promptTps: m.promptTps, genTps: m.genTps });
     // A result without gains is kept too (no options): the next run can be compared with it.
-    const spilledBefore = !!prev?.spilled;
-    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || (facts.moe && spilledBefore), at: Date.now() };
+    const versionOk = CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION);
+    const cache = SpeedTune.cacheState({ ...facts, spilledBefore: !!prev?.spilled, size: first.size, fileSize: info.fileSize, versionOk });
+    const runs = SpeedTune.remember(prev, { cache, after: speed(r.best), numCtx });
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
     await saveSpeedTune(key, entry);
     forgetFitChecks(model);
     status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
-    if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
-    const advice = SpeedTune.moeCacheAdvice({ ...facts, spilledBefore, versionOk: CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION), where: n.name, platform: isThis ? state.appInfo?.platform : undefined });
+    if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) {
+      line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
+      const c = SpeedTune.compare(r.best, prev.after);
+      if (c) list.append(el('div', { class: 'hint tune-compare', text: `Compared with last time, ${c.text}.` }));
+    }
+    // The commands for that computer's system: known for this PC, and for one Tailscale lists.
+    if (!isThis && !tailnet) await loadTailnet();
+    const platform = isThis ? state.appInfo?.platform : SpeedTune.platformOf(Tailnet.peerOfUrl(url, tailnet?.peers)?.os);
+    const advice = SpeedTune.moeCacheAdvice({ cache, runs, numCtx, versionOk, where: n.name, platform });
     if (advice) {
       list.append(el('div', { class: 'hint tune-advice', text: advice.text }));
-      if (advice.undo && !advice.command) list.append(el('code', { text: advice.undo }));
+      const copy = (text) => { // not when the system is unknown: the commands of all three would be pasted at once
+        if (advice.known) actions.append(el('button', { class: 'ghost', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(text); flash('Copied — run it on the PC where that Ollama runs, then restart Ollama'); } }));
+      };
+      if (advice.undo && !advice.command) {
+        list.append(el('code', { text: advice.undo }));
+        copy(advice.undo);
+      }
       if (advice.command) {
         list.append(el('code', { text: advice.command }), el('div', { class: 'hint', text: 'To undo it, run this, then quit and restart Ollama:' }), el('code', { text: advice.undo }));
-        actions.append(el('button', { class: 'ghost', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(advice.command); flash('Copied — run it on the PC where that Ollama runs, then restart Ollama'); } }));
+        copy(advice.command);
       }
     }
     if (Object.keys(entry.options).length) {

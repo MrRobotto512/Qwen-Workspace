@@ -93,19 +93,70 @@ test('speeds count only tokens that were read, and refuse an answer too short to
 });
 
 test('the expert cache is offered only where it can matter', () => {
-  assert.strictEqual(T.moeCacheAdvice({ moe: false, spilled: true }), null);
-  assert.strictEqual(T.moeCacheAdvice({ moe: true, spilled: false }), null);
-  const a = T.moeCacheAdvice({ moe: true, spilled: true, versionOk: true, where: 'Alien' });
-  assert.match(a.command, /^setx LLAMA_ARG_MOE_CACHE_FIT 1$/m);
+  assert.strictEqual(T.moeCacheAdvice({ cache: T.cacheState({ moe: false, spilled: true }) }), null);
+  assert.strictEqual(T.moeCacheAdvice({ cache: T.cacheState({ moe: true, spilled: false }) }), null);
+  const a = T.moeCacheAdvice({ cache: 'off', versionOk: true, where: 'Alien' });
+  assert.ok(/^setx LLAMA_ARG_MOE_CACHE_FIT 1$/m.test(a.command) && /# Linux/.test(a.command) && !a.known, 'an unknown system gets every command, and no copy button');
   assert.match(a.text, /slower/);
-  assert.ok(a.undo);
-  assert.ok(/# Linux/.test(a.command.replace(/^/, '')) , 'an unknown system gets every command');
   assert.match(a.undo, /setx LLAMA_ARG_MOE_CACHE_FIT 0/);
-  assert.strictEqual(T.moeCacheAdvice({ moe: true, spilled: true, versionOk: true, platform: 'win32' }).command, 'setx LLAMA_ARG_MOE_CACHE_FIT 1');
-  const on = T.moeCacheAdvice({ moe: true, spilled: false, spilledBefore: true, versionOk: true, platform: 'win32' });
-  assert.ok(!on.command && /turn it off/.test(on.text) && on.undo, 'the way back stays once the cache is on');
-  const old = T.moeCacheAdvice({ moe: true, spilled: true, versionOk: false, where: 'Alien' });
+  const win = T.moeCacheAdvice({ cache: 'off', versionOk: true, platform: T.platformOf('windows') });
+  assert.ok(win.known && win.command === 'setx LLAMA_ARG_MOE_CACHE_FIT 1');
+  assert.deepStrictEqual([T.platformOf('macOS'), T.platformOf('linux'), T.platformOf(''), T.platformOf(undefined)], ['darwin', 'linux', undefined, undefined]);
+  const old = T.moeCacheAdvice({ cache: 'off', versionOk: false, where: 'Alien' });
   assert.ok(!old.command && /Update Ollama/.test(old.text));
+});
+
+// Measured on an RTX 4070 + RTX 3060 with qwen4:35b-a3b.
+const OFF = { ...M(817, 65), numCtx: 32768 };
+const ON = { ...M(732, 73), numCtx: 32768 };
+
+test('two results are compared for a typical step, with the point where long reads turn it', () => {
+  const c = T.compare(ON, OFF);
+  assert.strictEqual(c.verdict, 'faster');
+  assert.match(c.text, /takes 7\.5 s instead of 8\.0 s \(6% faster\)/);
+  assert.match(c.longReads, /more than about 4,500 new tokens|more than about 5,000 new tokens/);
+  const back = T.compare(OFF, ON);
+  assert.ok(back.verdict === 'slower' && !back.longReads && /6% slower/.test(back.text));
+  assert.strictEqual(T.compare(M(800, 65), OFF).verdict, 'same');
+  assert.strictEqual(T.compare(M(900, 80), OFF).longReads, '');
+  assert.strictEqual(T.compare(M(0, 0), OFF), null);
+});
+
+test('once tried both ways, the cache advice is about this model on these cards', () => {
+  const ask = (o) => T.moeCacheAdvice({ versionOk: true, numCtx: 32768, where: 'Alien', platform: 'win32', ...o });
+  const good = ask({ cache: 'on', runs: { on: ON, off: OFF } });
+  assert.ok(/pays off here/.test(good.text) && /Leave it on/.test(good.text) && /reads more slowly/.test(good.text) && good.undo === 'setx LLAMA_ARG_MOE_CACHE_FIT 0' && !good.command);
+  assert.match(ask({ cache: 'on', runs: { on: OFF, off: ON } }).text, /makes this model slower.*Turn it off/);
+  assert.match(ask({ cache: 'on', runs: { on: OFF, off: OFF } }).text, /no real difference/);
+  const missed = ask({ cache: 'off', runs: { on: ON, off: OFF } });
+  assert.ok(/was faster/.test(missed.text) && missed.command === 'setx LLAMA_ARG_MOE_CACHE_FIT 1');
+  const right = ask({ cache: 'off', runs: { on: OFF, off: ON } });
+  assert.ok(/did not help/.test(right.text) && !right.command);
+  // A result for another window, or none with the cache off, is no basis for a verdict.
+  for (const runs of [{ on: ON }, undefined, { on: ON, off: { ...OFF, numCtx: 8192 } }]) assert.match(ask({ cache: 'on', runs }).text, /the figures above are worse/);
+  const maybe = ask({ cache: 'maybe', runs: { on: ON, off: OFF } }).text;
+  assert.ok(/More free memory/.test(maybe) && !/pays off/.test(maybe), 'no verdict when it may simply fit now');
+});
+
+test('the cache is told from a model that simply fits now by the size Ollama reports', () => {
+  const GB = 1e9;
+  const s = (o) => T.cacheState({ moe: true, spilledBefore: true, spilled: false, fileSize: 24 * GB, versionOk: true, ...o });
+  assert.strictEqual(s({ size: 15 * GB }), 'on');
+  assert.strictEqual(s({ size: 26 * GB }), 'maybe'); // weights and context all on the cards: a card was added
+  assert.strictEqual(s({ size: 15 * GB, fileSize: 0 }), 'maybe');
+  assert.strictEqual(s({ size: 26 * GB, spilled: true }), 'off');
+  assert.strictEqual(s({ size: 15 * GB, versionOk: false }), null);
+  assert.strictEqual(s({ size: 15 * GB, spilledBefore: false }), null);
+  assert.strictEqual(s({ moe: false, spilled: true }), null);
+});
+
+test('the results with and without the cache are both kept from run to run', () => {
+  const first = { runs: T.remember(undefined, { cache: 'off', after: M(817, 65), numCtx: 32768 }) };
+  const second = { runs: T.remember(first, { cache: 'on', after: M(732, 73), numCtx: 32768 }) };
+  const third = T.remember(second, { cache: 'on', after: M(740, 74), numCtx: 32768 });
+  assert.strictEqual(third.off.genTps, 65);
+  assert.strictEqual(third.on.genTps, 74);
+  assert.deepStrictEqual(T.remember({ runs: third }, { cache: 'maybe', after: M(1, 1), numCtx: 1 }), third);
 });
 
 test('the test prompt starts differently each time and is long enough to time', () => {
