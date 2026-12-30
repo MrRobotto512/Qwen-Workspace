@@ -190,7 +190,7 @@ function planMissingReminder() {
 // says what the everyday model does instead. Changes `history` in place.
 const EXECUTE_PLAN = 'The plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.';
 const PLAN_YOURSELF = 'No plan was written. You are the everyday model: make a short plan yourself with todo_write (one checked piece per step, using the file names the user gave), then carry it out.';
-const HELPER_MARKS = ['You are the architect for this task.', 'You are the planning model for this task', 'You did not write a plan. Do not execute any step yourself.', 'Your plan is not executable by a smaller model:', 'Your previous reply was cut off before'];
+const HELPER_MARKS = ['You are the architect for this task.', 'You are the planning model for this task', 'You did not write a plan. Do not execute any step yourself.', 'Your plan is not executable by a smaller model:', 'Your previous reply was cut off before', 'Your last tool call was malformed'];
 function releaseHelperTurn(history, { architect = false, hasPlan = false } = {}) {
   for (let i = history.length - 1; i >= 0 && history[i].role === 'user'; i--) {
     const t = typeof history[i].content === 'string' ? history[i].content : '';

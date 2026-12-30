@@ -3193,6 +3193,11 @@ async function runConversationInner(c) {
         repeatHelper();
         continue;
       }
+      if (tuf && helperStep) { // the everyday model can still do it; a refused reply is no reason to stop
+        dropEmptyTurn();
+        giveUpHelper('keeps sending malformed tool calls');
+        continue;
+      }
       // OpenRouter's free-model limits and Groq's free tier: a per-minute limit is waited out (it
       // resets within seconds); a daily one is explained, and a cloud helper step falls back to
       // the local model while the main model's task stops with the explanation.

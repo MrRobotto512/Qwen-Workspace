@@ -4,6 +4,7 @@
 //     the plan, with all its tools and without the architect's instructions;
 //  2. gone when asked for the plan: the everyday model plans and works on its own;
 //  3. busy when asked for the first version: asked again as the architect, then as in 1;
+//     malformed tool calls every time: asked twice more, then as in 1;
 //  4. gone for a step handed off because commands keep failing: the task goes on;
 //  5. Stop during the wait before the second try stops, and nothing else runs;
 //  6. a planner the user picked for the conversation is not replaced: its error is shown;
@@ -54,7 +55,7 @@ const serve = async (onPost, id) => {
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   return s;
 };
-let plannerDoes = []; // what the planner does with each request: 'plan', 'drop' or 'busy'; the last repeats
+let plannerDoes = []; // what the planner does with each request: 'plan', 'drop', 'busy' or 'malformed'; the last repeats
 let execDoes = [];
 let planner = [];
 let exec = [];
@@ -65,6 +66,10 @@ const plannerServer = await serve((b, res, req) => {
   if (what === 'busy') {
     res.writeHead(503, { 'Content-Type': 'application/json' });
     return res.end('{"error":{"message":"The model is overloaded."}}');
+  }
+  if (what === 'malformed') {
+    res.writeHead(400, { 'Content-Type': 'application/json' });
+    return res.end(JSON.stringify({ error: { message: 'Failed to call a function.', type: 'invalid_request_error', code: 'tool_use_failed', failed_generation: '<function=write_file>{"path"' } }));
   }
   req.socket.destroy();
 }, 'planner-mock');
@@ -165,6 +170,12 @@ try {
   if (planner.length !== 3) fail(`expected the plan and two tries, saw ${planner.length}`);
   if (!said(planner[2]).includes('You are the architect for this task') || tools(planner[2]).includes('run_command')) fail('the second try was not an architect turn');
   if (said(exec[0]).includes('You are the architect for this task')) fail('the everyday model was told it is the architect');
+
+  fs.rmSync(path.join(ws, 'sum.py'), { force: true });
+  await start('malformed first version', ['plan', 'malformed'], [WRITE, DONE]);
+  await finished();
+  if (planner.length !== 4) fail(`expected the plan and three tries, saw ${planner.length}`);
+  if (/You are the architect for this task|Your last tool call was malformed/.test(said(exec[0]))) fail('the planner\'s instructions reached the everyday model');
 
   const bad = tool('run_command', { command: 'exit 7' });
   await start('gone for a failing step', ['drop'], [bad, bad, DONE], { planFirst: false, escalation: { failStreak: true, failStreakN: 2 } });
