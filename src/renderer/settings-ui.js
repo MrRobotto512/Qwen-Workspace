@@ -637,9 +637,10 @@ async function runSpeedTune(n, url, model, version) {
     }
     const speed = (m) => ({ promptTps: m.promptTps, genTps: m.genTps });
     // A result without gains is kept too (no options): the next run can be compared with it.
-    const cacheOn = facts.moe && !facts.spilled && !!prev?.spilled; // it did not fit before, and nothing got smaller
-    const runs = SpeedTune.remember(prev, { cacheOn, after: speed(r.best), numCtx });
-    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || cacheOn, ...(facts.moe && (facts.spilled || cacheOn) ? { runs } : {}), at: Date.now() };
+    const versionOk = CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION);
+    const cache = SpeedTune.cacheState({ ...facts, spilledBefore: !!prev?.spilled, size: first.size, fileSize: info.fileSize, versionOk });
+    const runs = SpeedTune.remember(prev, { cache, after: speed(r.best), numCtx });
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
     await saveSpeedTune(key, entry);
     forgetFitChecks(model);
     status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
@@ -651,7 +652,7 @@ async function runSpeedTune(n, url, model, version) {
     // The commands for that computer's system: known for this PC, and for one Tailscale lists.
     if (!isThis && !tailnet) await loadTailnet();
     const platform = isThis ? state.appInfo?.platform : SpeedTune.platformOf(Tailnet.peerOfUrl(url, tailnet?.peers)?.os);
-    const advice = SpeedTune.moeCacheAdvice({ ...facts, cacheOn, runs, numCtx, versionOk: CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION), where: n.name, platform });
+    const advice = SpeedTune.moeCacheAdvice({ cache, runs, numCtx, versionOk, where: n.name, platform });
     if (advice) {
       list.append(el('div', { class: 'hint tune-advice', text: advice.text }));
       const copy = (text) => { // not when the system is unknown: the commands of all three would be pasted at once

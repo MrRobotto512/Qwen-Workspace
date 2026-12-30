@@ -150,9 +150,20 @@ function compare(now, then) {
   return { verdict, text, longReads };
 }
 
+// Is the expert cache on? Ollama does not say, but it then leaves the experts in RAM out of the
+// loaded size: a model that did not fit (`spilledBefore`) reads as all on the cards and yet
+// smaller than its own file. One that fits because memory was freed or a card added is not
+// smaller: 'maybe', which gets no verdict and is not remembered. 'on' | 'off' | 'maybe' | null.
+function cacheState({ moe, spilled, spilledBefore, size, fileSize, versionOk } = {}) {
+  if (!moe) return null;
+  if (spilled) return 'off';
+  if (!spilledBefore || versionOk === false) return null; // it fits, or this Ollama has no such cache
+  return size > 0 && fileSize > 0 && size < fileSize * 0.97 ? 'on' : 'maybe';
+}
+
 // The best results with the expert cache off and on, carried from one run to the next.
-function remember(prev, { cacheOn, after, numCtx }) {
-  return { ...(prev?.runs || {}), [cacheOn ? 'on' : 'off']: { ...after, numCtx } };
+function remember(prev, { cache, after, numCtx }) {
+  return { ...(prev?.runs || {}), ...(cache === 'on' || cache === 'off' ? { [cache]: { ...after, numCtx } } : {}) };
 }
 
 const rate = (x) => (x >= 100 ? String(Math.round(x)) : x >= 10 ? x.toFixed(0) : x.toFixed(1));
@@ -183,18 +194,18 @@ const MOE_UNDO = {
   linux: 'sudo systemctl edit ollama   # remove the LLAMA_ARG_MOE_CACHE_FIT line\nsudo systemctl restart ollama'
 };
 // `runs`: the best result measured with the cache off and on (remember()), so the advice after
-// both have been tried is about this model on these cards, not about published figures. With the
-// cache on, Ollama reports a model that did not fit as fitting: `cacheOn` tells the two apart.
-function moeCacheAdvice({ moe, spilled, cacheOn, runs, numCtx, versionOk, where = 'This PC', platform } = {}) {
-  if (!moe || !(spilled || cacheOn)) return null; // a model that fits needs no cache; a dense one has no experts
+// both have been tried is about this model on these cards, not about published figures. `cache`
+// is cacheState()'s answer.
+function moeCacheAdvice({ cache, runs, numCtx, versionOk, where = 'This PC', platform } = {}) {
+  if (!cache) return null; // a model that fits needs no cache; a dense one has no experts
   const known = !!MOE_COMMANDS[platform];
   const cmds = (set) => (known ? set[platform] : `# Windows\n${set.win32}\n# macOS\n${set.darwin}\n# Linux\n${set.linux}`);
   const restart = 'quit and restart Ollama, then tune again so QWS uses the settings that go with it';
   const usable = (r) => (r?.numCtx === numCtx ? r : null);
   const [on, off] = [usable(runs?.on), usable(runs?.off)];
   const c = on && off ? compare(on, off) : null; // the cache against no cache
-  if (cacheOn) {
-    if (!c) return { text: `This model did not fit the cards before and now reads as fitting, which is what llama.cpp's expert cache looks like when it is on. If the figures above are worse than without it, turn it off on ${where}: run the command, then ${restart}.`, undo: cmds(MOE_UNDO), known };
+  if (cache !== 'off') {
+    if (!c || cache === 'maybe') return { text: `This model did not fit the cards before and now does. ${cache === 'on' ? 'That is what llama.cpp\'s expert cache looks like when it is on.' : 'More free memory on the cards does that, and so can llama.cpp\'s expert cache.'} If you turned the cache on and the figures above are worse than without it, turn it off on ${where}: run the command, then ${restart}.`, undo: cmds(MOE_UNDO), known };
     if (c.verdict === 'faster') return { text: `The expert cache pays off here: ${c.text}. Leave it on.${c.longReads ? ` ${c.longReads}` : ''} To turn it off on ${where} anyway: run the command, then ${restart}.`, undo: cmds(MOE_UNDO), known };
     return { text: `The expert cache ${c.verdict === 'slower' ? 'makes this model slower' : 'makes no real difference'} here: ${c.text}. ${c.verdict === 'slower' ? 'Turn it off' : 'You can turn it off'} on ${where}: run the command, then ${restart}. It applies to every model on that Ollama.`, undo: cmds(MOE_UNDO), known };
   }
@@ -245,7 +256,7 @@ function errorText(error) {
   return LOAD_FAILED.test(t) ? `did not load (${why})` : why;
 }
 
-const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, compare, remember, platformOf, moeCacheAdvice, testPrompt, speeds };
+const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, compare, cacheState, remember, platformOf, moeCacheAdvice, testPrompt, speeds };
 if (typeof module !== 'undefined' && module.exports) module.exports = SpeedTuneExports;
 if (typeof window !== 'undefined') window.SpeedTune = SpeedTuneExports;
 })();

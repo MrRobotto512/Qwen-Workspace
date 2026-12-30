@@ -28,7 +28,7 @@ const json = (res, o, code = 200) => { res.writeHead(code, { 'Content-Type': 'ap
 const server = http.createServer((req, res) => {
   if (req.url === '/api/version') return json(res, { version: '0.40.26' });
   if (req.url === '/api/tags') return json(res, { models: [{ name: 'other:1b', size: 1e9 }, { name: MODEL, size: 24e9 }] });
-  if (req.url === '/api/ps') return json(res, { models: [{ name: MODEL, model: MODEL, size: 26e9, size_vram: cacheOn ? 26e9 : 16e9, context_length: 32768 }] });
+  if (req.url === '/api/ps') return json(res, { models: [{ name: MODEL, model: MODEL, size: cacheOn ? 15e9 : 26e9, size_vram: cacheOn ? 15e9 : 16e9, context_length: 32768 }] });
   let body = '';
   req.on('data', (d) => (body += d));
   req.on('end', () => {
