@@ -4,7 +4,7 @@
 //  2. A later message with a new screenshot keeps only that one; the old one becomes a note.
 //  3. On Ollama's native API the screenshot rides in the message's `images` field.
 // Run under a display: xvfb-run -a npm run test:e2e:vision
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

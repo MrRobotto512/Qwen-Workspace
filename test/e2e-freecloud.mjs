@@ -8,7 +8,7 @@
 //  4. an OpenRouter task whose stream carries only a daily-limit error stops with a plain
 //     explanation; OpenRouter requests carry the attribution headers.
 // Run under a display: xvfb-run -a npm run test:e2e:freecloud
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

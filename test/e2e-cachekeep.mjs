@@ -7,7 +7,7 @@
 //  3. the debug log has the reused-prompt figure; the KV-cache advice offers the setx command
 //     and the node is recorded as f16; Settings shows the Ollama-version advice for 0.24.
 // Run under a display: xvfb-run -a npm run test:e2e:cachekeep
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

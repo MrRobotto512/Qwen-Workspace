@@ -2,7 +2,7 @@
 // Node A serves the first agent step (a real tool call), then dies; the loop must retry,
 // notice A is gone, move to node B, and finish the task there — with a transcript note.
 // Run under a display: xvfb-run -a npm run test:e2e:nodes
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

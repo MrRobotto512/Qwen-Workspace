@@ -2,7 +2,7 @@
 // reviews the diff and returns one concrete finding; "Fix with Qwen" hands it to the local
 // model, which rewrites the file; the automatic round-2 review returns NO FINDINGS.
 // Run under a display: xvfb-run -a npm run test:e2e:review
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

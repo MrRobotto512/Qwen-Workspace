@@ -9,7 +9,7 @@
 //  5. a localhost page never asks; another website asks again;
 //  6. one-click setup returns a pinned Playwright MCP entry for each mode.
 // Run under a display: xvfb-run -a npm run test:e2e:browser
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

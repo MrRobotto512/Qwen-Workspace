@@ -6,7 +6,7 @@
 //  2. test_app on the counter page reads the page's own steps: every step passed, no failure;
 //  3. no "looks empty" pixel line for a plain page, and no "Steps keep failing" push-back.
 // Run under a display: xvfb-run -a npm run test:e2e:pagetest
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

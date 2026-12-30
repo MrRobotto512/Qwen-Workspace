@@ -8,7 +8,7 @@
 //     server's own model, the key from the environment (never in settings), and the context
 //     meter uses the server's 64K window.
 // Run under a display: xvfb-run -a npm run test:e2e:strata
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

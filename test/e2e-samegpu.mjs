@@ -2,7 +2,7 @@
 // the PC's stronger model and every hand-off swaps two models on one GPU (a field report shows
 // 7–18 s reloads each way). QWS says so once per conversation, with the better setups.
 // Run under a display: xvfb-run -a npm run test:e2e:samegpu
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -2,7 +2,7 @@
 // binary prove the whole phase — the sync pill and ahead/behind, pull --ff-only,
 // branch-per-task, and the publish / pull-request / release cards invoking gh.
 // Run under a display: xvfb-run -a npm run test:e2e:github
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

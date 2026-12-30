@@ -6,7 +6,7 @@
 //     off git's pager and prompts;
 //  5. a desktop game's --self-test <file> report is read back.
 // Run under a display: xvfb-run -a npm run test:e2e:provecheck
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

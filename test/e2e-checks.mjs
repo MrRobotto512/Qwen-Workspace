@@ -6,7 +6,7 @@
 //     PySide6 and pytest?" with the raw command under a closed Details (rejected here);
 //  4. skills used: the task that loaded the "demo" skill ends with "Skills used: demo."
 // Run under a display: xvfb-run -a npm run test:e2e:checks
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

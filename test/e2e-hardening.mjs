@@ -4,7 +4,7 @@
 //  3. the model's thinking loops — the app aborts the stream, pushes it to act, and the task
 //     finishes instead of burning the step.
 // Run under a display: xvfb-run -a npm run test:e2e:hardening
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

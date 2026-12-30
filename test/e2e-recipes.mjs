@@ -1,7 +1,7 @@
 // Recipe smoke test: each app recipe installs into an empty folder through the real
 // applyRecipe flow — files land, git init runs, and the first commit is made.
 // Run under a display: xvfb-run -a npm run test:e2e:recipes
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';

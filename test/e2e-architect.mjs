@@ -6,7 +6,7 @@
 //  3. every Claude request marks the system prompt, the last tool and the newest message for
 //     caching, and the cost meter bills cache writes at 1.25x and reads at 0.1x.
 // Run under a display: xvfb-run -a npm run test:e2e:architect
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

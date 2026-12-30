@@ -7,7 +7,7 @@
 //  3. The parent's next request carries only the two summaries — not the children's tool chatter —
 //     and both files land, in the parent's change list too.
 // Run under a display: xvfb-run -a npm run test:e2e:subagents
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

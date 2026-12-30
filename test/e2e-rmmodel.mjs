@@ -8,7 +8,7 @@
 //  5. a remote node's model is removed on that node;
 //  6. a failure is reported, not swallowed.
 // Run under a display: xvfb-run -a npm run test:e2e:rmmodel
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 
 const fail = (msg) => {

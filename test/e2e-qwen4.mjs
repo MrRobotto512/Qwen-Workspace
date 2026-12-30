@@ -7,7 +7,7 @@
 //  3. this PC's Ollama is 0.40.20: Download explains it needs 0.40.21 and pulls nothing;
 //  4. after updating to 0.40.21: Download pulls qwen4:35b-a3b.
 // Run under a display: xvfb-run -a npm run test:e2e:qwen4
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

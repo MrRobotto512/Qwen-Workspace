@@ -2,7 +2,7 @@
 // proposal must appear as the diff card. Rejecting leaves QWEN.md untouched; approving a
 // second run writes it; a third run's identical lessons dedupe away to no card at all.
 // Run under a display: xvfb-run -a npm run test:e2e:lessons
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

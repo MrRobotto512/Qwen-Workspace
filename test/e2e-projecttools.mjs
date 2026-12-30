@@ -5,7 +5,7 @@
 //     sees (system prompt listing, status pill) and its tools refuse here, while staying
 //     configured for other projects.
 // Run under a display: xvfb-run -a npm run test:e2e:projecttools
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

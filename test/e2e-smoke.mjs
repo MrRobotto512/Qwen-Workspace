@@ -2,7 +2,7 @@
 // This is what catches a top-level throw in app.js (e.g. a const used before its definition),
 // which otherwise leaves the app half-dead: buttons unwired, settings that won't open, a send
 // button that does nothing. Run under a display: xvfb-run -a npm run test:e2e
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';

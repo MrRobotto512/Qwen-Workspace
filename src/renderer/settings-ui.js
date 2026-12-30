@@ -1080,6 +1080,10 @@ async function fetchModels() {
   } catch (e) {
     out.className = 'hint bad';
     out.textContent = `Could not connect: ${e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
+    if ($('#s-provider').value === 'ollama' && (await ollamaIsAtUsual($('#s-baseUrl').value.trim()))) {
+      out.replaceChildren(`Nothing answers at this address, but Ollama is running at its usual one, ${USUAL_OLLAMA}. `,
+        el('button', { class: 'ghost', text: 'Use the usual address', onclick: async () => { await useUsualOllama(); await fetchModels(); } }));
+    }
   }
 }
 
@@ -1096,6 +1100,25 @@ async function pickDefaultModel() {
   model = model || 'qwen2.5-coder:7b';
   state.settings = await api.setSettings({ model, modelPicked: true });
   applySettingsToUi();
+}
+
+// Ollama's usual address on this PC. When the saved one is this PC on another port and does not
+// answer while Ollama runs at the usual one, the saved address is what is wrong, not Ollama.
+const USUAL_OLLAMA = 'http://localhost:11434/v1';
+async function ollamaIsAtUsual(baseUrl) {
+  let u = null;
+  try {
+    u = new URL(baseUrl);
+  } catch { /* unreadable: worth looking at the usual one */ }
+  if (u && !(/^(localhost|127\.0\.0\.1|\[::1\])$/i.test(u.hostname) && u.port !== '11434')) return false;
+  const usual = await api.nodesCheck([{ id: 'usual', baseUrl: USUAL_OLLAMA }]).then((r) => r[0]).catch(() => null);
+  return !!usual?.up && usual.kind === 'ollama';
+}
+async function useUsualOllama() {
+  state.settings = await api.setSettings({ baseUrl: USUAL_OLLAMA });
+  if (!$('#settings-modal').classList.contains('hidden')) $('#s-baseUrl').value = USUAL_OLLAMA;
+  state.warned.delete('ollama-down');
+  await checkConnection();
 }
 
 async function checkConnection() {
@@ -1125,6 +1148,16 @@ async function checkConnection() {
   } catch (e) {
     dot.className = 'dot bad';
     $('#btn-model').title = `Not connected: ${e.message}`;
+    const tried = state.settings.baseUrl;
+    if (ollama && (await ollamaIsAtUsual(tried))) {
+      if (state.settings.baseUrl !== tried) return; // changed meanwhile
+      return void warnOnce(`ollama-usual:${tried}`, () => toast({
+        key: 'model',
+        icon: 'alert',
+        text: [el('b', { text: 'Ollama is running, but at another address.' }), ` QWS is set to ${tried}. Ollama answers at its usual address, ${USUAL_OLLAMA}.`],
+        actions: [{ label: 'Use the usual address', primary: true, onClick: useUsualOllama }]
+      }));
+    }
     if (ollama) warnOnce('ollama-down', () =>
       toast({
         key: 'model',

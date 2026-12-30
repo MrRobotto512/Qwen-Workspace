@@ -3,7 +3,7 @@
 // non-object arguments, and since history replays every call, one bad call used to 400
 // every later request. The app must normalize the arguments so the next turn still works.
 // Run under a display: xvfb-run -a npm run test:e2e:toolargs
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

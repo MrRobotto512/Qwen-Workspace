@@ -7,7 +7,7 @@
 //  4. The curator: 31 idle days → stale, 61 → archived (gone from the list), Restore brings it back;
 //     Settings shows the "written by QWS" badge.
 // Run under a display: xvfb-run -a npm run test:e2e:skills
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';

@@ -6,7 +6,7 @@
 //     is not called and the agent is told to go on alone;
 //  3. off: the old "sparingly" wording, no prompt line.
 // Run under a display: xvfb-run -a npm run test:e2e:consult
-import { _electron as electron } from 'playwright-core';
+import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
