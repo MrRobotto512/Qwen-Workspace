@@ -25,7 +25,7 @@ function diagVerdict(steps, platform) {
     return `The OS refused the connection before it left this machine (${code}) — ${who}.${controlOk ? ' Local connections still work, so only outbound/remote traffic is being filtered for this app.' : ''}`;
   }
   if (refused) {
-    return `The target actively refused (${code}): nothing is listening at that address and port${controlOk ? ' (local connections from the app work fine)' : ''}. If this is an Ollama PC, check Ollama is running there and OLLAMA_HOST=0.0.0.0 is set; if it is a relay (netsh portproxy), check the relay is registered and the IP Helper service is running.`;
+    return `The target actively refused (${code}): nothing is listening at that address and port${controlOk ? ' (local connections from the app work fine)' : ''}. If this is an Ollama PC, check Ollama is running there and serves other PCs, not only its own (the Test button shows the command for a Tailscale computer); if it is a relay (netsh portproxy), check the relay is registered and the IP Helper service is running.`;
   }
   if (timedOut) {
     return `The connection timed out (${code}): packets go out and nothing comes back. The machine is off or asleep, the VPN/Tailscale link is down on one side, or a firewall on the TARGET machine drops the port.`;

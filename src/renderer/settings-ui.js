@@ -377,6 +377,7 @@ async function renderStrataGuide() {
 
 function renderNodesSettings() {
   const list = $('#nodes-list');
+  renderTailnet();
   list.replaceChildren(...settingsNodes.map((n) => {
     const isThis = n.id === Nodes.THIS_PC_ID;
     const h = state.nodeHealth.byId[n.id];
@@ -433,6 +434,7 @@ function renderNodesSettings() {
         sub.textContent = 'Checking…';
         const url = isThis ? $('#s-baseUrl').value.trim() : n.baseUrl;
         const [r] = await api.nodesCheck([{ id: n.id, baseUrl: url, keyEnv: n.keyEnv }]);
+        if (r?.up || r?.kind === 'openai') showNodeHelp(null);
         if (r?.up && !isThis) {
           state.nodeHealth.byId[n.id] = r;
           if (kindOf(r.kind) !== kindOf(n.kind)) {
@@ -447,6 +449,14 @@ function renderNodesSettings() {
         }
         sub.classList.toggle('bad', !r?.up);
         sub.textContent = r?.up ? `Online${r.kind === 'lmstudio' ? ' (LM Studio)' : r.kind === 'openai' ? ` (${Strata.describe(r)})` : ''} — ${r.models.length} model${r.models.length === 1 ? '' : 's'}: ${r.models.slice(0, 6).join(', ')}${r.models.length > 6 ? '…' : ''}${r.error ? ` — ${r.error}` : ''}` : `Not reachable: ${r?.error || 'no answer'}`;
+        if (r?.up || isThis || r?.kind === 'openai') return;
+        await loadTailnet();
+        const peer = Tailnet.peerOfUrl(n.baseUrl, tailnet?.peers);
+        let u = null;
+        try {
+          u = new URL(n.baseUrl);
+        } catch { /* the error says so */ }
+        showNodeHelp(Tailnet.help({ name: n.name, error: r?.error, peer, kind: n.kind, port: Number(u?.port) || (u?.protocol === 'https:' ? 443 : 80), noPort: !u?.port }), [['Test again', () => test.click()]]);
       }
     });
     return el('div', { class: 'mcp-item' },
@@ -686,25 +696,121 @@ async function diagnoseNode(n) {
   pre.textContent = Diagnose.diagReport(n.name, url, steps, state.appInfo?.platform, state.appInfo?.version);
 }
 
-function addNodeFromForm() {
-  const name = $('#node-new-name').value.trim();
-  const baseUrl = $('#node-new-url').value.trim().replace(/\/+$/, '');
-  const keepAlive = $('#node-new-keep').value.trim();
+// ---------- adding a computer by name (v0.70, tailnet.js) ----------
+let tailnet = null; // what Tailscale on this PC said: { found, state, self, peers }
+async function loadTailnet() {
+  tailnet = await api.tailnetList().catch(() => null);
+  renderTailnet();
+}
+
+// The computers Tailscale knows that are not nodes yet, one click from being added.
+function renderTailnet() {
+  const box = $('#tailnet-list');
+  if (!box || !settingsNodes) return;
+  const again = el('button', { class: 'ghost', text: 'Look again', onclick: loadTailnet });
+  if (!tailnet?.found) {
+    box.replaceChildren(el('div', { class: 'hint', text: 'With Tailscale on this PC and on your other computers, they are listed here by name.' }));
+    return;
+  }
+  if (tailnet.state !== 'Running') {
+    box.replaceChildren(el('div', { class: 'hint', text: 'Tailscale is installed on this PC but not connected. Connect it to see your other computers here.' }), again);
+    return;
+  }
+  const have = new Set(settingsNodes.map((n) => Tailnet.peerOfUrl(n.baseUrl, tailnet.peers)?.ip).filter(Boolean));
+  const rest = tailnet.peers.filter((p) => !have.has(p.ip));
+  box.replaceChildren(
+    el('div', { class: 'hint', text: rest.length ? 'Your other computers on Tailscale:' : 'All your computers on Tailscale are in the list.' }),
+    ...rest.slice(0, 20).map((p) => el('div', { class: 'mcp-item tailnet-row' },
+      el('span', { class: `dot ${p.online ? 'ready' : 'off'}` }),
+      el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: p.name }), el('div', { class: 'mcp-sub', text: [Tailnet.osName(p), p.online ? 'online' : 'offline'].filter(Boolean).join(' · ') })),
+      el('button', { class: 'ghost', text: 'Add', onclick: () => addComputer({ host: p.ip, port: 0 }, p.name) }))),
+    again);
+}
+
+// Why a computer could not be used and what to run there, under the node list.
+function showNodeHelp(h, actions = []) {
+  const box = $('#node-help');
+  box.classList.toggle('hidden', !h);
+  if (!h) return box.replaceChildren();
+  box.replaceChildren(el('div', { text: h.text }),
+    ...(h.command ? [el('code', { text: h.command }), el('div', { class: 'hint', text: `To undo it: ${h.undo}` })] : []),
+    el('div', { class: 'stop-actions' },
+      ...(h.command ? [el('button', { class: 'primary', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(h.command); flash('Copied — run it on that computer'); } })] : []),
+      ...actions.map(([text, onclick]) => el('button', { class: 'ghost', text, onclick })),
+      el('button', { class: 'ghost', text: 'Close', onclick: () => showNodeHelp(null) })));
+  box.scrollIntoView({ block: 'nearest' });
+}
+
+function pushNode(baseUrl, name, health) {
   const out = $('#node-add-result');
-  if (!/^https?:\/\//.test(baseUrl)) {
-    out.textContent = 'The node URL must start with http:// or https:// (e.g. http://192.168.1.50:11434).';
-    return;
+  const key = Tailnet.serverKey(baseUrl, tailnet?.peers);
+  if (settingsNodes.some((n) => n.id !== Nodes.THIS_PC_ID && Tailnet.serverKey(n.baseUrl, tailnet?.peers) === key)) {
+    out.textContent = 'That computer is already in the list.';
+    return false;
   }
-  if (settingsNodes.some((n) => n.baseUrl === baseUrl)) {
-    out.textContent = 'That URL is already in the list.';
-    return;
-  }
-  settingsNodes.push({ id: Nodes.nodeId(baseUrl), name: name || baseUrl.replace(/^https?:\/\//, ''), baseUrl, enabled: true, keepAlive: keepAlive || Nodes.REMOTE_KEEP_DEFAULT });
+  const keepAlive = $('#node-new-keep').value.trim();
+  const node = { id: Nodes.nodeId(baseUrl), name: name || baseUrl.replace(/^https?:\/\//, ''), baseUrl, enabled: true, keepAlive: keepAlive || Nodes.REMOTE_KEEP_DEFAULT };
+  if (['lmstudio', 'openai'].includes(health?.kind)) node.kind = health.kind;
+  if (health) state.nodeHealth.byId[node.id] = { ...health, id: node.id };
+  settingsNodes.push(node);
   $('#node-new-name').value = '';
   $('#node-new-url').value = '';
   $('#node-new-keep').value = '';
-  out.textContent = 'Added. Save to keep it.';
+  out.textContent = health?.up && health.error ? `Added. ${health.error}` : health?.kind === 'openai' && !health.up ? 'Added. It asks for a key: name its variable in the row above, then Test. Save to keep it.' : health?.up ? `Added: ${health.models.length} model${health.models.length === 1 ? '' : 's'} there. Save to keep it.` : 'Added. Save to keep it.';
   renderNodesSettings();
+  return true;
+}
+
+let adding = null; // the search under way (Save waits for it)
+let settingsOpened = 0; // counts openings of Settings: a search from an earlier one is dropped
+// Look for a model server on a computer given by name or address, then add it; when there is
+// none, say what to do on that computer.
+function addComputer(where, label) {
+  if (adding) {
+    $('#node-add-result').textContent = 'Still looking at the previous computer. One moment…';
+    return adding;
+  }
+  adding = findAndAdd(where, label).finally(() => { adding = null; });
+  return adding;
+}
+async function findAndAdd({ host, port }, label) {
+  const opened = settingsOpened;
+  const out = $('#node-add-result');
+  showNodeHelp(null);
+  if (!tailnet) await loadTailnet();
+  const peers = tailnet?.peers || [];
+  if (/^(localhost|127\.0\.0\.1)$/i.test(host) || (tailnet?.self && Tailnet.findPeer(host, [tailnet.self]))) {
+    out.textContent = 'That is this PC. It is already the first in the list.';
+    return;
+  }
+  let peer = Tailnet.findPeer(host, peers);
+  const name = label || peer?.name || host;
+  const target = peer?.ip || host;
+  out.textContent = `Looking for a model server on ${name}…`;
+  const r = await api.nodesFind(target, port).catch((e) => ({ up: false, error: cleanError(e), port: port || 11434, baseUrl: `http://${target}:${port || 11434}` }));
+  if (opened !== settingsOpened || $('#settings-modal').classList.contains('hidden')) return; // Settings was closed meanwhile
+  if (r.up || r.kind === 'openai') {
+    pushNode(r.baseUrl, name, r);
+    return;
+  }
+  await loadTailnet(); // it may have come online since the list was read
+  peer = Tailnet.findPeer(host, tailnet?.peers) || peer;
+  out.textContent = '';
+  showNodeHelp(Tailnet.help({ name, error: r.error, peer, port: r.port }), [
+    ['Try again', () => addComputer({ host, port }, label)],
+    ['Add it anyway', () => { if (pushNode(r.baseUrl, name)) showNodeHelp(null); }]
+  ]);
+}
+
+function addNodeFromForm() {
+  const name = $('#node-new-name').value.trim();
+  const typed = Tailnet.parseInput($('#node-new-url').value);
+  if (typed.error) {
+    $('#node-add-result').textContent = typed.error;
+    return;
+  }
+  if (typed.url) return void pushNode(typed.url, name); // a full address is taken as it is
+  return addComputer(typed, name);
 }
 
 // The price table being edited in the dialog; written back as an object on Save.
@@ -795,6 +901,9 @@ function openSettings() {
   $('#s-heavy-fields').classList.toggle('hidden', !h.enabled);
   $('#s-test-result').textContent = '';
   settingsNodes = Nodes.normalizeNodes(s).map((n) => ({ ...n }));
+  settingsOpened++;
+  showNodeHelp(null);
+  loadTailnet();
   renderStrataGuide().catch(() => {});
   $('#node-add-result').textContent = '';
   renderNodesSettings();
@@ -817,6 +926,7 @@ function openSettings() {
 }
 
 async function saveSettingsFromUi() {
+  if (adding) await adding.catch(() => {}); // a computer being looked up belongs to this save
   const gpuWas = `${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}`;
   const patch = {};
   for (const k of ['provider', 'baseUrl', 'apiKey', 'model', 'approvalMode', 'searchProvider', 'searchApiKey', 'searxngUrl']) patch[k] = $(`#s-${k}`).value.trim();
