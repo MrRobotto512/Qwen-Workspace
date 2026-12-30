@@ -182,6 +182,23 @@ function planMissingReminder() {
   return 'You did not write a plan. Do not execute any step yourself. Reply now with ONE todo_write call holding the complete todo list (3-8 steps); every step must contain an exact file path (with extension) or an exact command.';
 }
 
-const EscalationExports = { isNotesFile, architectTools, isArchitectTool, ARCHITECT_REFUSAL, architectReminder, architectHandoff, namedFiles, commandRuns, commandFailStreak, planFiles, PLAN_FIRST_REMINDER, planningTools, isPlanningTool, PLAN_ONLY_REFUSAL, MIN_DETAILS, planProblems, vaguePlanSteps, planRetryReminder, planMissingReminder };
+// ---------- a helper that could not take its turn (v0.69) ----------
+// The planner (or the ⚡ node) was asked to plan or to write the first version, but it cannot be
+// reached or every model of it is busy. The instructions meant for it are the newest thing in
+// the history; left there, the everyday model would read "you are the architect: write only, do
+// not test". `releaseHelperTurn` takes them out (never a message the user sent meanwhile) and
+// says what the everyday model does instead. Changes `history` in place.
+const EXECUTE_PLAN = 'The plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.';
+const PLAN_YOURSELF = 'No plan was written. You are the everyday model: make a short plan yourself with todo_write (one checked piece per step, using the file names the user gave), then carry it out.';
+const HELPER_MARKS = ['You are the architect for this task.', 'You are the planning model for this task', 'You did not write a plan. Do not execute any step yourself.', 'Your plan is not executable by a smaller model:', 'Your previous reply was cut off before', 'Your last tool call was malformed'];
+function releaseHelperTurn(history, { architect = false, hasPlan = false } = {}) {
+  for (let i = history.length - 1; i >= 0 && history[i].role === 'user'; i--) {
+    const t = typeof history[i].content === 'string' ? history[i].content : '';
+    if (t.startsWith('<system-reminder>\n') && HELPER_MARKS.some((m) => t.startsWith(m, '<system-reminder>\n'.length))) history.splice(i, 1);
+  }
+  history.push({ role: 'user', content: `<system-reminder>\n${architect || hasPlan ? EXECUTE_PLAN : PLAN_YOURSELF}\n</system-reminder>` });
+}
+
+const EscalationExports = { EXECUTE_PLAN, PLAN_YOURSELF, releaseHelperTurn, isNotesFile, architectTools, isArchitectTool, ARCHITECT_REFUSAL, architectReminder, architectHandoff, namedFiles, commandRuns, commandFailStreak, planFiles, PLAN_FIRST_REMINDER, planningTools, isPlanningTool, PLAN_ONLY_REFUSAL, MIN_DETAILS, planProblems, vaguePlanSteps, planRetryReminder, planMissingReminder };
 if (typeof module !== 'undefined' && module.exports) module.exports = EscalationExports;
 if (typeof window !== 'undefined') window.Escalation = EscalationExports;

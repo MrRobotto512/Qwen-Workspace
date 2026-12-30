@@ -2546,13 +2546,16 @@ async function runConversationInner(c) {
   const retriedBusy = new Set(); // models that already got one same-model retry after a 503/429
   const cloudUsed = new Map(); // requested cloud model -> the one the ladder last ran it on (to announce changes)
   let cloudWaits = 0; // waits for a resting model when the main model is cloud and every sibling rests
-  let cloudDead = false; // every cloud sibling was busy; finish on the local default model
+  let cloudDead = false; // the planner is given up for this task (unreachable, or every sibling busy)
+  let pickDead = false; // the model picked for this conversation itself failed: finish on the default one
+  const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
   const nodeRetried = new Set(); // Ollama nodes that already got one retry after not answering
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
   let lastNodeId = c.pinNodeId || null; // which node the previous step ran on (a subagent starts on its assigned one)
   let capBlocked = false; // the user declined to pass the monthly budget; stay local this task
   let architectNext = false; // the next step is the architect's turn (after an accepted plan)
   let architectFiles = []; // what the architect writes
+  let architectAsked = false; // the note about the architect's turn was shown (a repeat after a busy model is silent)
   let lengthRetries = 0; // replies cut off at the length limit before they said anything
   let bigBudgetNext = false; // the next cloud request gets PLAN_REPLY_TOKENS to answer in
   let runnerCrashes = 0; // Ollama model-runner crashes this task (CUDA errors, a runner that died)
@@ -2560,6 +2563,11 @@ async function runConversationInner(c) {
   let toolUseRetries = 0; // tool calls a provider refused as malformed (Groq's tool_use_failed)
   const spokenTexts = []; // long replies that came with tool calls this run (to spot the same one again)
   let noopRounds = 0; // consecutive rounds whose every call did nothing (print-only commands, an unchanged plan)
+
+  // Can the planner still be asked in this task?
+  const plannerReady = () => !!heavyOverride() && !cloudDead && !capBlocked;
+  // Who goes on when a helper is gone: the model picked for the conversation, else the default.
+  const carrier = () => (!pickDead && conversationOverride(c)?.model) || state.settings.model;
 
   const note = (text) => {
     const item = { t: 'notice', text };
@@ -2604,12 +2612,12 @@ async function runConversationInner(c) {
     interventions++;
     DebugLog.add(c, 'escalate', { reason: reason || 'answered without acting (tutorial / announce-then-stop)', interventions, takeover: heavyTakeover || localTakeover });
     const hpOn = highPerfConfigured() && !localHeavyDead;
-    if (!heavyOverride() && !hpOn) return;
+    if (!plannerReady() && !hpOn) return;
     c.rescued = (c.rescued || 0) + 1; // a stronger model had to step in — lessons will ask it why
     escalateNext = true;
     let text = null;
     if (heavyTakeover) text = null;
-    else if (interventions >= 3 && localTakeover && heavyOverride()) {
+    else if (interventions >= 3 && localTakeover && plannerReady()) {
       localTakeover = false;
       heavyTakeover = true;
       text = `Still stuck — ${heavyLabel()} is driving the rest of this task.`;
@@ -2617,7 +2625,7 @@ async function runConversationInner(c) {
       if (hpOn) {
         localTakeover = true;
         text = 'Qwen keeps getting stuck — the high-performance node is driving the rest of this task.';
-      } else if (heavyOverride()) {
+      } else if (plannerReady()) {
         heavyTakeover = true;
         text = `Qwen keeps getting stuck — ${heavyLabel()} is driving the rest of this task.`;
       }
@@ -2689,7 +2697,7 @@ async function runConversationInner(c) {
         } else if (localTakeover) {
           // The node vanished or lost its strong model mid-takeover; the planner inherits.
           localTakeover = false;
-          if (heavyOverride()) heavyTakeover = true;
+          if (plannerReady()) heavyTakeover = true;
         }
       }
       if (!esc && !cloudDead && !capBlocked && (heavyTakeover || escalateNext)) {
@@ -2713,7 +2721,10 @@ async function runConversationInner(c) {
     // node in play the trigger notices can't know the health-checked pick in advance.
     if (esc && escLocal && escLabel !== lastEscLabel) note(`Running this step on ${escLabel}.`);
     if (esc) lastEscLabel = escLabel;
-    let override = esc || (cloudDead ? null : conversationOverride(c));
+    const pick = pickDead ? null : conversationOverride(c);
+    let override = esc || pick;
+    // Does this step run on the conversation's own pick (also when the ladder chose the same one)?
+    const pickStep = !!pick && (!esc || (esc.model === pick.model && esc.baseUrl === pick.baseUrl));
     escalateNext = false;
     // Plan-first mode (opt-in): the first turn of a conversation runs on the high-performance
     // node's strongest model, restricted to planning tools, so the everyday model executes a
@@ -2721,8 +2732,46 @@ async function runConversationInner(c) {
     // and never repeated — c.planned survives for the whole conversation.
     let planTurn = false;
     let architectTurn = false;
+    let planOnNode = false; // the plan is written on the ⚡ node, not by the planner model
     planRetrying = false;
-    if (useTools && !override && state.settings.planFirst && planAgain && planOnPlanner && heavyOverride()) {
+    // The planning or architect turn just set up cannot run: the everyday model takes over.
+    const releaseHelper = () => {
+      if (!planTurn && !architectTurn) return;
+      Escalation.releaseHelperTurn(c.history, { architect: architectTurn, hasPlan: c.todos !== todosAtStart && (c.todos || []).length > 0 });
+      planTurn = false;
+      architectTurn = false;
+      planRetrying = false;
+    };
+    // The model asked to help is given up for this task: its turn goes to the next in line.
+    const giveUpHelper = (why) => {
+      const gone = planOnNode ? 'The high-performance node' : heavyLabel();
+      if (planOnNode) {
+        localHeavyDead = true;
+        lhCache = { at: 0, pick: null };
+        if (state.settings.planWith === 'auto' && plannerReady()) { // "⚡ node, else the planner model"
+          planAgain = true;
+          planOnPlanner = true;
+          note(`${gone} ${why}.`);
+          return;
+        }
+      } else {
+        cloudDead = true;
+        heavyTakeover = false;
+        if (pickStep) pickDead = true;
+      }
+      const what = architectTurn ? `writes ${architectFiles.join(', ')} from the plan` : planTurn ? 'plans and works on its own' : 'carries on';
+      releaseHelper();
+      note(`${gone} ${why}, so ${carrier()} ${what}. It is not asked again in this task.`);
+    };
+    // The same turn once more on the next step (the planner's next model, after a busy one).
+    const repeatHelper = () => {
+      if (architectTurn) architectNext = true;
+      if (planTurn) {
+        planAgain = true;
+        planOnPlanner = !planOnNode;
+      }
+    };
+    if (useTools && !override && state.settings.planFirst && planAgain && planOnPlanner && heavyOverride() && !cloudDead) {
       // Last try for a usable plan: the planner (cloud) writes it.
       planAgain = false;
       planOnPlanner = false;
@@ -2742,11 +2791,12 @@ async function runConversationInner(c) {
       let target = null;
       if (planWith !== 'planner' && highPerfConfigured()) {
         const lh = await localHeavyOverride();
-        if (lh) target = { override: lh.override, label: lh.label, who: 'the high-performance node' };
+        if (lh) target = { override: lh.override, label: lh.label, who: 'the high-performance node', onNode: true };
       }
-      if (!target && planWith !== 'node' && heavyOverride()) target = { override: heavyOverride(), label: heavyLabel(), who: 'the planner model' };
+      if (!target && planWith !== 'node' && heavyOverride() && !cloudDead) target = { override: heavyOverride(), label: heavyLabel(), who: 'the planner model' };
       if (target) {
         planTurn = true;
+        planOnNode = !!target.onNode;
         override = target.override;
         if (!retry) {
           const named = userNamedFiles(c);
@@ -2754,6 +2804,10 @@ async function runConversationInner(c) {
           note(`Planning on ${target.label}.`);
         }
         DebugLog.add(c, 'escalate', { reason: retry ? 'plan-first: vague plan sent back for a rewrite' : `plan-first: ${target.who} writes the plan`, interventions, takeover: false });
+      } else if (retry) {
+        // Nobody is left to write it again: what there is of a plan has to do.
+        planTurn = true;
+        releaseHelper();
       }
     }
     // Architect mode: right after an accepted plan for new files, the planner writes them.
@@ -2761,11 +2815,13 @@ async function runConversationInner(c) {
       architectNext = false;
       architectTurn = true;
       override = heavyOverride();
-      note(`Architect: ${heavyLabel()} writes the first version of ${architectFiles.join(', ')}; ${state.settings.model} then tests and fixes it.`);
+      if (!architectAsked) note(`Architect: ${heavyLabel()} writes the first version of ${architectFiles.join(', ')}; ${state.settings.model} then tests and fixes it.`);
+      architectAsked = true;
       DebugLog.add(c, 'escalate', { reason: `architect: the planner writes ${architectFiles.join(', ')}`, interventions, takeover: false });
     } else if (architectNext) {
       architectNext = false;
-      c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+      architectTurn = true; // asked for, but nobody can take it
+      releaseHelper();
     }
     // Local requests route across Ollama nodes when more than one is enabled: the first
     // healthy node that has the model gets the request, with its own keep_alive. A task STAYS
@@ -2818,15 +2874,12 @@ async function runConversationInner(c) {
           // Every model of a cloud helper (escalation, planner, plan-first) is resting: finish on
           // the local model, as before. A planning turn that cannot run is skipped cleanly.
           cloudDead = true;
-          override = null;
+          if (pickStep) pickDead = true;
+          override = pickDead ? null : conversationOverride(c);
           esc = null;
           heavyTakeover = false;
-          if (planTurn) {
-            planTurn = false;
-            const lastMsg = c.history[c.history.length - 1];
-            if (lastMsg?.role === 'user' && String(lastMsg.content).includes(Escalation.PLAN_FIRST_REMINDER)) c.history.pop();
-          }
-          note(`Every ${CloudLadder.familyOf(base.provider, base.model) === 'gemini' ? 'Gemini' : 'cloud'} model is ${restingWords(r.candidates)} — continuing on ${state.settings.model}.`);
+          releaseHelper();
+          note(`Every ${CloudLadder.familyOf(base.provider, base.model) === 'gemini' ? 'Gemini' : 'cloud'} model is ${restingWords(r.candidates)} — continuing on ${carrier()}.`);
         } else if (cloudWaits < 3) {
           // The main model is cloud and every sibling rests: wait for the first to come back.
           const s = CloudLadder.soonest(r.candidates, cloudCool, Date.now());
@@ -2839,6 +2892,10 @@ async function runConversationInner(c) {
         }
       }
     }
+    // A step the app itself handed to another model: when that one cannot be reached, the
+    // everyday model goes on. (A model the user picked for the conversation is not a helper:
+    // its failure is shown.)
+    const helperStep = !!override && !escLocal && !pickStep && (!!esc || planTurn || architectTurn);
     // A planning turn, or a retry after a reply cut off at the limit, gets room to answer.
     const stepProv = override?.provider || state.settings.provider;
     stepPaid = isPaidTarget(stepProv, override?.provider ? override.baseUrl : state.settings.baseUrl, override?.model || state.settings.model);
@@ -2936,11 +2993,17 @@ async function runConversationInner(c) {
       const startPrint = CacheKeep.fingerprint(`${reqMessages[0]?.content || ''}|${useTools ? JSON.stringify(toolsFor(c).map((t) => t.function.name)) : ''}`);
       if (c.lastStartPrint && c.lastStartPrint !== startPrint) DebugLog.add(c, 'notice', { text: 'the prompt start (instructions or tool list) changed since the last step: the model server reads the whole prompt again' });
       c.lastStartPrint = startPrint;
-      res = await api.chatStream(id, {
+      const send = () => api.chatStream(id, {
         messages: reqMessages,
         tools: useTools ? (planTurn ? Escalation.planningTools(toolsFor(c)) : architectTurn ? Escalation.architectTools(toolsFor(c)) : toolsFor(c)) : undefined,
         override: override || undefined
       });
+      res = await send();
+      // One more try after a moment: a dropped connection should not cost the task its planner.
+      if (!res.ok && helperStep && !prog.firstAt && Nodes.isConnectionError(res.error) && !c.stopRequested) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (!c.stopRequested) res = await send();
+      }
     } finally {
       clearInterval(progTimer);
     }
@@ -2967,6 +3030,7 @@ async function runConversationInner(c) {
       view.finish(false);
       dropEmptyTurn();
       note('Qwen\'s thinking was going in circles — stopped it and told it to act.');
+      releaseHelper(); // the next step is not a planning or architect turn
       c.history.push({ role: 'user', content: '<system-reminder>\nYour reasoning started repeating itself in circles and was stopped. Do not re-verify what you already checked. Decide now and act: make the next tool call for the current step (or answer, if the task is done).\n</system-reminder>' });
       escalate('Reasoning loop');
       continue;
@@ -3010,11 +3074,20 @@ async function runConversationInner(c) {
         lhCache = { at: 0, pick: null };
         if (localTakeover) {
           localTakeover = false;
-          if (heavyOverride()) heavyTakeover = true;
+          if (plannerReady()) heavyTakeover = true;
         } else escalateNext = true;
         note(heavyOverride() && !capBlocked && !cloudDead
           ? `The high-performance node stopped answering — escalations go to ${heavyLabel()} for the rest of this task.`
           : 'The high-performance node stopped answering — continuing on the default model.');
+        continue;
+      }
+      // The planner (or the ⚡ node, while planning) cannot be reached: go on without it, for a
+      // plan, a first version or a handed-off step alike, instead of ending the task (v0.69).
+      if (helperStep && Nodes.isConnectionError(res.error)) {
+        dropEmptyTurn();
+        if (c.stopRequested) return false;
+        giveUpHelper('can\'t be reached');
+        DebugLog.add(c, 'notice', { text: `helper unreachable: ${String(res.error).slice(0, 200)}` });
         continue;
       }
       // Ollama's model runner crashed (CUDA error, out of GPU memory, a runner that died): the
@@ -3053,6 +3126,11 @@ async function runConversationInner(c) {
           note(`${runner} crashed on ${where} — retrying (the server reloads ${crashedModel}).`);
           await new Promise((r) => setTimeout(r, 4000));
           if (c.stopRequested) return false;
+          repeatHelper();
+          continue;
+        }
+        if (planTurn || architectTurn) {
+          giveUpHelper('keeps crashing');
           continue;
         }
         if (escLocal) {
@@ -3061,9 +3139,9 @@ async function runConversationInner(c) {
           lhCache = { at: 0, pick: null };
           if (localTakeover) {
             localTakeover = false;
-            if (heavyOverride()) heavyTakeover = true;
+            if (plannerReady()) heavyTakeover = true;
           } else escalateNext = true;
-          note(`The high-performance node's runner crashed again — ${heavyOverride() ? `escalations go to ${heavyLabel()}` : 'continuing on the default model'}.`);
+          note(`The high-performance node's runner crashed again — ${plannerReady() ? `escalations go to ${heavyLabel()}` : 'continuing on the default model'}.`);
           continue;
         }
         if (node) {
@@ -3112,6 +3190,12 @@ async function runConversationInner(c) {
         dropEmptyTurn();
         c.history.push({ role: 'user', content: `<system-reminder>\nYour last tool call was malformed, so the provider refused it${tuf.generation ? ` (you wrote: ${tuf.generation})` : ''}. Send it again as one valid tool call with correct JSON arguments, through the tool-calling format — not as text.\n</system-reminder>` });
         note('The provider refused a badly written tool call — asking Qwen to send it again.');
+        repeatHelper();
+        continue;
+      }
+      if (tuf && helperStep) { // the everyday model can still do it; a refused reply is no reason to stop
+        dropEmptyTurn();
+        giveUpHelper('keeps sending malformed tool calls');
         continue;
       }
       // OpenRouter's free-model limits and Groq's free tier: a per-minute limit is waited out (it
@@ -3135,12 +3219,16 @@ async function runConversationInner(c) {
           note(`${limited}: rate limit — waiting ${Math.ceil(waitMs / 1000)}s, then carrying on.`);
           await new Promise((r) => setTimeout(r, waitMs));
           if (c.stopRequested) return false;
+          if (esc && !heavyTakeover) escalateNext = true;
+          repeatHelper();
           continue;
         }
         if (override && override.model !== state.settings.model) {
           cloudDead = true;
           heavyTakeover = false;
-          note(`Continuing on ${state.settings.model}.`);
+          if (pickStep) pickDead = true;
+          releaseHelper();
+          note(`Continuing on ${carrier()}.`);
           continue;
         }
         view.finish(false);
@@ -3162,18 +3250,26 @@ async function runConversationInner(c) {
         if (CloudLadder.familyOf(override?.provider || state.settings.provider, failedModel)) {
           const why = restCloud(c, failedModel, res.error, dead).why;
           if (!why.startsWith('quota')) note(dead ? `${failedModel} is not available on this key — skipping it for a day.` : `${failedModel} is busy — moving to the next model now; QWS tries ${failedModel} again in ${CloudLadder.COOL_BUSY_MS / 60_000} minutes.`);
+          repeatHelper();
           continue;
         }
         if (busy && !retriedBusy.has(failedModel)) {
           retriedBusy.add(failedModel);
           note(`${failedModel} is overloaded — retrying in 8 seconds.`);
           await new Promise((r) => setTimeout(r, 8000));
+          repeatHelper();
           continue;
         }
         retriedBusy.add(failedModel); // dead, or already retried
+        if (planOnNode) { // the node is busy, which says nothing about the planner
+          giveUpHelper('is busy');
+          continue;
+        }
         if (override) {
           cloudDead = true;
-          note(`No usable ${/^gemini/i.test(failedModel) ? 'Gemini' : 'cloud'} model right now — continuing on ${state.settings.model}.`);
+          if (pickStep) pickDead = true;
+          releaseHelper();
+          note(`No usable ${/^gemini/i.test(failedModel) ? 'Gemini' : 'cloud'} model right now — continuing on ${carrier()}.`);
           continue;
         }
       }
@@ -3267,7 +3363,7 @@ async function runConversationInner(c) {
         // The architect answered without writing anything: the everyday model builds it.
         if (!String(msg.content || '').trim()) c.history.pop();
         note('The architect wrote no files — the everyday model builds them from the plan.');
-        c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+        c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.EXECUTE_PLAN}\n</system-reminder>` });
         continue;
       }
       if (planTurn) {
@@ -3283,7 +3379,7 @@ async function runConversationInner(c) {
             note('The planner sent back no plan — asking again.');
           } else {
             note('No plan came back after three tries — Qwen plans and works on its own.');
-            c.history.push({ role: 'user', content: '<system-reminder>\nNo plan was written. You are the everyday model: make a short plan yourself with todo_write (one checked piece per step, using the file names the user gave), then carry it out.\n</system-reminder>' });
+            c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.PLAN_YOURSELF}\n</system-reminder>` });
           }
           continue;
         }
@@ -3496,7 +3592,7 @@ async function runConversationInner(c) {
           architectFiles = targets;
           c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.architectReminder(targets)}\n</system-reminder>` });
         } else {
-          c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+          c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.EXECUTE_PLAN}\n</system-reminder>` });
         }
       }
     }
@@ -3508,7 +3604,7 @@ async function runConversationInner(c) {
         c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.architectHandoff(architectFiles, override?.model || heavyLabel())}\n</system-reminder>` });
       } else {
         note('The architect wrote no files — the everyday model builds them from the plan.');
-        c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+        c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.EXECUTE_PLAN}\n</system-reminder>` });
       }
     }
 
@@ -3530,7 +3626,7 @@ async function runConversationInner(c) {
     // row is the clearest sign the local model is out of its depth — the next step runs on
     // the planner. Tracked per count so one streak escalates once, not every round.
     const escCfg = state.settings.escalation || {};
-    if (escCfg.failStreak && (heavyOverride() || highPerfConfigured())) {
+    if (escCfg.failStreak && (plannerReady() || (highPerfConfigured() && !localHeavyDead))) {
       const st = Escalation.commandFailStreak(c.history);
       const n = Math.max(2, parseInt(escCfg.failStreakN, 10) || 2);
       if (st.count >= n && st.count > (c.failEscalatedAt || 0)) {
