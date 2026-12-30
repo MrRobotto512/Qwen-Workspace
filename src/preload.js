@@ -17,7 +17,17 @@ contextBridge.exposeInMainWorld('api', {
   search: (query, opts) => ipcRenderer.invoke('fs:search', query, opts),
   reveal: (rel) => ipcRenderer.invoke('shell:reveal', rel),
 
-  runCommand: (command, timeoutMs) => ipcRenderer.invoke('cmd:run', command, timeoutMs),
+  runCommand: (command, timeoutMs, owner) => ipcRenderer.invoke('cmd:run', command, timeoutMs, owner),
+  syntaxCheck: (rel, before) => ipcRenderer.invoke('syntax:check', rel, before),
+  saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),
+  restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),
+  backgroundList: () => ipcRenderer.invoke('cmd:background'),
+  stopBackground: (id) => ipcRenderer.invoke('cmd:stopBackground', id),
+  onBackground: (fn) => {
+    const h = (_e, list) => fn(list);
+    ipcRenderer.on('cmd:background', h);
+    return () => ipcRenderer.removeListener('cmd:background', h);
+  },
   guiTest: (opts) => ipcRenderer.invoke('gui:test', opts),
   guiTestPage: (opts) => ipcRenderer.invoke('gui:testPage', opts),
   guiSelfTest: (opts) => ipcRenderer.invoke('gui:selfTest', opts),
@@ -43,13 +53,19 @@ contextBridge.exposeInMainWorld('api', {
   nodesCheck: (nodes) => ipcRenderer.invoke('nodes:check', nodes),
   ollamaFitInfo: (baseUrl, model) => ipcRenderer.invoke('ollama:fitinfo', baseUrl, model),
   ollamaPs: (baseUrl) => ipcRenderer.invoke('ollama:ps', baseUrl),
-  modelProbe: (baseUrl, model) => ipcRenderer.invoke('model:probe', baseUrl, model),
+  ollamaKeepAlive: (baseUrl, model, keepAlive, numCtx) => ipcRenderer.invoke('ollama:keepAlive', baseUrl, model, keepAlive, numCtx),
+  modelProbe: (baseUrl, model, opts) => ipcRenderer.invoke('model:probe', baseUrl, model, opts),
   nodesDiagnose: (baseUrl) => ipcRenderer.invoke('nodes:diagnose', baseUrl),
   ollamaTags: () => ipcRenderer.invoke('ollama:tags'),
+  ollamaMeasure: (baseUrl, model, opts) => ipcRenderer.invoke('ollama:measure', baseUrl, model, opts),
+  onSpeedTuneOff: (cb) => ipcRenderer.on('speedtune:off', (_e, info) => cb(info)),
+  ollamaMeasureStop: () => ipcRenderer.invoke('ollama:measureStop'),
+  ollamaRemove: (model, baseUrl) => ipcRenderer.invoke('ollama:remove', model, baseUrl),
+  ollamaLibrary: (tag, opts) => ipcRenderer.invoke('ollama:library', tag, opts),
   ollamaPull: (model) => ipcRenderer.invoke('ollama:pull', model),
   ollamaPullCancel: (model) => ipcRenderer.invoke('ollama:pull-cancel', model),
   ollamaShow: (model) => ipcRenderer.invoke('ollama:show', model),
-  hfResolve: (repo) => ipcRenderer.invoke('hf:resolve', repo),
+  hfResolve: (repo, opts) => ipcRenderer.invoke('hf:resolve', repo, opts),
   onPullProgress: (cb) => {
     const fn = (_e, p) => cb(p);
     ipcRenderer.on('ollama:pull-progress', fn);
@@ -59,6 +75,10 @@ contextBridge.exposeInMainWorld('api', {
   mcpList: () => ipcRenderer.invoke('mcp:list'),
   checkApi: (names, language) => ipcRenderer.invoke('api:check', names, language),
   gimpSetup: () => ipcRenderer.invoke('gimp:setup'),
+  benchPrepare: (runId, taskId) => ipcRenderer.invoke('bench:prepare', runId, taskId),
+  benchSave: (run) => ipcRenderer.invoke('bench:save', run),
+  benchLast: () => ipcRenderer.invoke('bench:last'),
+  benchHas: (tool) => ipcRenderer.invoke('bench:has', tool),
   craftSetup: () => ipcRenderer.invoke('craft:setup'),
   browserSetup: (opts) => ipcRenderer.invoke('browser:setup', opts),
   mcpReconnect: () => ipcRenderer.invoke('mcp:reconnect'),
@@ -88,7 +108,7 @@ contextBridge.exposeInMainWorld('api', {
 
   skillsList: () => ipcRenderer.invoke('skills:list'),
   skillsRead: (id, file) => ipcRenderer.invoke('skills:read', id, file),
-  skillsInstall: (url) => ipcRenderer.invoke('skills:install', url),
+  skillsInstall: (url, opts) => ipcRenderer.invoke('skills:install', url, opts),
   skillsCreate: (draft) => ipcRenderer.invoke('skills:create', draft),
   skillsUsed: (id) => ipcRenderer.invoke('skills:used', id),
   skillsCurate: (opts) => ipcRenderer.invoke('skills:curate', opts),

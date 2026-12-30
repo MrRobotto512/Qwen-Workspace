@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 const { fileURLToPath } = require('node:url');
 const net = require('node:net');
 const updater = require('./updater');
-const { detectSpecs } = require('./hardware');
+const { detectSpecs, withGpuPlan } = require('./hardware');
 // Model requests never time out on their own. Node's fetch gives up after 5 minutes without a
 // byte (undici's headers/body timeouts), and a local model spilling onto the CPU can read a long
 // prompt that long before streaming anything — a field report lost two steps to
@@ -55,7 +55,16 @@ const DEFAULT_SETTINGS = {
   checksApproved: {}, // project root -> the exact checks.json text the user allowed to run
   skillWriter: true, // after a long task that worked, propose a reusable skill (approval card)
   reviewPass: false, // planner reviews each task's diff and hands fixes back (2 rounds max) // after a task that ran commands, propose lessons for QWEN.md (always behind the diff card)
+  architect: true, // after a plan for new files, the planner writes the first version; the local model tests and fixes it
+  promptCache: true, // Anthropic prompt caching: repeated prompt prefixes billed at about a tenth
   describeScreens: true, // a text-only model's test_app screenshots are described by a vision model
+  gpuUse: 'all', // This PC's GPU memory for planning: 'all' cards of one vendor together, 'largest' only, or 'custom' (gpuCustomGB)
+  gpuCustomGB: 0,
+  testBeforeDone: true, // finishing with changed code not yet run asks the model to test it first (up to twice per task)
+  readBeforeWrite: true, // write_file may not overwrite a file the task has not read in full (or that changed since)
+  syntaxCheck: true, // every write is syntax-checked (JSON, JavaScript, a page's inline scripts, Python); new errors are reported
+  redactSecrets: true, // API keys, tokens and passwords are hidden from cloud models (not from this PC's own models)
+  folderHints: true, // a subfolder's AGENTS.md / CLAUDE.md / QWEN.md is shown when the agent first works in it
   stopRule: true, // the same command failing the same way: name the cause; after two failed fixes, stop and report
   browserSites: [], // websites where browser tools may act without asking ("Allow on <site>")
   consultFreely: false, // the agent may call consult_planner whenever unsure (more cloud cost; the budget cap applies)
@@ -74,6 +83,9 @@ const DEFAULT_SETTINGS = {
   mcpServers: [], // [{ name, command, args, env, url, type, cwd, enabled }]
   mcpProjectOff: {}, // project folder -> MCP server ids switched off there (tools hidden in that project)
   modelChecks: {},
+  speedTune: {}, // 'server|model' -> the load settings "Tune for speed" measured as fastest: { options, numCtx, before, after, at, off } (v0.68)
+  nodeKvType: {}, // Ollama base URL -> 'f16' | 'q8_0' | 'q4_0', read from a loaded model's size (v0.64)
+  kvAdviceDismissed: {}, // Ollama base URL -> true: the half-size KV cache advice is not shown again
   nodeVram: {}, // Ollama base URL -> GPU bytes it held when a model spilled (remote nodes' VRAM) // `${nodeId}|${model}` -> { ok, textOnly, at } from the per-model tool-call check
   lastConversations: {}, // workspace root -> id of the conversation open when the app closed
   lastWorkspace: null,
@@ -246,6 +258,8 @@ ipcMain.handle('workspace:set', async (_e, dir) => {
   } catch {
     return null;
   }
+  // A server left running for the old folder would hold its port and serve the wrong files.
+  if (path.resolve(dir) !== workspaceRoot) stopBackground();
   workspaceRoot = path.resolve(dir);
   const s = loadSettings();
   s.lastWorkspace = workspaceRoot;
@@ -386,36 +400,276 @@ async function shimPython3(command, cwd) {
 
 const NON_INTERACTIVE_ENV = { GIT_PAGER: 'cat', PAGER: 'cat', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_EDITOR: 'true', DEBIAN_FRONTEND: 'noninteractive', PIP_NO_INPUT: '1' };
 
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000) => {
+// Programs a command left running (a server started with `start /b` or `&`, or a foreground
+// server moved aside once it was up): kept until the user stops them, the project folder
+// changes or QWS quits. id → { id, owner, command, pids, pgid, at }.
+const CmdRun = require('./cmdrun.js');
+const background = new Map();
+let backgroundSeq = 0;
+function backgroundList() {
+  return [...background.values()].map(({ id, owner, command, pids, at }) => ({ id, owner, command: CmdRun.describe(command), pids, at }));
+}
+function backgroundChanged() {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cmd:background', backgroundList());
+}
+function stopBackground(filter = () => true) {
+  let n = 0;
+  for (const b of [...background.values()]) {
+    if (!filter(b)) continue;
+    background.delete(b.id);
+    n++;
+    if (process.platform === 'win32') {
+      for (const pid of b.pids) spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }).on('error', () => {});
+    } else {
+      try {
+        process.kill(-b.pgid, 'SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }
+  }
+  if (n) backgroundChanged();
+  return n;
+}
+app.on('will-quit', () => stopBackground());
+
+// Windows: the processes a shell started, found by parent process id (still recorded after
+// the shell itself has exited).
+function windowsChildren(pid) {
+  return new Promise((resolve) => {
+    let out = '';
+    const ps = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter 'ParentProcessId=${Number(pid)}').ProcessId`], { windowsHide: true });
+    ps.stdout.on('data', (d) => (out += d));
+    ps.on('error', () => resolve([]));
+    ps.on('close', () => resolve(CmdRun.parsePids(out)));
+    setTimeout(() => killTree(ps), 10_000);
+  });
+}
+
+function posixGroupAlive(pgid) {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.handle('cmd:background', () => backgroundList());
+ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == null || b.id === id));
+
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null) => {
   const cwd = resolveInWorkspace('.');
-  const { command, note } = await shimPython3(rawCommand, cwd);
+  const shimmed = await shimPython3(rawCommand, cwd);
+  let { command, note } = shimmed;
+  if (process.platform === 'win32') {
+    const w = CmdRun.rewriteWindowsWait(command);
+    if (w.changed) {
+      command = w.command;
+      note += '[QWS waited with ping instead of "timeout /t", which quits at once when there is no keyboard]\n';
+    }
+  }
+  const posix = process.platform !== 'win32';
+  const server = CmdRun.foregroundServer(command, process.platform);
   return new Promise((resolve) => {
     // Nothing the agent runs can wait for a person: input is closed at once (a "y/n" prompt or
     // `python -` reads end-of-file and stops instead of sitting until the timeout), and git, its
     // credential helper and pagers are told not to prompt or page (from Craft Anything's
-    // pitfalls: commands that waited for a terminal cost 10 minutes each).
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV } });
+    // pitfalls: commands that waited for a terminal cost 10 minutes each). On macOS and Linux
+    // the shell leads its own process group, so whatever it starts can be stopped together.
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: posix, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV } });
     child.stdin?.on('error', () => {});
     child.stdin?.end();
     let output = note;
+    let done = false;
+    let lastOutputAt = Date.now();
+    let upAt = 0;
     const append = (d) => {
-      output += d.toString();
-      mainWindow?.webContents.send('cmd:output', d.toString());
+      const t = d.toString();
+      mainWindow?.webContents.send('cmd:output', t);
+      if (done) return; // a program left in the background still shows in the terminal
+      output += t;
+      lastOutputAt = Date.now();
+      if (server && !upAt && CmdRun.SERVER_UP.test(output)) upAt = Date.now();
       if (output.length > MAX_CMD_OUTPUT * 2) output = output.slice(-MAX_CMD_OUTPUT);
     };
     child.stdout.on('data', append);
     child.stderr.on('data', append);
-    const timer = setTimeout(() => {
-      append(`\n[timed out after ${timeoutMs / 1000}s — process killed. If it was waiting for input (a question, a sign-in, a pager), run it with its non-interactive flags instead (-y / --yes / --no-pager / --non-interactive).]\n`);
-      killTree(child);
-    }, timeoutMs);
-    child.on('error', (err) => append(`\n[error] ${err.message}\n`));
-    child.on('close', (code) => {
+    const finish = (code, extra = '') => {
+      if (done) return;
+      done = true;
       clearTimeout(timer);
+      clearInterval(watch);
+      clearTimeout(grace);
+      output += extra;
       if (output.length > MAX_CMD_OUTPUT) output = '[...output truncated...]\n' + output.slice(-MAX_CMD_OUTPUT);
       resolve({ code, output });
+    };
+    // Keep what is still running, then answer with the output so far. `pids` are what to stop
+    // later (macOS/Linux stop the shell's whole process group).
+    let bgId = null;
+    let moving = false;
+    const keep = (code, pids, foreground) => {
+      bgId = ++backgroundSeq;
+      background.set(bgId, { id: bgId, owner, command, pids, pgid: child.pid, at: Date.now() });
+      backgroundChanged();
+      finish(code ?? 0, CmdRun.backgroundNote({ pids, foreground, platform: process.platform }));
+    };
+    const toBackground = async (code, foreground) => {
+      if (done || moving) return;
+      moving = true;
+      const pids = posix || foreground ? [child.pid] : await windowsChildren(child.pid);
+      moving = false;
+      if (done) return;
+      // On macOS/Linux, the group being gone means the output is about to close by itself.
+      if (posix && !foreground && !posixGroupAlive(child.pid)) return finish(code);
+      keep(code, pids, foreground);
+    };
+    const timer = setTimeout(() => {
+      append(`\n[timed out after ${timeoutMs / 1000}s — process killed. If it was waiting for input (a question, a sign-in, a pager), run it with its non-interactive flags instead (-y / --yes / --no-pager / --non-interactive).]\n`);
+      if (posix) {
+        try {
+          process.kill(-child.pid, 'SIGKILL');
+        } catch {
+          killTree(child);
+        }
+      } else killTree(child);
+    }, timeoutMs);
+    // A server in the foreground: aside once it is up, or once it has gone quiet.
+    const watch = setInterval(() => {
+      if (!server || done) return;
+      const now = Date.now();
+      if ((upAt && now - upAt >= CmdRun.SERVER_UP_MS) || now - lastOutputAt >= CmdRun.SERVER_SETTLE_MS) toBackground(null, true);
+    }, 250);
+    // The shell is done but its output is still open: something it started holds it.
+    let grace = null;
+    child.on('exit', (code) => {
+      grace = setTimeout(() => toBackground(code, false), CmdRun.EXIT_GRACE_MS);
+    });
+    child.on('error', (err) => append(`\n[error] ${err.message}\n`));
+    child.on('close', async (code) => {
+      // A program in the background that ends by itself leaves the list.
+      if (bgId && background.delete(bgId)) backgroundChanged();
+      if (done || moving) return;
+      // An agent's command that started something with its output sent elsewhere
+      // (`server >/dev/null &`, `start /b server >nul`): the output closed, the program did not.
+      if (owner && posix && posixGroupAlive(child.pid)) return keep(code, [child.pid], false);
+      if (owner && !posix && /(^|[\s&|;(])start\s/i.test(command)) {
+        moving = true;
+        const pids = await windowsChildren(child.pid);
+        moving = false;
+        if (pids.length && !done) return keep(code, pids, false);
+      }
+      finish(code);
     });
   });
+});
+
+// ---------- syntax check after a write (src/syntaxcheck.js) ----------
+const SyntaxCheck = require('./syntaxcheck.js');
+const looksLikeJsx = (code) => /<[A-Z][\w.]*[\s/>]|return\s*\(\s*</.test(code) || /<\/[a-z]+>\s*\)?;?\s*$/m.test(code) && /=>\s*\(?\s*</.test(code);
+
+// Compile JavaScript without running it, with Node's own parser (Electron runs as Node).
+// `line` is where the code starts in its file, so errors carry the file's line numbers.
+function jsErrors(code, line = 1, asModule = false) {
+  if (looksLikeJsx(code)) return Promise.resolve([]);
+  return new Promise((resolve) => {
+    const tmp = path.join(os.tmpdir(), `qws-check-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.${asModule ? 'mjs' : 'cjs'}`);
+    try {
+      fs.writeFileSync(tmp, '\n'.repeat(Math.max(0, line - 1)) + code);
+    } catch {
+      return resolve([]);
+    }
+    let out = '';
+    const child = spawn(process.execPath, ['--check', tmp], { windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    child.stderr.on('data', (d) => (out += d));
+    child.stdout.on('data', (d) => (out += d));
+    const timer = setTimeout(() => killTree(child), 5000);
+    const done = (code2) => {
+      clearTimeout(timer);
+      fs.rm(tmp, { force: true }, () => {});
+      const e = code2 === 0 ? null : SyntaxCheck.parseNodeError(out);
+      resolve(e ? [e] : []);
+    };
+    child.on('error', () => done(0));
+    child.on('close', done);
+  });
+}
+
+async function pythonErrors(file) {
+  let py = 'python3';
+  if (process.platform === 'win32') py = (await windowsPython(workspaceRoot).catch(() => null)) || 'python';
+  const script = "import ast,sys; ast.parse(open(sys.argv[1], encoding='utf-8').read(), sys.argv[1])";
+  const r = await new Promise((resolve) => {
+    let out = '';
+    const child = spawn(`${py} -c "${script}" "${file}"`, { shell: true, windowsHide: true, env: commandEnv() });
+    child.stdout.on('data', (d) => (out += d));
+    child.stderr.on('data', (d) => (out += d));
+    const timer = setTimeout(() => killTree(child), 5000);
+    child.on('error', () => resolve({ code: -1, out }));
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      resolve({ code, out });
+    });
+  });
+  if (r.code === 0) return [];
+  const e = SyntaxCheck.parsePythonError(r.out);
+  return e && /Error/.test(e.message) && !/No module named|not recognized|not found|ModuleNotFound/i.test(r.out) ? [e] : [];
+}
+
+async function syntaxErrorsOf(kind, text, rel) {
+  if (kind === 'json') return SyntaxCheck.checkJson(text, rel);
+  if (kind === 'js') return jsErrors(text, 1, /\.mjs$/i.test(rel) || SyntaxCheck.isModuleCode(text));
+  if (kind === 'html') {
+    const errs = [];
+    for (const sc of SyntaxCheck.inlineScripts(text).slice(0, 8)) errs.push(...(await jsErrors(sc.code, sc.line, sc.module || SyntaxCheck.isModuleCode(sc.code))));
+    return errs;
+  }
+  return [];
+}
+
+// The errors a write introduced in `rel` (compared with `before`, its content before the write).
+ipcMain.handle('syntax:check', async (_e, rel, before) => {
+  const kind = SyntaxCheck.kindOf(rel);
+  if (!kind) return { checked: false, errors: [] };
+  const abs = resolveInWorkspace(rel);
+  let after;
+  try {
+    after = await fsp.readFile(abs, 'utf8');
+  } catch {
+    return { checked: false, errors: [] };
+  }
+  if (after.length > 2_000_000) return { checked: false, errors: [] };
+  let now;
+  if (kind === 'python') now = await pythonErrors(abs);
+  else now = await syntaxErrorsOf(kind, after, rel);
+  if (!now.length) return { checked: true, errors: [] };
+  let then = [];
+  if (typeof before === 'string' && before.trim()) {
+    if (kind === 'python') {
+      const tmp = path.join(os.tmpdir(), `qws-check-${process.pid}-${Date.now()}.py`);
+      await fsp.writeFile(tmp, before).catch(() => {});
+      then = await pythonErrors(tmp);
+      fs.rm(tmp, { force: true }, () => {});
+    } else then = await syntaxErrorsOf(kind, before, rel);
+  }
+  // `before` broken too: the remaining errors are not this change's doing (fixing a broken file
+  // one error at a time shows the next error, worded differently).
+  return { checked: true, errors: then.length ? [] : SyntaxCheck.newErrors(then, now), all: now, brokenBefore: then.length > 0 };
+});
+
+// ---------- long command output saved for the model (src/renderer/toolbudget.js) ----------
+// <project>/.qwen/output/<time>-<label>.txt, with a .gitignore so it is never committed; the
+// newest 30 are kept.
+ipcMain.handle('output:save', async (_e, label, text) => {
+  const dir = resolveInWorkspace('.qwen/output');
+  await fsp.mkdir(dir, { recursive: true });
+  await fsp.writeFile(path.join(dir, '.gitignore'), '*\n').catch(() => {});
+  const name = `${new Date().toISOString().replace(/[:.]/g, '-')}-${String(label || 'output').replace(/[^\w.-]+/g, '-').slice(0, 40)}.txt`;
+  await fsp.writeFile(path.join(dir, name), String(text ?? ''));
+  const files = (await fsp.readdir(dir)).filter((f) => f.endsWith('.txt')).sort();
+  for (const f of files.slice(0, Math.max(0, files.length - 30))) await fsp.rm(path.join(dir, f), { force: true }).catch(() => {});
+  return `.qwen/output/${name}`;
 });
 
 // ---------- test built GUI apps ----------
@@ -424,6 +678,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000) => {
 // automation, screenshots again, and closes the app. The renderer approves the launch first.
 const GuiTest = require('./renderer/guitest.js');
 const Progress = require('./renderer/progress.js');
+const SpeedTune = require('./renderer/speedtune.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function runQuiet(cmd, args, timeoutMs = 20_000) {
@@ -637,9 +892,13 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
       // A game's own self-test (window.selfTest, see renderer/selftest.js): run after the page
       // and any actions, with a time limit, so its report — measured from the game's state —
       // reaches the agent. Whether the page draws on a <canvas> tells a game without one.
+      // A benchmark check: a JS expression from the app's own task list (never from the model),
+      // run in the page; true passes, anything else says what was wrong.
+      if (!crashed && opts?.probe) {
+        out.probe = await wc.executeJavaScript(`(async () => { try { const r = await (${String(opts.probe)}); return r === true ? true : String(r); } catch (e) { return 'error: ' + e.message; } })()`, true).catch((e) => `error: ${e.message}`);
+      }
       if (!crashed && opts?.selfTest !== false) {
-        const probe = await wc.executeJavaScript('({ selfTest: typeof window.selfTest === "function", canvas: !!document.querySelector("canvas") })', true).catch(() => ({}));
-        out.hasCanvas = !!probe.canvas;
+        const probe = await wc.executeJavaScript('({ selfTest: typeof window.selfTest === "function" })', true).catch(() => ({}));
         out.hasSelfTest = !!probe.selfTest;
         if (probe.selfTest) {
           const limit = Math.min(60, Math.max(5, Number(opts?.selfTestSeconds) || 20)) * 1000;
@@ -647,6 +906,43 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
             .catch((e) => JSON.stringify({ error: String(e?.message || e).slice(0, 300) }));
           out.shot = (await capture()) || out.shot;
         }
+      }
+      // What the page holds, for the blank-screen verdict (guitest.js isBlankPage): a page with
+      // a number or a line of text on white is one flat colour to the pixel test, yet not blank.
+      // Taken after the self-test, like the screenshot that is judged. Only what can be seen
+      // counts — text and controls that are hidden, transparent, zero-size or off-screen do not —
+      // and a page whose scripts draw on a canvas that never reached the document (Three.js
+      // without appendChild(renderer.domElement)) is a canvas page, judged by its pixels.
+      if (!crashed) {
+        const facts = await wc.executeJavaScript(`(() => {
+          const vw = innerWidth, vh = innerHeight;
+          const visible = (el) => {
+            if (!el || !el.getBoundingClientRect) return false;
+            if (el.checkVisibility && !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+            const r = el.getBoundingClientRect();
+            return r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+          };
+          let textChars = 0;
+          const root = document.body || document.documentElement;
+          const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+          let node, seen = 0;
+          while ((node = walker.nextNode()) && seen++ < 5000 && textChars < 5000) {
+            const t = node.textContent.trim();
+            const parent = node.parentElement;
+            if (!t || !parent || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(parent.tagName)) continue;
+            if (visible(parent)) textChars += t.length;
+          }
+          const interactive = [...document.querySelectorAll('button, input:not([type=hidden]), select, textarea, a[href], [onclick], [role=button]')].filter(visible).length;
+          const canvases = [...document.querySelectorAll('canvas')];
+          const canvas = canvases.some(visible);
+          const src = [...document.scripts].map((x) => x.textContent.slice(0, 50000)).join('\\n');
+          const wantsCanvas = !canvas && (canvases.length > 0 || !!(window.THREE || window.PIXI || window.Phaser || window.BABYLON || window.p5) || /WebGLRenderer|getContext\\(\\s*['"](?:2d|webgl2?|experimental-webgl)['"]|createElement\\(\\s*['"]canvas['"]/.test(src));
+          return { textChars, interactive, canvas, wantsCanvas };
+        })()`, true).catch(() => ({}));
+        out.textChars = Number(facts.textChars) || 0;
+        out.interactive = Number(facts.interactive) || 0;
+        out.hasCanvas = !!facts.canvas;
+        out.wantsCanvas = !!facts.wantsCanvas;
       }
     }
   } catch (e) {
@@ -828,6 +1124,12 @@ function apiHeaders(s) {
     return h;
   }
   if (s.apiKey) h.Authorization = `Bearer ${s.apiKey}`;
+  // An OpenAI-compatible node (Strata, llama.cpp, vLLM): its key comes from an environment
+  // variable on this PC, named in the node's settings — the key itself is never stored.
+  else if (s.keyEnv) {
+    const name = require('./renderer/strata.js').keyEnvName(s.keyEnv);
+    if (name && process.env[name]) h.Authorization = `Bearer ${process.env[name]}`;
+  }
   // OpenRouter credits the app by these headers (and lists free-model use under it).
   if (s.provider === 'openrouter' || /openrouter\.ai/i.test(String(s.baseUrl || ''))) Object.assign(h, require('./renderer/freecloud.js').ATTRIBUTION);
   return h;
@@ -870,7 +1172,7 @@ ipcMain.handle('chat:abort', (_e, id) => {
 const CLOUD_FIRST_TOKEN_MS = 120_000;
 const firstTokenMs = (s) => (Number(s.cloudFirstTokenSec) > 0 ? Number(s.cloudFirstTokenSec) * 1000 : CLOUD_FIRST_TOKEN_MS);
 function isCloudEndpoint(s) {
-  if (['ollama', 'lmstudio'].includes(s.provider)) return false;
+  if (['ollama', 'lmstudio', 'openai-local'].includes(s.provider)) return false;
   if (['gemini', 'anthropic', 'openrouter', 'dashscope', 'groq'].includes(s.provider)) return true;
   let host = '';
   try {
@@ -881,10 +1183,24 @@ function isCloudEndpoint(s) {
   return !/^(localhost|127\.|0\.0\.0\.0|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|\[?::1\]?$)|\.local$/i.test(host);
 }
 
+// Secrets hidden from cloud models (src/redact.js). One vault for the app's life, so the same
+// secret keeps the same placeholder number from request to request.
+const Redact = require('./redact.js');
+const secretVault = Redact.createVault();
+
+ipcMain.handle('secrets:restore', (_e, text) => Redact.restoreText(text, secretVault));
+
 ipcMain.handle('chat:stream', async (event, id, payload) => {
   // payload.override (optional) runs this one request on a different provider/model (the heavy
   // model) without changing the saved settings.
-  const s = { ...loadSettings(), ...(payload.override || {}) };
+  const saved = loadSettings();
+  const s = { ...saved, ...(payload.override || {}) };
+  let redacted = 0;
+  if (saved.redactSecrets !== false && isCloudEndpoint(s) && Array.isArray(payload.messages)) {
+    const r = Redact.redactMessages(payload.messages, secretVault, Redact.knownSecrets(saved));
+    payload = { ...payload, messages: r.messages };
+    redacted = r.count;
+  }
   const controller = new AbortController();
   chatControllers.set(id, controller);
   let gotFirst = false;
@@ -905,7 +1221,8 @@ ipcMain.handle('chat:stream', async (event, id, payload) => {
     ? { ok: false, error: `HTTP 503 from ${s.baseUrl}: no answer within ${Math.round(firstTokenMs(s) / 1000)}s — treated as busy` }
     : chatError(err, s));
   try {
-    return await chatStreamInner(s, payload, controller, send, fail);
+    const res = await chatStreamInner(s, payload, controller, send, fail);
+    return redacted && res && typeof res === 'object' ? { ...res, redacted } : res;
   } finally {
     clearTimeout(ttft);
     chatControllers.delete(id);
@@ -962,6 +1279,8 @@ async function chatStreamInner(s, payload, controller, send, fail) {
     if (s.draftModel) body.draft_model = s.draftModel;
     body.stream_options = { include_usage: true };
   }
+  // An OpenAI-compatible node: usage in the stream (Strata, llama.cpp and vLLM send it).
+  if (s.provider === 'openai-local') body.stream_options = { include_usage: true };
 
   try {
     const res = await fetch(apiUrl(s, '/chat/completions'), {
@@ -995,6 +1314,10 @@ async function chatStreamInner(s, payload, controller, send, fail) {
       if (json.x_groq?.usage && !json.usage) json.usage = json.x_groq.usage;
       if (json.usage && (json.usage.prompt_tokens || json.usage.completion_tokens)) {
         usage = { ...(usage || {}), promptTokens: json.usage.prompt_tokens || 0, completionTokens: json.usage.completion_tokens || 0 };
+        // The cached part of the prompt (OpenAI's prompt_tokens_details; llama.cpp, vLLM and
+        // Strata report it too), for the debug report's "reused" figure.
+        const cached = json.usage.prompt_tokens_details?.cached_tokens;
+        if (Number.isFinite(cached)) usage.cachedTokens = cached;
       }
       // LM Studio's stats: generation speed, and how many draft tokens speculative decoding kept.
       if (json.stats && typeof json.stats === 'object') {
@@ -1061,6 +1384,8 @@ async function chatStreamInner(s, payload, controller, send, fail) {
       throw new Error(`HTTP ${code} from ${s.baseUrl}: ${errorBody(JSON.stringify({ error: streamError }))}`);
     }
     const calls = toolCalls.filter(Boolean).map((t, i) => ({ ...t, id: t.id || `call_${Date.now()}_${i}` }));
+    // The window the node's server reported, so compaction and the context meter use it.
+    if (usage && s.provider === 'openai-local' && Number(s.nodeCtx) > 0) usage.contextLength = Number(s.nodeCtx);
     return { ok: true, content, reasoning, toolCalls: calls, finishReason, usage: usage || undefined };
   } catch (err) {
     return fail(err);
@@ -1179,6 +1504,29 @@ function parseStreamJson(text) {
   }
 }
 
+// Send a request that loads a model with the settings "Tune for speed" measured for this server,
+// model and window (speedtune.js). When they no longer load (another program took GPU memory, a
+// card was removed) but Ollama's own do, they are turned off and the renderer is told: the
+// request goes on instead of failing.
+async function postTuned(root, model, numCtx, post) {
+  const tuned = SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx);
+  const res = await post(tuned);
+  if (res.ok || res.status < 500 || !Object.keys(tuned).length) return res;
+  const text = await res.text();
+  const original = new Response(text, { status: res.status });
+  if (!SpeedTune.LOAD_FAILED.test(text)) return original;
+  const plain = await post({});
+  if (!plain.ok) return plain; // not the tuning's fault: keep it
+  const reason = text.slice(0, 200);
+  const all = loadSettings();
+  const key = SpeedTune.tuneKey(root, model);
+  if (all.speedTune?.[key] && !all.speedTune[key].off) {
+    saveSettings({ ...all, speedTune: { ...all.speedTune, [key]: { ...all.speedTune[key], off: reason } } });
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speedtune:off', { model, reason });
+  }
+  return plain;
+}
+
 async function streamOllama(s, payload, signal, send) {
   const root = ollamaRoot(s);
   const contextLength = Number(s.contextLength) || DEFAULT_SETTINGS.contextLength;
@@ -1191,18 +1539,14 @@ async function streamOllama(s, payload, signal, send) {
     options: { temperature: Number(s.temperature), num_ctx: contextLength }
   };
   if (payload.tools?.length) body.tools = payload.tools;
-
-  const res = await fetch(`${root}/api/chat`, {
+  const res = await postTuned(root, s.model, contextLength, (tuned) => fetch(`${root}/api/chat`, {
     method: 'POST',
     headers: apiHeaders(s),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, options: { ...body.options, ...tuned } }),
     signal,
     dispatcher: modelDispatcher
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status} from ${root}: ${text.slice(0, 600)}`);
-  }
+  }));
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${root}: ${(await res.text()).slice(0, 600)}`);
 
   let content = '';
   let reasoning = '';
@@ -1237,6 +1581,8 @@ async function streamOllama(s, payload, signal, send) {
       finishReason = j.done_reason || 'stop';
       promptTokens = j.prompt_eval_count || 0;
       stats = Progress.ollamaStats(j);
+      // How much of the prompt came from Ollama's cache (0.34+); the rest was read again.
+      if (Number.isFinite(j.prompt_eval_cached_count)) stats = { ...stats, cachedTokens: j.prompt_eval_cached_count };
     }
   };
 
@@ -1328,7 +1674,7 @@ async function streamAnthropic(s, payload, signal, send) {
   const res = await fetch(apiUrl(s, '/messages'), {
     method: 'POST',
     headers: apiHeaders(s),
-    body: JSON.stringify(toAnthropicRequest(s, payload)),
+    body: JSON.stringify(s.promptCache === false ? toAnthropicRequest(s, payload) : require('./anthropiccache.js').addCacheBreakpoints(toAnthropicRequest(s, payload))),
     signal,
     dispatcher: modelDispatcher
   });
@@ -1344,6 +1690,9 @@ async function streamAnthropic(s, payload, signal, send) {
   let finishReason = null;
   let promptTokens = 0;
   let completionTokens = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
+  let billedPromptTokens = 0;
   const decoder = new TextDecoder();
   let buffer = '';
 
@@ -1352,6 +1701,9 @@ async function streamAnthropic(s, payload, signal, send) {
     if (j.type === 'message_start') {
       const u = j.message?.usage || {};
       promptTokens = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      cacheRead = u.cache_read_input_tokens || 0;
+      cacheWrite = u.cache_creation_input_tokens || 0;
+      billedPromptTokens = require('./anthropiccache.js').billedInput(u);
     } else if (j.type === 'content_block_start' && j.content_block?.type === 'tool_use') {
       const slot = { id: j.content_block.id, type: 'function', function: { name: j.content_block.name, arguments: '' } };
       blocks.set(j.index, slot);
@@ -1387,7 +1739,7 @@ async function streamAnthropic(s, payload, signal, send) {
     }
   }
 
-  return { ok: true, content, reasoning, toolCalls, finishReason, usage: { promptTokens, completionTokens } };
+  return { ok: true, content, reasoning, toolCalls, finishReason, usage: { promptTokens, completionTokens, cacheRead, cacheWrite, billedPromptTokens } };
 }
 
 // ---------- remote sessions (other devices viewing/driving this app) ----------
@@ -1488,7 +1840,7 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 });
 
 // ---------- hardware & local models ----------
-ipcMain.handle('system:specs', (_e, force) => detectSpecs(force));
+ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 
 // Ollama's own address: the configured server when it is Ollama, otherwise the default local one.
 async function ollamaBase() {
@@ -1529,6 +1881,27 @@ async function lmStudioModels(root) {
   }
 }
 
+// An OpenAI-compatible server's model list and context (Strata's /health names it; llama.cpp
+// has /props). The key, when the server wants one, comes from the node's environment variable.
+async function openAiServer(root, keyEnv) {
+  const Strata = require('./renderer/strata.js');
+  const headers = apiHeaders({ keyEnv: keyEnv || Strata.DEFAULT_KEY_ENV });
+  const get = (p) => fetch(`${root}${p}`, { headers, signal: AbortSignal.timeout(8000) })
+    .then(async (r) => ({ status: r.status, json: r.ok ? await r.json().catch(() => null) : null }))
+    .catch(() => ({ status: 0, json: null }));
+  try {
+    const [models, health, props] = await Promise.all([get('/v1/models'), get('/health'), get('/props')]);
+    if (models.status === 401 || models.status === 403) {
+      // Only a server that looks OpenAI-compatible gets the key advice.
+      if (health.json?.service === 'strata' || health.status === 401 || props.status === 401) return { error: Strata.keyNeeded(keyEnv) };
+      return null;
+    }
+    return Strata.parseServer({ models: models.json, health: health.json, props: props.json });
+  } catch {
+    return null;
+  }
+}
+
 ipcMain.handle('nodes:check', async (_e, nodes) => {
   const list = (Array.isArray(nodes) ? nodes : []).slice(0, 16);
   return Promise.all(
@@ -1544,11 +1917,15 @@ ipcMain.handle('nodes:check', async (_e, nodes) => {
           .then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
         const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(8000) });
         const json = res.ok ? await res.json().catch(() => null) : null;
-        if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), version: await verP };
+        if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), sizes: Object.fromEntries(json.models.filter((m) => m.name).map((m) => [m.name, Number(m.size) || 0])), version: await verP };
         // Not Ollama: maybe LM Studio's server (the app or headless `lms daemon up`).
         const lm = await lmStudioModels(root);
         if (lm) return { id: n.id, up: true, kind: 'lmstudio', ...lm };
-        return { id: n.id, up: false, error: res.ok ? 'Answers, but is neither Ollama nor LM Studio' : `HTTP ${res.status}` };
+        // Not LM Studio either: an OpenAI-compatible server (Strata, llama.cpp, vLLM).
+        const oa = await openAiServer(root, n.keyEnv);
+        if (oa?.error) return { id: n.id, up: false, kind: 'openai', error: oa.error };
+        if (oa) return { id: n.id, up: true, ...oa };
+        return { id: n.id, up: false, error: res.ok ? 'Answers, but is not Ollama, LM Studio or an OpenAI-compatible server' : `HTTP ${res.status}` };
       } catch (err) {
         return { id: n.id, up: false, error: permissionHint(err.cause?.code || err.message) };
       }
@@ -1617,16 +1994,39 @@ ipcMain.handle('nodes:diagnose', async (_e, baseUrl) => {
 
 // Per-model tool-call check against an Ollama node (see probeVerdict in renderer/nodes.js).
 const NodeRules = require('./renderer/nodes.js');
-ipcMain.handle('model:probe', async (_e, baseUrl, model) => {
+// Set how long an Ollama node keeps a model loaded, without generating anything (an empty
+// generate request only loads or keeps the model). Used at the end of a task to give a node its
+// own keep-alive back after the task kept the model loaded longer.
+// It carries the window and tuned load settings the task used: other ones would reload the model.
+ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx) => {
+  const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!/^https?:\/\//.test(root) || !model) return false;
+  try {
+    // Only a model that is still loaded: an empty generate would load an evicted one again (and
+    // could push out the model in use). If the check fails, skip rather than risk a load.
+    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
+    if (!(ps?.models || []).some((m) => norm(m.name) === norm(model) || norm(m.model) === norm(model))) return false;
+    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx) } } : {}) }), signal: AbortSignal.timeout(15_000) });
+    return r.ok;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return { ok: false, error: 'Not an http(s) node URL or no model.' };
+  const probeCtx = Number(opts.numCtx) > 0 ? Number(opts.numCtx) : 4096;
   const chat = async (messages, tools) => {
-    const r = await fetch(`${root}/api/chat`, {
+    const r = await postTuned(root, model, probeCtx, (tuned) => fetch(`${root}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: '5m', options: { num_ctx: 4096, temperature: 0 } }),
+      // The node's own window and keep-alive (v0.64): a different num_ctx makes Ollama reload the
+      // model and drop its prompt cache, and the next agent step reloads it again at the real size.
+      body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: parseKeepAlive(opts.keepAlive ?? '5m'), options: { num_ctx: probeCtx, temperature: 0, ...tuned } }),
       signal: AbortSignal.timeout(240_000)
-    });
+    }));
     if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
     return (await r.json()).message || {};
   };
@@ -1639,6 +2039,56 @@ ipcMain.handle('model:probe', async (_e, baseUrl, model) => {
     return { ok: false, error: err.cause?.code || err.message };
   }
 });
+
+// "Tune for speed" (v0.68): load a model with the given load settings and time one coding answer,
+// twice (the first run after a load also warms the caches; the faster one counts). Nothing is
+// saved here. Refused while a chat runs: both would slow each other down and mean nothing.
+let tuneRun = null; // the AbortController of the measurement under way
+ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, limitMs } = {}) => {
+  const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!/^https?:\/\//.test(root) || !model) return { error: 'Not an http(s) node URL or no model.', fatal: true };
+  if (tuneRun) return { error: 'Another speed test is running.', fatal: true };
+  const busy = { error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
+  if (chatControllers.size) return busy;
+  const run = new AbortController();
+  tuneRun = run;
+  let timedOut = false;
+  const cap = Math.min(30 * 60_000, Math.max(1000, Number(limitMs) || 15 * 60_000));
+  let timer = null;
+  const post = async (extra) => {
+    const r = await fetch(`${root}/api/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: run.signal, dispatcher: modelDispatcher,
+      body: JSON.stringify({ model, stream: false, keep_alive: '5m', ...extra, options: { num_ctx: Number(numCtx) || DEFAULT_SETTINGS.contextLength, temperature: 0, seed: 1, ...SpeedTune.cleanOptions(options), ...(extra.options || {}) } })
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  };
+  try {
+    await post({}); // load only; a load is not part of the time limit (a big file takes minutes)
+    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const loaded = (ps?.models || []).find((m) => NodeRules.sameModel(m.name || m.model, model));
+    const t0 = Date.now();
+    timer = setTimeout(() => { timedOut = true; run.abort(); }, cap);
+    let best = null;
+    for (let i = 0; i < 2; i++) {
+      const s = SpeedTune.speeds(await post({ prompt: SpeedTune.testPrompt(`${Date.now()}-${i}`), options: { num_predict: 200 } }));
+      if (chatControllers.size) return busy;
+      if (s.error) return s;
+      if (!best || SpeedTune.stepSeconds(s) < SpeedTune.stepSeconds(best)) best = s;
+    }
+    return { ...best, tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
+  } catch (err) {
+    if (timedOut) return { error: Number(limitMs) > 0 ? 'far slower: stopped early' : 'one answer took more than 15 minutes' };
+    if (run.signal.aborted) return { error: 'Stopped.', fatal: true };
+    const text = err.cause?.code || err.message;
+    // The server gone is the end of the test; settings it could not load only rule themselves out.
+    return { error: text, ...(/^HTTP 5/.test(text) ? {} : { fatal: true }) };
+  } finally {
+    clearTimeout(timer);
+    if (tuneRun === run) tuneRun = null;
+  }
+});
+ipcMain.handle('ollama:measureStop', () => { tuneRun?.abort(); });
 
 // What a node has loaded right now, with how much of each model sits in GPU memory.
 ipcMain.handle('ollama:ps', async (_e, baseUrl) => {
@@ -1686,13 +2136,45 @@ ipcMain.handle('ollama:tags', async () => {
     const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(5000) });
     if (!res.ok) return { running: false, base, error: `HTTP ${res.status}` };
     const json = await res.json();
-    return { running: true, base, models: (json.models || []).map((m) => ({ name: m.name, size: m.size, params: m.details?.parameter_size, quant: m.details?.quantization_level })) };
+    // The version gates models that need a newer Ollama (Qwen4: 0.40.21).
+    const version = await fetch(`${base}/api/version`, { signal: AbortSignal.timeout(3000) }).then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
+    return { running: true, base, version, models: (json.models || []).map((m) => ({ name: m.name, size: m.size, params: m.details?.parameter_size, quant: m.details?.quantization_level })) };
   } catch (err) {
     return { running: false, base, error: err.cause?.code || err.message };
   }
 });
 
 const pulls = new Map();
+
+// Remove a downloaded model from an Ollama server (v0.66): Ollama's DELETE /api/delete. The
+// model is unloaded first (keep_alive 0) so its GPU memory is freed at once, not when it would
+// have expired. A model still downloading is refused: cancel the download first. `baseUrl`
+// empty means this PC's Ollama.
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._\-/:]{0,199}$/;
+ipcMain.handle('ollama:remove', async (_e, model, baseUrl) => {
+  const name = String(model || '').trim();
+  if (!MODEL_NAME.test(name) || name.includes('..')) return { ok: false, error: 'Not a model name' };
+  const key = (u) => String(u || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '').replace('://127.0.0.1', '://localhost');
+  const local = await ollamaBase();
+  const root = baseUrl ? key(baseUrl) : local;
+  if (!/^https?:\/\//.test(root)) return { ok: false, error: 'Not an http(s) node URL' };
+  // Downloads (the pulls map) only ever go to this PC's Ollama: a node elsewhere is not blocked.
+  if (pulls.has(name) && key(root) === key(local)) return { ok: false, error: `${name} is still downloading: cancel the download first.` };
+  try {
+    // Unload only a model that is loaded: the same request for an idle model would load it first.
+    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
+    const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
+    if ((ps?.models || []).some((m) => norm(m.name) === norm(name) || norm(m.model) === norm(name))) {
+      await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, keep_alive: 0 }), signal: AbortSignal.timeout(15_000) }).catch(() => null);
+    }
+    const r = await fetch(`${root}/api/delete`, { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: name, name }), signal: AbortSignal.timeout(30_000) }); // `name` for Ollama before 0.5
+    if (r.status === 404) return { ok: false, error: `${name} is not downloaded there (already removed?)` };
+    if (!r.ok) return { ok: false, error: `Ollama answered HTTP ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}` };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.cause?.code || err.message };
+  }
+});
 
 ipcMain.handle('ollama:pull', async (event, model) => {
   const base = await ollamaBase();
@@ -1887,14 +2369,57 @@ ipcMain.handle('ollama:show', async (_e, model) => {
   }
 });
 
+// Is a model in Ollama's library? Asks Ollama's registry for the tag's manifest, the same
+// request `ollama pull` starts with (no download). { status: 'ok', id, sizeGB } with the
+// download size from the manifest's layers, 'missing', or 'error'. Found tags are kept for the
+// session; a missing one is asked again after 10 minutes (a new model can appear any day).
+const libraryCache = new Map();
+ipcMain.handle('ollama:library', async (_e, tag, opts = {}) => {
+  const m = /^([a-z0-9][a-z0-9._-]*)(?::([a-z0-9][a-z0-9._-]*))?$/i.exec(String(tag || ''));
+  if (!m) return { status: 'error', error: 'Invalid model name' };
+  const name = m[1].toLowerCase();
+  const ver = (m[2] || 'latest').toLowerCase();
+  const id = `${name}:${ver}`;
+  const hit = libraryCache.get(id);
+  if (hit && (hit.status === 'ok' || (!opts.fresh && Date.now() - hit.at < 10 * 60_000))) return hit;
+  let result;
+  try {
+    const registry = (process.env.OLLAMA_REGISTRY || 'https://registry.ollama.ai').replace(/\/+$/, '');
+    const r = await fetch(`${registry}/v2/library/${name}/manifests/${ver}`, {
+      headers: { Accept: 'application/vnd.docker.distribution.manifest.v2+json' },
+      signal: AbortSignal.timeout(10_000)
+    });
+    if (r.status === 404 || r.status === 401) result = { status: 'missing', id };
+    else if (!r.ok) result = { status: 'error', id, error: `Ollama's library answered HTTP ${r.status}` };
+    else {
+      // Only a real model manifest counts: a proxy or portal page, or a manifest list with no
+      // model layer, is an error (not cached), never "found".
+      const man = await r.json().catch(() => null);
+      const layers = Array.isArray(man?.layers) ? man.layers : [];
+      if (!layers.some((l) => /\.model$/.test(String(l?.mediaType || '')))) {
+        result = { status: 'error', id, error: "Ollama's library sent an answer that is not a model manifest" };
+      } else {
+        const bytes = [...layers, man?.config].reduce((n, l) => n + (Number(l?.size) || 0), 0);
+        result = { status: 'ok', id: ver === 'latest' && !m[2] ? name : id, sizeGB: bytes / 1e9 };
+      }
+    }
+  } catch (err) {
+    result = { status: 'error', id, error: err.cause?.code || err.message };
+  }
+  result.at = Date.now();
+  if (result.status !== 'error') libraryCache.set(id, result);
+  return result;
+});
+
 // Finds the 4-bit GGUF in a Hugging Face repo and the name Ollama pulls it by
 // (hf.co/<repo>:<quant>). Unsharded files only; Ollama can't pull split GGUFs from hf.co.
 const hfCache = new Map();
 const QUANT_PREFERENCE = [/^Q4_K_M$/i, /^UD-Q4_K_XL$/i, /^Q4_K_S$/i, /^Q4_0$/i, /^Q5_K_M$/i, /^Q3_K_M$/i];
 
-ipcMain.handle('hf:resolve', async (_e, repo) => {
+ipcMain.handle('hf:resolve', async (_e, repo, opts = {}) => {
   if (!/^[\w.-]+\/[\w.-]+$/.test(String(repo))) throw new Error('Invalid repository name');
-  if (hfCache.has(repo)) return hfCache.get(repo);
+  // `fresh`: ask again even after a "missing" (a repo that did not exist can appear).
+  if (hfCache.has(repo) && !(opts.fresh && hfCache.get(repo).status !== 'ok')) return hfCache.get(repo);
   let result;
   try {
     // HF_ENDPOINT is the standard way to point Hugging Face tools at a mirror.
@@ -1969,7 +2494,7 @@ ipcMain.handle('skills:list', async () => {
         const text = await fsp.readFile(path.join(root, d.name, 'SKILL.md'), 'utf8');
         const { name, description } = parseSkill(text, d.name);
         const e = idx[d.name];
-        byName.set(name.toLowerCase(), { id: `${scope}:${d.name}`, name, description, scope, ...(e ? { createdBy: e.createdBy, uses: e.uses || 0, lastUsed: e.lastUsed || null, state: e.state || 'active' } : {}) });
+        byName.set(name.toLowerCase(), { id: `${scope}:${d.name}`, name, description, scope, chars: text.length, ...(e ? { createdBy: e.createdBy, uses: e.uses || 0, lastUsed: e.lastUsed || null, state: e.state || 'active' } : {}) });
       } catch {
         /* no SKILL.md */
       }
@@ -2105,12 +2630,17 @@ ipcMain.handle('skills:restore', async (_e, name) => {
 // Installs a skill folder from a GitHub link (a repo, or a folder inside one via /tree/…) into
 // the project's .qwen/skills — or the personal skills folder when no project is open. Files are
 // fetched one by one through the GitHub contents API, so no git or tar is needed.
-ipcMain.handle('skills:install', async (_e, url) => {
+// Skills from GitHub are scanned before anything is written (src/renderer/skillscan.js, from
+// Hermes Agent's skills_guard.py); findings go back to the user, who decides (force: true).
+const SkillScan = require('./renderer/skillscan.js');
+
+ipcMain.handle('skills:install', async (_e, url, { force = false } = {}) => {
   const m = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*))?)?\/?$/.exec(String(url || '').trim());
   if (!m) return { ok: false, output: 'Use a GitHub link: https://github.com/owner/repo or …/tree/<branch>/<folder containing SKILL.md>.' };
   const [, owner, repo, ref, subRaw] = m;
   const sub = (subRaw || '').replace(/\/+$/, '');
-  const gh = (p) => fetch(`https://api.github.com/repos/${owner}/${repo}/contents/${p}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, {
+  const apiBase = process.env.QWS_GITHUB_API_BASE || 'https://api.github.com'; // tests point this at a mock
+  const gh = (p) => fetch(`${apiBase}/repos/${owner}/${repo}/contents/${p}${ref ? `?ref=${encodeURIComponent(ref)}` : ''}`, {
     headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Qwen-Workspace' },
     signal: AbortSignal.timeout(30_000)
   });
@@ -2138,15 +2668,26 @@ ipcMain.handle('skills:install', async (_e, url) => {
     const root = workspaceRoot ? path.join(workspaceRoot, '.qwen', 'skills') : path.join(app.getPath('userData'), 'skills');
     const dest = path.join(root, dirName);
     if (fs.existsSync(dest)) return { ok: false, output: `A skill folder named "${dirName}" already exists (${dest}). Remove it first to reinstall.` };
+    // Download everything first, scan it, and write only once it passed or the user said yes.
+    const got = [];
     for (const f of files) {
       const res = await fetch(f.url, { headers: { 'User-Agent': 'Qwen-Workspace' }, signal: AbortSignal.timeout(60_000) });
       if (!res.ok) throw new Error(`Downloading ${f.rel} failed (HTTP ${res.status}).`);
+      const buf = Buffer.from(await res.arrayBuffer());
+      got.push({ rel: f.rel, buf, text: buf.includes(0) ? null : buf.toString('utf8') });
+    }
+    const scan = SkillScan.scanFiles(got);
+    const trusted = SkillScan.isTrusted(owner, repo);
+    if (!force && SkillScan.needsConfirm(scan.verdict, trusted)) {
+      return { ok: false, needsConfirm: true, verdict: scan.verdict, trusted, findings: scan.findings.length, report: SkillScan.report(scan.findings), output: `The safety scan found ${scan.findings.length} thing${scan.findings.length === 1 ? '' : 's'} to check in ${owner}/${repo}.` };
+    }
+    for (const f of got) {
       const target = path.join(dest, ...f.rel.split('/'));
       await fsp.mkdir(path.dirname(target), { recursive: true });
-      await fsp.writeFile(target, Buffer.from(await res.arrayBuffer()));
+      await fsp.writeFile(target, f.buf);
     }
     const meta = parseSkill(await fsp.readFile(path.join(dest, 'SKILL.md'), 'utf8'), dirName);
-    return { ok: true, name: meta.name, description: meta.description, dest, files: files.length, scope: workspaceRoot ? 'project' : 'user' };
+    return { ok: true, name: meta.name, description: meta.description, dest, files: files.length, scope: workspaceRoot ? 'project' : 'user', verdict: scan.verdict, findings: scan.findings.length };
   } catch (err) {
     return { ok: false, output: err.message };
   }
@@ -2501,6 +3042,37 @@ ipcMain.handle('craft:setup', async () => {
     return { ok: false, message: `Craft Anything setup failed: ${e.message}` };
   }
 });
+// The benchmark (renderer/bench.js): a fresh folder per task under the app's data, the results
+// of each run as JSON beside them, and the latest run read back for comparison.
+const benchRoot = () => path.join(app.getPath('userData'), 'bench');
+ipcMain.handle('bench:prepare', async (_e, runId, taskId) => {
+  const safe = (x) => String(x || '').replace(/[^\w.-]+/g, '_').slice(0, 60);
+  const dir = path.join(benchRoot(), 'runs', safe(runId), safe(taskId));
+  await fsp.rm(dir, { recursive: true, force: true });
+  await fsp.mkdir(dir, { recursive: true });
+  return dir;
+});
+ipcMain.handle('bench:save', async (_e, run) => {
+  const dir = path.join(benchRoot(), 'results');
+  await fsp.mkdir(dir, { recursive: true });
+  const file = path.join(dir, `${String(run?.id || Date.now()).replace(/[^\w.-]+/g, '_')}.json`);
+  await fsp.writeFile(file, JSON.stringify(run, null, 2), 'utf8');
+  return file;
+});
+ipcMain.handle('bench:last', async () => {
+  const dir = path.join(benchRoot(), 'results');
+  const files = (await fsp.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.json')).sort();
+  if (!files.length) return null;
+  try {
+    return JSON.parse(await fsp.readFile(path.join(dir, files[files.length - 1]), 'utf8'));
+  } catch {
+    return null;
+  }
+});
+ipcMain.handle('bench:has', async (_e, tool) => {
+  const r = await runQuiet(tool === 'python' ? (process.platform === 'win32' ? 'python' : 'python3') : 'node', ['--version'], 10_000);
+  return r.code === 0 && !/Microsoft Store|was not found/i.test(r.out || '');
+});
 ipcMain.handle('mcp:reconnect', () => mcp.connectAll(loadSettings().mcpServers));
 ipcMain.handle('mcp:connectOne', (_e, cfg) => mcp.connectOne(cfg));
 ipcMain.handle('mcp:disconnect', (_e, id) => mcp.disconnectOne(id));
@@ -2671,16 +3243,15 @@ function commandEnv() {
   const env = { ...process.env };
   const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
   const parts = [env[key] || ''];
-  const dir = gitDir();
-  if (dir) {
-    const root = path.dirname(dir); // the Git install root (parent of cmd/)
-    const extra = [dir, path.join(root, 'bin'), path.join(root, 'mingw64', 'bin'), path.join(root, 'usr', 'bin')].filter(safeExists);
-    if (extra.length) parts.unshift(extra.join(path.delimiter));
-  }
+  // Git's own folders first; its Unix tools (usr\bin) last, so Windows' timeout, find and sort
+  // are not replaced by Unix ones of the same name (src/cmdrun.js).
+  const g = CmdRun.gitPathParts(gitDir(), path.join, safeExists);
+  if (g.before.length) parts.unshift(g.before.join(path.delimiter));
   const reg = registryPath();
   if (reg) parts.push(reg);
   const login = loginShellPath();
   if (login) parts.push(login);
+  if (g.after.length) parts.push(g.after.join(path.delimiter));
   env[key] = parts.filter(Boolean).join(path.delimiter);
   return env;
 }

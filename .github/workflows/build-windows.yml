@@ -54,12 +54,21 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:craft
       - run: xvfb-run -a npm run test:e2e:freecloud
       - run: xvfb-run -a npm run test:e2e:gpucrash
+      - run: xvfb-run -a npm run test:e2e:planbudget
+      - run: xvfb-run -a npm run test:e2e:architect
+      - run: xvfb-run -a npm run test:e2e:bench
       - run: xvfb-run -a npm run test:e2e:progress
       - run: xvfb-run -a npm run test:e2e:gpufit
       - run: xvfb-run -a npm run test:e2e:mcpimages
       - run: xvfb-run -a npm run test:e2e:lmstudio
       - run: xvfb-run -a npm run test:e2e:checkapi
       - run: xvfb-run -a npm run test:e2e:runnerfixes
+      - run: xvfb-run -a npm run test:e2e:bgserver
+      - run: xvfb-run -a npm run test:e2e:pagetest
+      - run: xvfb-run -a npm run test:e2e:hermes
+      - run: xvfb-run -a npm run test:e2e:hermes2
+      - run: xvfb-run -a npm run test:e2e:modelfix
+      - run: xvfb-run -a npm run test:e2e:testgate
       - run: xvfb-run -a npm run test:e2e:steer
       - run: xvfb-run -a npm run test:e2e:goal
       - run: xvfb-run -a npm run test:e2e:hardening
@@ -79,6 +88,12 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:toolargs
       - run: xvfb-run -a npm run test:e2e:remote
       - run: xvfb-run -a npm run test:e2e:review
+      - run: xvfb-run -a npm run test:e2e:strata
+      - run: xvfb-run -a npm run test:e2e:cachekeep
+      - run: xvfb-run -a npm run test:e2e:qwen4
+      - run: xvfb-run -a npm run test:e2e:rmmodel
+      - run: xvfb-run -a npm run test:e2e:stepbudget
+      - run: xvfb-run -a npm run test:e2e:speedtune
 
   build:
     needs: smoke

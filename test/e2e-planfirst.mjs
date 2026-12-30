@@ -110,12 +110,17 @@ try {
     document.querySelector('#s-model').value = 'local-mock';
     document.querySelector('#s-agentMode').checked = true;
     document.querySelector('#s-planFirst').checked = true;
+    document.querySelector('#s-planWith').value = 'node'; // not left over from another test
+    document.querySelector('#s-heavy-enabled').checked = false; // nor a planner whose mock server is gone
     document.querySelector('#s-approvalMode').value = 'auto';
     if (document.querySelector('#s-lessonsEnabled')) document.querySelector('#s-lessonsEnabled').checked = false;
     settingsNodes = settingsNodes.filter((n) => n.id === 'this-pc').map((n) => ({ ...n, enabled: true, highPerf: false }));
     settingsNodes.push({ id: 'node-hp', name: 'Big PC', baseUrl: hp, enabled: true, highPerf: true });
     return document.querySelector('#s-save').onclick();
   }, [localBase, hpBase]);
+  // This test counts the everyday model's requests; its executor writes calc.py and finishes
+  // without running it, which v0.57's test-before-done reminder would (rightly) push back on.
+  await win.evaluate(async () => { state.settings = await api.setSettings({ testBeforeDone: false }); });
 
   await win.evaluate(async (dir) => {
     await openWorkspace(dir);
@@ -160,7 +165,7 @@ try {
   if (errors.length) fail(`renderer errors: ${errors.join(' || ').slice(0, 500)}`);
   // Leave settings pristine for whatever suite runs next.
   await win.evaluate(async () => {
-    state.settings = await api.setSettings({ ollamaNodes: [], planFirst: false });
+    state.settings = await api.setSettings({ ollamaNodes: [], planFirst: false, testBeforeDone: true });
     syncNodeRouting();
   }).catch(() => {});
   const watchdog = setTimeout(() => {

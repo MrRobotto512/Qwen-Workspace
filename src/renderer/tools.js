@@ -153,7 +153,7 @@ const CORE_TOOLS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, cloning a big repo, an installer) pass timeout_seconds, up to 3600. A command killed by the timeout says so at the end of its output; rerun it with a larger timeout_seconds instead of assuming it failed.',
+      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, cloning a big repo, an installer) pass timeout_seconds, up to 3600. A command killed by the timeout says so at the end of its output; rerun it with a larger timeout_seconds instead of assuming it failed. A server (npm run dev, python -m http.server) is fine to start: once it is up the command returns and the server keeps running in the background — start it once, not again. To check a web page, use test_app with the .html file instead: no server is needed.',
       parameters: {
         type: 'object',
         properties: {
@@ -324,7 +324,9 @@ function mcpOffHere() {
 function mcpToolSpecs() {
   const out = [];
   const off = mcpOffHere();
-  for (const srv of state.mcp || []) {
+  // In a fixed order (v0.64): servers finish starting in any order, and a different order is a
+  // different prompt start, which the model server must read again from the top.
+  for (const srv of CacheKeep.sortedServers(state.mcp)) {
     if (srv.status !== 'ready' || off.has(srv.id)) continue;
     for (const t of srv.tools || []) {
       out.push({ type: 'function', function: { name: t.name, description: `[${srv.id}] ${t.description || t.rawName}`, parameters: t.parameters || { type: 'object', properties: {} } } });
@@ -413,10 +415,13 @@ function toolsFor(c) {
   const deferred = deferredCatalog();
   const tools = [...core, ...deferred.filter((t) => active.has(t.function.name))];
   if (c.skills?.length) tools.push(LOAD_SKILL_TOOL);
-  if (state.semReady) tools.push(SEM_TOOL);
+  // The index finishing mid-task would add a tool to the top of the prompt (a full re-read):
+  // a task keeps the tool set it started with (c.toolFreeze, set when the task starts).
+  if (c.toolFreeze ? c.toolFreeze.sem : state.semReady) tools.push(SEM_TOOL);
   if (heavyOverride()) tools.push(state.settings.consultFreely ? CONSULT_TOOL_FREE : CONSULT_TOOL);
   if ((heavyOverride() || conversationOverride(c)) && !tools.some((t) => t.function.name === 'run_program')) tools.push(PROGRAM_TOOL);
-  if (deferred.some((t) => !active.has(t.function.name))) tools.push(TOOL_SEARCH_TOOL);
+  // Kept even after every deferred tool is loaded, so the list does not change (v0.64).
+  if (deferred.length) tools.push(TOOL_SEARCH_TOOL);
   if (subagentsAvailable(c)) tools.push(DELEGATE_TOOL);
   // A subagent runs unattended next to others: nobody is there to answer its questions.
   return c.isSubagent ? tools.filter((t) => t.function.name !== 'ask_user') : tools;
@@ -591,8 +596,16 @@ function normPath(p) {
   return s.replace(/^\.\//, '').replace(/^\/+/, '') || '.';
 }
 
+// A long result keeps its start and its end (toolbudget.js): errors and test failures are at the end.
 function truncate(s) {
-  return s.length > MAX_TOOL_RESULT ? s.slice(0, MAX_TOOL_RESULT) + `\n... [truncated ${s.length - MAX_TOOL_RESULT} chars]` : s;
+  const max = Math.min(MAX_TOOL_RESULT, ToolBudget.budgetFor(state.settings?.contextLength));
+  return ToolBudget.headTail(String(s ?? ''), max).text;
+}
+
+// A tool's JSON schema (`parameters`) by name, for repairing and coercing its arguments.
+function toolSchemaFor(name) {
+  const all = [...ALL_TOOLS, PROGRAM_TOOL, SEM_TOOL, CONSULT_TOOL, DELEGATE_TOOL, ...mcpToolSpecs()];
+  return all.find((t) => t.function?.name === name)?.function?.parameters || null;
 }
 
 // Thin wrappers over the pure parser in toolparse.js, passing the current tool names (built-in

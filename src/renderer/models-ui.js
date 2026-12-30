@@ -38,12 +38,94 @@ async function openModels(mode) {
   const [specs, tags] = await Promise.all([api.systemSpecs(), api.ollamaTags()]);
   state.specs = specs;
   state.tags = tags;
+  forgetMissing();
   renderModels();
+  discoverModels();
   renderOtherNodes();
   refreshNodeHealth(true).then(renderOtherNodes);
 }
 
-// Read-only view of what each remote Ollama node has installed. Downloading and the
+// What in QWS points at a model on a server: the everyday model, the planner, a node's pinned
+// model. Said in the removal question, so nobody removes the model in use by surprise.
+function modelUses(model, baseUrl) {
+  const s = state.settings;
+  const root = (u) => CacheKeep.serverKey(u);
+  const uses = [];
+  // The server the removal goes to: a node's, or the one the Models window lists (main.js
+  // ollamaBase: the configured Ollama, else this PC's default).
+  const target = root(baseUrl || localOllama());
+  const onThisPc = target === root(localOllama());
+  if (Nodes.sameModel(model, s.model) && (s.provider === 'ollama' ? onThisPc || Nodes.multiNode(s) : false)) uses.push('the everyday model');
+  if (s.heavy?.enabled && Nodes.sameModel(model, s.heavy.model) && s.heavy.provider === 'ollama' && root(s.heavy.baseUrl) === target) uses.push('the planner model');
+  return uses;
+}
+
+// The Ollama the Models window lists (state.tags.base from main.js ollamaBase).
+const localOllama = () => state.tags?.base || (state.settings.provider === 'ollama' ? state.settings.baseUrl : 'http://localhost:11434');
+// What to call that server: "this PC" when it is local, else its host (it may be another PC).
+function localName() {
+  try {
+    const host = new URL(localOllama()).hostname;
+    return /^(localhost|127\.\d+\.\d+\.\d+|\[?::1\]?)$/i.test(host) ? 'this PC' : host;
+  } catch {
+    return 'this PC';
+  }
+}
+
+// Remove a downloaded model, after asking (v0.66). `node` is a remote node, or null for the
+// server the Models window lists.
+async function removeModel(model, node = null) {
+  const sizeGB = node ? (state.nodeHealth.byId[node.id]?.sizes?.[model] || 0) / 1e9 : (state.tags?.models || []).find((m) => m.name === model)?.size / 1e9 || 0;
+  if (state.pulls.has(model) && !node) return flash(`${model} is still downloading: cancel it first`);
+  if (!confirm(removeQuestion(model, { where: node ? node.name : localName(), sizeGB, uses: modelUses(model, node?.baseUrl) }))) return;
+  const res = await api.ollamaRemove(model, node ? node.baseUrl : undefined);
+  if (!res?.ok) {
+    toast({ key: `rm-${model}`, icon: 'alert', text: `Couldn't remove ${model}: ${res?.error || 'no answer'}` });
+    return;
+  }
+  flash(`Removed ${model}${node ? ` from ${node.name}` : ''}`);
+  if (node) {
+    // Re-check just this node (refreshNodeHealth skips everything when only This PC is
+    // enabled, which would leave the removed model listed).
+    const [h] = await api.nodesCheck([{ id: node.id, baseUrl: node.baseUrl, keyEnv: node.keyEnv }]).catch(() => []);
+    if (h) state.nodeHealth.byId[node.id] = h;
+    else {
+      const old = state.nodeHealth.byId[node.id];
+      if (old?.models) old.models = old.models.filter((x) => x !== model);
+    }
+  } else state.tags = await api.ollamaTags();
+  if (!$('#models-modal').classList.contains('hidden')) {
+    renderModels();
+    renderOtherNodes();
+  }
+  if (!node) checkConnection();
+}
+
+// Every model downloaded on this PC, with its size and a Remove button — including ones the
+// catalog above does not list (other families, Hugging Face builds, custom tags).
+function renderInstalled() {
+  const box = $('#m-installed');
+  if (!box) return;
+  const tags = state.tags;
+  const list = tags?.running ? [...(tags.models || [])].sort((a, b) => (b.size || 0) - (a.size || 0)) : [];
+  if (!list.length) {
+    box.replaceChildren();
+    return;
+  }
+  const total = list.reduce((n, m) => n + (m.size || 0), 0) / 1e9;
+  box.replaceChildren(
+    el('div', { class: 'section-title', text: `Downloaded on ${localName()} · ${formatGB(total)}` }),
+    ...list.map((m) => {
+      const uses = modelUses(m.name);
+      return el('div', { class: 'mcp-item', dataset: { installed: m.name } },
+        el('div', { class: 'mcp-main' },
+          el('div', { class: 'mcp-name', text: m.name }),
+          el('div', { class: 'mcp-sub', text: [formatGB((m.size || 0) / 1e9), m.params, m.quant, uses.length ? `in use as ${uses.join(' and ')}` : ''].filter(Boolean).join(' · ') })),
+        el('button', { class: 'icon-btn', title: `Remove ${m.name} from ${localName()}`, disabled: state.pulls.has(m.name), onclick: () => removeModel(m.name) }, iconEl('trash')));
+    }));
+}
+
+// What each remote Ollama node has downloaded, each with a Remove button. Downloading and the
 // hardware-fit estimates stay about this PC; a remote node manages its own models.
 function renderOtherNodes() {
   const box = $('#m-nodes');
@@ -59,21 +141,61 @@ function renderOtherNodes() {
     ...remotes.map((n) => {
       const h = state.nodeHealth.byId[n.id];
       const models = h?.up ? h.models || [] : [];
-      return el('div', { class: 'mcp-item' },
+      // Only an Ollama node removes models through its API (LM Studio and Strata manage their own).
+      const removable = h?.up && (h.kind || 'ollama') === 'ollama';
+      return el('div', { class: 'mcp-item', dataset: { node: n.id } },
         el('span', { class: `dot ${!n.enabled ? '' : h?.up ? 'ready' : 'error'}` }),
         el('div', { class: 'mcp-main' },
           el('div', { class: 'mcp-name', text: `${n.name}${n.enabled ? '' : ' (disabled)'}` }),
-          el('div', {
-            class: 'mcp-sub',
-            title: models.join('\n'),
-            text: !n.enabled && !h ? n.baseUrl : h?.up ? (models.length ? models.join(', ') : 'No models downloaded') : `Not reachable${h?.error ? `: ${h.error}` : ''}`
-          })));
+          removable && models.length
+            ? el('div', { class: 'node-models' }, ...models.map((m) => el('span', { class: 'node-model', dataset: { model: m } },
+              el('span', { text: `${m}${h.sizes?.[m] ? ` · ${formatGB(h.sizes[m] / 1e9)}` : ''}` }),
+              el('button', { class: 'icon-btn small', title: `Remove ${m} from ${n.name}`, onclick: () => removeModel(m, n) }, iconEl('trash')))))
+            : el('div', {
+              class: 'mcp-sub',
+              title: models.join('\n'),
+              text: !n.enabled && !h ? n.baseUrl : h?.up ? (models.length ? models.join(', ') : 'No models downloaded') : `Not reachable${h?.error ? `: ${h.error}` : ''}`
+            })));
     }));
 }
 
 function installedNames() {
   return new Set((state.tags?.models || []).map((m) => m.name));
 }
+
+// Announced models (DISCOVER_CATALOG): look for each in Ollama's library, then as a Hugging
+// Face GGUF, once per opening of Models (v0.65). Re-renders when an answer arrives.
+async function discoverModels({ fresh = false } = {}) {
+  for (const m of DISCOVER_CATALOG) {
+    const cur = state.discover[m.id];
+    if (cur?.status === 'checking' || cur?.status === 'ok') continue;
+    state.discover[m.id] = { status: 'checking' };
+    let found = null;
+    let error = null;
+    for (const tag of m.discover.tags) {
+      const r = await api.ollamaLibrary(tag, { fresh }).catch((e) => ({ status: 'error', error: cleanError(e) }));
+      if (r?.status === 'ok') {
+        found = { status: 'ok', id: r.id, sizeGB: r.sizeGB, source: 'ollama' };
+        break;
+      }
+      if (r?.status === 'error') error = r.error;
+    }
+    if (!found && m.discover.hf) {
+      const h = await api.hfResolve(m.discover.hf, { fresh }).catch(() => null);
+      if (h?.status === 'ok') found = { status: 'ok', id: h.ollamaId, sizeGB: h.sizeGB, source: 'huggingface' };
+      else if (h?.status === 'error') error = error || h.error;
+    }
+    state.discover[m.id] = found || { status: error ? 'error' : 'missing', error };
+    if (!$('#models-modal').classList.contains('hidden')) renderModels();
+  }
+}
+// A model not found last time is looked for again: forget the "missing" and "error" answers
+// (found ones stay, and a check still running is left to finish rather than started twice).
+function forgetMissing() {
+  state.discover = Object.fromEntries(Object.entries(state.discover).filter(([, d]) => d.status === 'ok' || d.status === 'checking'));
+}
+// The discovered models to list now (found, or already downloaded).
+const discoveredNow = () => discoveredModels(state.discover, [...installedNames()]);
 
 function renderModels() {
   const specs = state.specs;
@@ -108,6 +230,16 @@ function renderModels() {
       el('span', { class: 'grow', text: 'Without a supported GPU, local models run on the CPU and respond slowly. For faster answers, use Qwen through a cloud provider (DashScope or OpenRouter) in Settings.' }),
       el('button', { class: 'ghost', onclick: openSettings }, 'Open Settings')));
   }
+  // Announced models not found (yet): one line each, so their absence is explained.
+  for (const m of DISCOVER_CATALOG) {
+    const d = state.discover[m.id];
+    if (discoveredNow().some((x) => x.name === m.name) || !d || d.status === 'checking') continue;
+    notices.push(el('div', { class: 'notice' }, iconEl('info'),
+      el('span', { class: 'grow', text: d.status === 'missing'
+        ? `${m.name} is not in Ollama's library yet, and no Hugging Face build Ollama can pull was found. QWS looks again each time you open Models.`
+        : `Couldn't check whether ${m.name} is in Ollama's library (${d.error || 'no answer'}).` }),
+      el('button', { class: 'ghost', onclick: () => { forgetMissing(); discoverModels({ fresh: true }); renderModels(); } }, iconEl('refresh'), 'Check again')));
+  }
   $('#m-ollama').replaceChildren(...notices);
 
   $$('#m-mode button').forEach((b) => b.classList.toggle('on', b.dataset.mode === state.modelsMode));
@@ -116,17 +248,19 @@ function renderModels() {
     notices.push(el('div', { class: 'notice' }, iconEl('info'),
       el('span', { class: 'grow', text: "YaRN stretches a model's position encoding so it can read past the 32K tokens it was trained on, up to 128K. Ollama can't switch YaRN on by itself, so these are separate downloads with YaRN built in (Unsloth's builds on Hugging Face). Qwen notes YaRN can slightly lower quality on short prompts: use these for big tasks and keep a standard model for everyday work. Tip: setting OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0 for Ollama roughly halves the memory long contexts need." })));
     $('#m-ollama').replaceChildren(...notices);
-    const { models, recommended } = recommendLongContext(specs);
+    const { models, recommended } = recommendLongContext(specs, discoveredNow());
     const sorted = [...models].sort((a, b) => (b.id === recommended?.id) - (a.id === recommended?.id) || fitOrder[b.fit] - fitOrder[a.fit] || b.rank - a.rank);
     $('#m-list').replaceChildren(...sorted.map((plan) => modelRow(longVariant(plan), plan.id === recommended?.id, false)));
+    renderInstalled();
     return;
   }
-  const { models, recommended, stronger } = recommendModels(specs);
+  const { models, recommended, stronger } = recommendModels(specs, discoveredNow());
   const sorted = [...models].sort((a, b) => {
     const pri = (m) => (m.id === recommended?.id ? 2 : m.id === stronger?.id ? 1 : 0);
     return pri(b) - pri(a) || fitOrder[b.fit] - fitOrder[a.fit] || b.rank - a.rank;
   });
   $('#m-list').replaceChildren(...sorted.map((m) => modelRow(m, m.id === recommended?.id, m.id === stronger?.id)));
+  renderInstalled();
 }
 
 // The row to show for a long-context plan: the regular model when its native context is
@@ -204,9 +338,11 @@ function renderModelAction(row, m, installed, inUse, highlight) {
       el('div', { class: 'ptext', text: pullText(pull) }),
       el('button', { class: 'ghost', onclick: () => api.ollamaPullCancel(m.id) }, 'Cancel'));
   } else if (inUse) {
-    act.replaceChildren(el('button', { class: 'ghost', disabled: true }, iconEl('check'), 'In use'));
+    act.replaceChildren(el('button', { class: 'ghost', disabled: true }, iconEl('check'), 'In use'),
+      el('button', { class: 'icon-btn', title: `Remove ${m.id} from ${localName()}`, onclick: () => removeModel(m.id) }, iconEl('trash')));
   } else if (installed) {
-    act.replaceChildren(el('button', { class: 'primary', onclick: () => useModel(m) }, m.ctxDetail ? `Use at ${formatContext(m.ctx)}` : 'Use'));
+    act.replaceChildren(el('button', { class: 'primary', onclick: () => useModel(m) }, m.ctxDetail ? `Use at ${formatContext(m.ctx)}` : 'Use'),
+      el('button', { class: 'icon-btn', title: `Remove ${m.id} from ${localName()}`, onclick: () => removeModel(m.id) }, iconEl('trash')));
   } else {
     act.replaceChildren(el('button', {
       class: highlight ? 'primary' : 'ghost',
@@ -240,6 +376,17 @@ api.onPullProgress((p) => {
 
 async function downloadModel(m) {
   if (state.pulls.has(m.id)) return;
+  // A model that needs a newer Ollama would download and then fail to load ("unknown model
+  // architecture"): say so first.
+  // A source build reports 0.0.0: unknown, not old.
+  if (m.minOllama && state.tags?.version && state.tags.version !== '0.0.0' && CacheKeep.versionAtLeast(state.tags.version, m.minOllama) === false) {
+    toast({
+      key: `pull-${m.id}`, icon: 'alert', timeout: 30000,
+      text: `${m.name} needs Ollama ${m.minOllama} or newer; this PC has ${state.tags.version}. Update Ollama, then download it.`,
+      actions: [{ label: 'Get Ollama', primary: true, onClick: () => api.openExternal('https://ollama.com/download') }]
+    });
+    return;
+  }
   state.pulls.set(m.id, { status: 'starting', completed: 0, total: 0 });
   if (!$('#models-modal').classList.contains('hidden')) renderModels();
   flash(`Downloading ${m.id}…`);
@@ -247,7 +394,7 @@ async function downloadModel(m) {
   state.pulls.delete(m.id);
   state.tags = await api.ollamaTags();
   if (res.ok) {
-    const entry = state.specs ? recommendModels(state.specs).models.find((x) => x.id === m.id) : null;
+    const entry = state.specs ? recommendModels(state.specs, discoveredNow()).models.find((x) => x.id === m.id) : null;
     const target = m.ctx ? m : entry || m;
     toast({
       key: `pull-${m.id}`,

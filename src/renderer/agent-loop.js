@@ -21,7 +21,10 @@ async function loadProjectMemory() {
 function systemPrompt(c) {
   const agent = state.settings.agentMode && !!state.ws;
   const web = agent && state.settings.webResearch !== false;
-  const key = `${agent}|${web}|${mcpToolSpecs().map((t) => t.function.name).join(',')}|${c.workspace}|${c.memory?.text || ''}|${state.userMemory || ''}|${(c.skills || []).map((sk) => `${sk.name}:${sk.description}`).join(',')}|${!!c.isSubagent}|${subagentsAvailable(c)}|${!!(state.settings.consultFreely && heavyOverride())}|${state.settings.stopRule !== false}`;
+  // Personal memory as it was when the task started (c.userMemorySnap), so a remember call
+  // mid-task does not change the prompt start.
+  const userMemory = c.userMemorySnap ?? state.userMemory;
+  const key = `${agent}|${web}|${mcpToolSpecs().map((t) => t.function.name).join(',')}|${c.workspace}|${c.memory?.text || ''}|${userMemory || ''}|${(c.skills || []).map((sk) => `${sk.name}:${sk.description}`).join(',')}|${!!c.isSubagent}|${subagentsAvailable(c)}|${!!(state.settings.consultFreely && heavyOverride())}|${state.settings.stopRule !== false}`;
   if (c.sysPrompt?.key === key) return c.sysPrompt.text;
   const win = state.ws?.platform === 'win32';
   const parts = [
@@ -31,7 +34,7 @@ function systemPrompt(c) {
     state.ws ? `Project folder: ${state.ws.root}` : 'No project folder is open yet.',
     `Operating system: ${win ? 'Windows (commands run in cmd.exe; use Windows syntax such as "dir", "type", "&&")' : state.ws?.platform === 'darwin' ? 'macOS (commands run in /bin/sh; use POSIX syntax; install software with Homebrew via install_app)' : state.ws?.platform || 'unknown'}`,
     `Conversation started: ${new Date(c.createdAt).toDateString()}`,
-    state.userMemory?.trim() ? `<user_memory>\nWhat the user told you about themselves and their setup (personal memory, shared by every project):\n${state.userMemory.trim()}\n</user_memory>` : null,
+    userMemory?.trim() ? `<user_memory>\nWhat the user told you about themselves and their setup (personal memory, shared by every project):\n${userMemory.trim()}\n</user_memory>` : null,
     c.memory ? `<project_memory file="${c.memory.name}">\n${c.memory.text}\n</project_memory>` : null,
     agent && c.skills?.length
       ? `<skills>\nTask-specific instructions. When a task matches one, call load_skill with its name before starting.\n${c.skills.map((sk) => `- ${sk.name}: ${sk.description}`).join('\n')}\n</skills>`
@@ -105,8 +108,45 @@ function planText(todos) {
   return todos.map((t) => `${todoLines([t])}${t.details ? `\n${t.details.split('\n').map((l) => `    ${l}`).join('\n')}` : ''}`).join('\n');
 }
 
+// The reply budget for a planning turn and for a retry after a reply that was cut off: the
+// detailed plan (an explanation plus every step's details) does not fit in 4,096 tokens.
+const PLAN_REPLY_TOKENS = 16000;
+const ARCHITECT_REPLY_TOKENS = 32000; // a whole first version of a file or two
+
+// Architect mode: the files a from-scratch task will create — the ones the user named or the
+// plan names that do not exist yet (at most three). Empty when the task edits existing files.
+async function architectTargets(c) {
+  const userNamed = new Set(userNamedFiles(c).map((f) => f.toLowerCase()));
+  const names = Escalation.namedFiles([...Honesty.userWords(c.history, { max: 6, clip: 4000 }), ...(c.todos || []).map((t) => t.content)])
+    .filter((f) => !/[*?<>|]/.test(f))
+    // Notes are not what the planner should spend a big call on (a field report: the architect
+    // wrote QWEN.md because the plan mentioned it) — unless the user asked for that very file.
+    .filter((f) => !Escalation.isNotesFile(f) || userNamed.has(f.toLowerCase()))
+    .slice(0, 6);
+  const missing = [];
+  for (const f of names) {
+    const exists = await api.read(normPath(f)).then(() => true, () => false);
+    if (!exists) missing.push(f);
+  }
+  return missing.length && missing.length <= 3 ? missing : [];
+}
+
+// An edit whose new text is the text already there (a field report: qwen3:8b "edited" the CSS
+// of a page the architect had just written, +0 −0, and it counted as a step done). Nothing is
+// written and it is not progress.
+function unchangedEdit(p) {
+  return { result: `Nothing changed: new_text is the same as the text already in ${p}, so the file is as it was. If ${p} already does what this step needs, test it and mark the step done; otherwise write the change you meant.`, meta: 'no change', progress: false };
+}
+
+// The files the user named in this conversation, in their own words.
+function userNamedFiles(c) {
+  return Escalation.namedFiles(Honesty.userWords(c.history, { max: 6, clip: 4000 }));
+}
+
 function turnReminder(c) {
   const lines = [];
+  const named = userNamedFiles(c);
+  if (named.length) lines.push(`Files the user named: ${named.join(', ')} — create and edit exactly these names; do not put the work in other files instead.`);
   if (c.todos?.length) {
     lines.push(`Plan (update it with todo_write as you go):\n${todoLines(c.todos)}`);
     // The planner's detailed instructions for the step being worked on, and its overview, come
@@ -224,6 +264,11 @@ async function screenshotPixels(png) {
 // ---------- prove-it checks for test_app (from storytold/craft-anything) ----------
 const BLANK_LINE = 'Blank screen: the screenshot is one flat colour, so nothing was drawn. This counts as a failed test — make sure the page or window draws its first frames (check the render loop, the camera and that objects are added to the scene) and test again.';
 
+// A page that is a game: it draws on a <canvas> and the user asked for a game.
+function pageIsGame(c, r) {
+  return !!(r.hasCanvas || r.wantsCanvas) && SelfTest.looksLikeGame(Honesty.userWords(c.history, { max: 6, clip: 2000 }).join('\n'));
+}
+
 // The game's own self-test report, judged: { text, failed } or null when there was none.
 function selfTestLines(c, r, web) {
   if (web && r.selfTest) {
@@ -234,10 +279,12 @@ function selfTestLines(c, r, web) {
       parsed = null;
     }
     if (parsed && parsed.error && !parsed.steps) return { text: `window.selfTest() failed: ${parsed.error}`, failed: true };
-    const j = SelfTest.judge(parsed);
+    // The game contract (move, act, hud) is for games; a counter page or a form is judged by
+    // its own steps.
+    const j = SelfTest.judge(parsed, { game: pageIsGame(c, r) });
     return { text: j.text, failed: !j.passed };
   }
-  if (web && r.hasCanvas && !r.hasSelfTest) {
+  if (web && pageIsGame(c, r) && !r.hasSelfTest) {
     const first = !c.selfTestAsked;
     c.selfTestAsked = true;
     return { text: first ? SelfTest.MISSING_WEB : 'Still no window.selfTest() on this canvas page — add the self-test described earlier before calling the game done.', failed: false };
@@ -284,9 +331,9 @@ async function likenessLines(c, args, web, shot) {
 
 // The lines a text-only model gets after a test_app screenshot: the blind-model rule, the
 // pixel check, and a vision model's description when one is available.
-async function describeForBlindModel(c, shot) {
+async function describeForBlindModel(c, shot, where = {}) {
   const lines = [Honesty.BLIND_NOTE];
-  const px = GuiTest.pixelNote(await screenshotPixels(shot.png));
+  const px = GuiTest.pixelNote(await screenshotPixels(shot.png), where);
   if (px) lines.push(px);
   if (state.settings.describeScreens === false) return lines.join('\n');
   c.lookCache = c.lookCache || new Map();
@@ -299,7 +346,7 @@ async function describeForBlindModel(c, shot) {
       const task = Honesty.userWords(c.history, { max: 1 })[0] || '';
       const payload = { override: who.override, messages: [{ role: 'user', content: Honesty.lookPrompt(task), images: [{ mime: 'image/png', data: shot.png }] }] };
       const res = who.cloud ? await cloudChat(c, 'look', payload) : await api.chatStream(`look${Date.now()}`, payload);
-      if (who.cloud && res.usage) recordSpend(c, res.model || who.override.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+      if (who.cloud && res.usage) recordSpend(c, res.model || who.override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
       const text = res.ok ? stripThink(res.content || '').trim().slice(0, 1200) : '';
       DebugLog.add(c, 'notice', { text: text ? `look: ${who.label} described the screenshot` : `look: ${who.label} failed — ${String(res.error || 'empty answer').slice(0, 160)}` });
       if (text) look = { by: res.model && who.cloud ? res.model : who.label, text };
@@ -400,6 +447,67 @@ async function cloudChat(c, kind, payload) {
   return { ok: false, error: 'No cloud model answered.' };
 }
 
+// After a write or edit landed: the syntax check (syntaxcheck.js in main, from Hermes Agent).
+// An error this change introduced counts as a failed step, so the model fixes it next instead of
+// building on a broken file. A file that was already broken is different (a benchmark run: the
+// "repair broken JSON" task was failed three times over and handed to the planner, because each
+// error fixed revealed the next one, worded differently): what is left is reported as
+// information, and the step is not failed.
+async function afterWrite(c, p, before, out, { edit = false, after = null } = {}) {
+  if (!out || out.rejected || /^Error/.test(String(out.result || '')) || state.settings.syntaxCheck === false) return out;
+  const sc = await api.syntaxCheck(p, before ?? null).catch(() => null);
+  // A small file that an edit left broken is rewritten whole next (a benchmark run: two edits
+  // of a 6-line JSON file each fixed one error and left the next, then the model looped);
+  // the broken line itself is quoted, since the model cannot see line numbers.
+  // What is on disk now (a partially approved edit wrote less than was proposed).
+  after = await api.read(p).catch(() => after);
+  const small = edit && Syntax.isSmallFile(after ?? before);
+  const at = (e) => Syntax.lineText(after, e?.line);
+  // What the finish gate needs to know (v0.58): is this file still broken after this write?
+  c.broken ||= {};
+  if (sc?.checked && sc.all?.length) c.broken[p] = { line: sc.all[0].line || null, message: sc.all[0].message, text: Syntax.lineText(after, sc.all[0].line).replace(/^ Line \d+ is: ?/, '').replace(/^ Line \d+ is empty\.$/, '') };
+  else if (sc?.checked) delete c.broken[p];
+  if (sc?.brokenBefore && sc.all?.length) {
+    const e = sc.all[0];
+    out.result += `\nSyntax check: ${p} still has a syntax error${e.line ? ` at line ${e.line}` : ''}: ${e.message}${sc.all.length > 1 ? ` (and ${sc.all.length - 1} more)` : ''}.${at(e)} The file was already broken before this change; fix that next.${small ? Syntax.rewriteLine(p, after ?? before, { show: true }) : ''}`;
+    DebugLog.add(c, 'notice', { text: `syntax check: ${p} still broken${e.line ? ` at ${e.line}` : ''} (was broken before)` });
+    return out;
+  }
+  if (!sc?.errors?.length) return out;
+  const e = sc.errors[0];
+  const more = sc.errors.length > 1 ? ` (and ${sc.errors.length - 1} more)` : '';
+  out.result += `\nSyntax check: ${p}${e.line ? ` line ${e.line}` : ''}: ${e.message}${more}.${at(e)} This change introduced it — fix it ${small ? 'now' : 'with your next edit'}, before anything else.${small ? Syntax.rewriteLine(p, after ?? before, { show: true }) : ''}`;
+  out.failed = true;
+  out.meta = 'syntax error';
+  DebugLog.add(c, 'notice', { text: `syntax check: ${p}${e.line ? `:${e.line}` : ''} ${e.message}` });
+  return out;
+}
+
+// A long tool output, fitted to the result budget (toolbudget.js): its start and its end, and
+// the whole of it saved to .qwen/output/ for read_file when anything was cut.
+async function fitResult(c, text, label) {
+  const s = String(text ?? '');
+  const max = ToolBudget.budgetFor(state.settings.contextLength);
+  if (s.length <= max) return s;
+  let file = null;
+  if (state.ws) file = await api.saveOutput(label, s).catch(() => null);
+  const note = file ? ToolBudget.savedNote(file, s.split('\n').length) : '';
+  return `${ToolBudget.headTail(s, max - note.length - 1).text}${note ? `\n${note}` : ''}`;
+}
+
+// A cloud model saw secrets as «redacted secret #n» (redact.js); a file it writes gets the real
+// values back. A placeholder QWS can no longer fill (the app restarted since) is refused.
+async function restorePlaceholders(name, args) {
+  if (!['write_file', 'edit_file'].includes(name)) return null;
+  for (const k of ['content', 'old_text', 'new_text']) {
+    if (typeof args[k] !== 'string' || !args[k].includes('«redacted secret #')) continue;
+    const r = await api.restoreSecrets(args[k]);
+    if (r.unknown) return `Error: ${k} contains «redacted secret #…» placeholders that QWS can no longer fill in with the real values. Leave the lines that hold secrets exactly as they are in the file: change the other lines with edit_file.`;
+    args[k] = r.text;
+  }
+  return null;
+}
+
 // A write that put another script inside code identifiers ("MeshStandard材料") gets a warning
 // in its result, so the model fixes the glitch on its next step instead of shipping it.
 function withGlitchWarning(p, before, after, out) {
@@ -415,8 +523,13 @@ async function executeTool(c, call, row) {
   try {
     args = call.function.arguments ? JSON.parse(call.function.arguments) : {};
   } catch {
-    return { result: `Error: arguments were not valid JSON: ${call.function.arguments.slice(0, 300)}` };
+    // Calls that did not pass through the reply (a subagent's, a program's) get the same repair.
+    const fixed = ArgRepair.repairCall(call.function.arguments, toolSchemaFor(name));
+    if (fixed.failed) return { result: `Error: arguments were not valid JSON (${fixed.error}): ${call.function.arguments.slice(0, 300)}\nWrite the arguments as one JSON object, with line breaks inside strings written as \\n.`, failed: true };
+    args = fixed.value;
   }
+  const unfilled = await restorePlaceholders(name, args);
+  if (unfilled) return { result: unfilled, failed: true };
   // Only the conversation on screen moves the editor around.
   const follow = state.settings.followAgent && c === state.conv;
   // MCP tools run on their server. They are not read-only, so they are barriers (run alone)
@@ -431,6 +544,8 @@ async function executeTool(c, call, row) {
     // free, acting asks once per website, code/uploads/cookies ask every time.
     const browser = BrowserCtl.isBrowserTool(raw);
     c.browserUrl = c.browserUrl || {};
+    const toTestApp = browser && BrowserCtl.localFileRedirect(raw, args, state.ws?.root);
+    if (toTestApp) return { result: toTestApp, meta: 'use test_app' };
     if (browser) {
       const cls = BrowserCtl.classify(raw, args, mcpToolReadOnly(name));
       const site = BrowserCtl.actionSite(raw, args, c.browserUrl[label]);
@@ -460,7 +575,7 @@ async function executeTool(c, call, row) {
       const vision = imgs.length && modelSeesImages(c);
       const note = imgs.length && !vision ? `\n(${imgs.length === 1 ? 'An image was' : `${imgs.length} images were`} returned, but the current model does not look able to see images.)` : '';
       return {
-        result: (browser || untrusted ? r.text : truncate(r.text)) + note, // wrapped text is already capped inside its wrapper
+        result: (browser || untrusted ? r.text : await fitResult(c, r.text, raw)) + note, // wrapped text is already capped inside its wrapper
         meta: r.isError ? 'error' : imgs.length ? `${imgs.length} image${imgs.length === 1 ? '' : 's'}` : 'done',
         failed: r.isError,
         images: vision ? imgs.map((img, i) => ({ ...img, note: `Image ${i + 1} returned by ${label} ${mcpToolShort(name)}.` })) : null
@@ -482,6 +597,7 @@ async function executeTool(c, call, row) {
         const p = normPath(args.path);
         const tab = findTab(p);
         let text = tab ? tab.model.getValue() : await api.read(p);
+        const whole = text;
         const all = text.split(/\r?\n/);
         const lineCount = all.length - (all[all.length - 1] === '' ? 1 : 0);
         // Long files come back a page at a time with a pointer to the next page.
@@ -491,6 +607,7 @@ async function executeTool(c, call, row) {
         if (paged) text = all.slice(start - 1, end).join('\n');
         const header = `${p} (${lineCount} lines)${paged ? `, showing lines ${start}-${end}` : ''}`;
         const more = end < lineCount ? `\n[${lineCount - end} more lines. Call read_file with start_line=${end + 1} to continue.]` : '';
+        FileState.noteRead((c.files ||= {}), p, whole, start, end);
         row.setBody(text);
         if (follow) openFile(p, { preview: true, focus: false, line: start > 1 ? start : null });
         return { result: `${header}:\n${truncate(text)}${more}`, meta: paged ? `lines ${start}–${end} of ${lineCount}` : `${lineCount} lines` };
@@ -506,9 +623,17 @@ async function executeTool(c, call, row) {
         const content = String(args.content ?? '');
         const exists = await api.exists(p);
         const original = exists ? findTab(p)?.model.getValue() ?? (await api.read(p)) : '';
-        if (exists && original === content) return { result: 'File already has exactly this content; nothing changed.', meta: 'no change' };
+        if (exists && original === content) return { result: 'File already has exactly this content; nothing changed.', meta: 'no change', progress: false };
+        // Read before overwrite (filestate.js, from Hermes Agent).
+        if (exists && state.settings.readBeforeWrite !== false) {
+          const blocker = FileState.overwriteBlocker((c.files ||= {}), p, original);
+          if (blocker) {
+            row.setBody(blocker);
+            return { result: blocker, meta: 'read it first', progress: false };
+          }
+        }
         row.setVerb(exists ? 'Rewrite' : 'Create');
-        return withGlitchWarning(p, original, content, await applyAgentEdit(c, row, p, exists ? original : null, content, exists ? `Rewrite ${p}` : `Create ${p}`));
+        return afterWrite(c, p, exists ? original : null, withGlitchWarning(p, original, content, await applyAgentEdit(c, row, p, exists ? original : null, content, exists ? `Rewrite ${p}` : `Create ${p}`)), { after: content });
       }
       case 'edit_file': {
         const p = normPath(args.path);
@@ -522,19 +647,55 @@ async function executeTool(c, call, row) {
         }
         const count = original.split(oldText).length - 1;
         if (count === 0) {
+          // A model re-sending an edit that already landed: say so, not "not found".
+          if (EditMatch.alreadyApplied(original, oldText, newText)) {
+            return { result: `This change is already in ${p}: new_text is in the file and old_text is not. Nothing was changed — move on to the next step.`, meta: 'already applied', progress: false };
+          }
           // Small models often get the indentation wrong; one unambiguous match ignoring it is safe.
           const loose = EditMatch.looseEdit(original, oldText, newText);
+          if (loose.modified === original) return unchangedEdit(p);
           if (loose.modified) {
             const out = withGlitchWarning(p, original, loose.modified, await applyAgentEdit(c, row, p, original, loose.modified, `Edit ${p}`));
             if (!out.rejected && !/^Error/.test(out.result)) out.result += ` (${loose.note}.)`;
-            return out;
+            return afterWrite(c, p, original, out, { edit: true, after: loose.modified });
           }
           if (loose.count > 1) return { result: `Error: old_text was not found exactly in ${p}, and ignoring indentation it matches ${loose.count} places. Read the file again and include more surrounding lines.` };
-          return { result: `Error: old_text was not found in ${p}. Read the file again and copy the exact text, including whitespace.` };
+          // More ways a model's old_text drifts from the file (Hermes Agent's fuzzy_match.py):
+          // literal "\n" escapes, regex whitespace tokens, then curly quotes and long dashes.
+          for (const tier of [EditMatch.escapeEdit, EditMatch.regexWsEdit, EditMatch.unicodeEdit]) {
+            const t = tier(original, oldText, newText);
+            if (t.already) return { result: `This change is already in ${p}: new_text is in the file and old_text is not. Nothing was changed — move on to the next step.`, meta: 'already applied', progress: false };
+            if (t.modified === original) return unchangedEdit(p);
+            if (t.modified) {
+              const out = withGlitchWarning(p, original, t.modified, await applyAgentEdit(c, row, p, original, t.modified, `Edit ${p}`));
+              if (!out.rejected && !/^Error/.test(out.result)) out.result += ` (${t.note}.)`;
+              return afterWrite(c, p, original, out, { edit: true, after: t.modified });
+            }
+          }
+          // Last resort: the same text with different spacing and line breaks (a one-line file
+          // edited as if it were pretty-printed), when it matches exactly one place.
+          const blind = EditMatch.blindEdit(original, oldText, newText);
+          if (blind.modified === original) return unchangedEdit(p);
+          if (blind.modified) {
+            const out = withGlitchWarning(p, original, blind.modified, await applyAgentEdit(c, row, p, original, blind.modified, `Edit ${p}`));
+            if (!out.rejected && !/^Error/.test(out.result)) out.result += ` (${blind.note}.)`;
+            return afterWrite(c, p, original, out, { edit: true, after: blind.modified });
+          }
+          // Last: a block remembered slightly wrong — anchored on its first and last lines, or
+          // every line mostly alike — when that points at exactly one place.
+          const similar = EditMatch.similarEdit(original, oldText, newText);
+          if (similar.modified === original) return unchangedEdit(p);
+          if (similar.modified) {
+            const out = withGlitchWarning(p, original, similar.modified, await applyAgentEdit(c, row, p, original, similar.modified, `Edit ${p}`));
+            if (!out.rejected && !/^Error/.test(out.result)) out.result += ` (${similar.note}.)`;
+            return afterWrite(c, p, original, out, { edit: true, after: similar.modified });
+          }
+          return { result: editMissMessage(c, p, original, oldText), failed: true };
         }
         if (count > 1) return { result: `Error: old_text matches ${count} places in ${p}. Include more surrounding lines so it is unique.` };
         const modified = original.replace(oldText, () => newText);
-        return withGlitchWarning(p, original, modified, await applyAgentEdit(c, row, p, original, modified, `Edit ${p}`));
+        if (modified === original) return unchangedEdit(p);
+        return afterWrite(c, p, original, withGlitchWarning(p, original, modified, await applyAgentEdit(c, row, p, original, modified, `Edit ${p}`)), { edit: true, after: modified });
       }
       case 'delete_file': {
         const p = normPath(args.path);
@@ -553,6 +714,7 @@ async function executeTool(c, call, row) {
         await api.remove(p, { quiet: true });
         if (findTab(p)) closeTab(p, true);
         recordChange(c, p, original, null);
+        if (c.files) delete c.files[p];
         state.fileIndex = null;
         renderTree();
         row.linkToChange(p);
@@ -579,6 +741,10 @@ async function executeTool(c, call, row) {
         if (findTab(from)) closeTab(from, true);
         recordChange(c, to, null, content);
         recordChange(c, from, content, null);
+        if (c.files?.[from]) {
+          c.files[to] = c.files[from];
+          delete c.files[from];
+        }
         expandTo(to);
         state.fileIndex = null;
         renderTree();
@@ -595,7 +761,9 @@ async function executeTool(c, call, row) {
         api.skillsUsed?.(skill.id).catch(() => {});
         const more = !args.file && r.files.length ? `\n\nSupporting files (load one with load_skill and file): ${r.files.join(', ')}` : '';
         const where = !args.file && r.folder ? `\n\n${SkillRun.folderNote(r.folder)}` : '';
-        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content), r.folder, args.file)}${more}${where}`, meta: args.file || `${skill.scope} skill` };
+        const heavy = SkillPicks.loadNote(String(r.content || '').length, contextUse(c).window);
+        if (heavy) DebugLog.add(c, 'notice', { text: `skill ${skill.name}: ${SkillPicks.sizeLabel(String(r.content || '').length, contextUse(c).window)}` });
+        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content), r.folder, args.file)}${more}${where}${heavy}`, meta: args.file || `${skill.scope} skill` };
       }
       case 'semantic_search': {
         const r = await api.semSearch(String(args.query || ''));
@@ -618,7 +786,7 @@ async function executeTool(c, call, row) {
         const question = String(args.question || '').trim();
         if (!question) return { result: 'Error: empty question.' };
         // The monthly budget applies to consultations too, like escalations and the review pass.
-        if (!['ollama', 'lmstudio'].includes(override.provider) && !c.capApproved && Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD)) {
+        if (!['ollama', 'lmstudio', 'openai-local'].includes(override.provider) && !c.capApproved && Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD)) {
           if (!(await askBudgetCard(c))) return { result: 'The monthly cloud budget is reached and the user chose not to spend more. Do not call consult_planner again in this task; continue on your own.', meta: 'budget', failed: true };
           c.capApproved = true;
         }
@@ -631,15 +799,25 @@ async function executeTool(c, call, row) {
           ]
         });
         const answer = res.ok ? stripThink(res.content || '').trim() : '';
-        if (res.usage && !['ollama', 'lmstudio'].includes(override.provider)) recordSpend(c, res.model || override.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+        if (res.usage && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider)) recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
         if (!answer) return { result: `The planner model did not answer${res.error ? `: ${res.error}` : '.'}`, failed: true };
         row.setBody(answer);
         return { result: `<planner_advice model="${res.model || override.model}">\n${truncate(answer)}\n</planner_advice>\nUse this advice to continue the work yourself.`, meta: res.model || override.model };
       }
       case 'tool_search': {
-        const words = String(args.query || '').toLowerCase().split(/[^a-z0-9_]+/).filter((w) => w.length > 2);
+        // Loads only the best few matches (v0.64): each load changes the tool list at the top
+        // of the prompt, which the model server then reads again from the start.
         const catalog = deferredCatalog();
-        const matches = catalog.filter((t) => !words.length || words.some((w) => `${t.function.name} ${t.function.description}`.toLowerCase().includes(w))).slice(0, 12);
+        const loaded = new Set(c.activeTools || []);
+        const pick = CacheKeep.pickTools(catalog, args.query, { exclude: loaded });
+        if (pick.tied.length) {
+          const names = pick.tied.slice(0, 40);
+          return { result: `${pick.tied.length} tools match "${args.query}" equally: ${names.join(', ')}${pick.tied.length > names.length ? ', …' : ''}. Nothing was loaded: call tool_search again with the exact names you need (up to ${CacheKeep.MAX_LOAD}).`, meta: `${pick.tied.length} match` };
+        }
+        const matches = pick.tools;
+        if (!matches.length && catalog.some((t) => loaded.has(t.function.name) && CacheKeep.pickTools([t], args.query).tools.length)) {
+          return { result: `The tools matching "${args.query}" are already loaded: call them directly.`, meta: 'already loaded' };
+        }
         if (!matches.length) return { result: `No matching tools. tool_search only searches this app's own tool catalog (deferred tools: ${catalog.map((t) => t.function.name).join(', ')}). If you were looking for software, a program to install, documentation or facts, use web_search for research or install_app to install a Windows app — then continue the task.`, meta: 'none found' };
         c.activeTools = [...new Set([...(c.activeTools || []), ...matches.map((t) => t.function.name)])];
         const out = matches.map((t) => `${t.function.name}: ${t.function.description}\nParameters: ${JSON.stringify(t.function.parameters.properties)}`).join('\n\n');
@@ -668,7 +846,9 @@ async function executeTool(c, call, row) {
         const ok = await row.requestApproval({ kind: 'command', question: 'Save this to your personal memory (seen in every project)?', command: fact, dangerous: false });
         if (!ok) return { result: 'The user declined to save that. Do not ask again for the same fact.', rejected: true };
         state.userMemory = await api.userMemoryAppend(fact);
-        return { result: 'Saved to the user\'s personal memory.', meta: 'saved' };
+        // The system prompt keeps the memory it started the task with (a changed system prompt
+        // is a full re-read for the model server); the fact is in it from the next message on.
+        return { result: 'Saved to the user\'s personal memory. It is part of your instructions from the user\'s next message on; you already know it now.', meta: 'saved' };
       }
       case 'ask_user': {
         const qs = (Array.isArray(args.questions) ? args.questions : [args])
@@ -737,14 +917,14 @@ async function executeTool(c, call, row) {
         showTerminal(true, false);
         termWrite(`\n❯ ${cmd}  (Qwen)\n`, 'term-cmd');
         setActivity(c, `Running ${cmd}`);
-        const r = await api.runCommand(cmd, timeoutMs);
+        const r = await api.runCommand(cmd, timeoutMs, c.id);
         termWrite(`[exit code ${r.code}]\n`, 'term-exit');
         row.setBody(r.output || '(no output)');
         state.fileIndex = null;
         renderTree();
         const streak = streakAfter(c, 'cmd', cmd, r.code === 0, r.output);
         const hint = [ToolParse.cmdShellHint(cmd, r.output, state.ws?.platform), r.code !== 0 ? ToolParse.apiErrorHint(r.output) : '', r.code !== 0 && !/consult_planner|Stop now/.test(streak) && state.settings.consultFreely && heavyOverride() ? 'If the cause is not clear, ask consult_planner (paste this error) before trying another fix.' : '', streak].filter(Boolean).join('\n');
-        return { result: `Exit code: ${r.code}\n${truncate(r.output || '(no output)')}${hint ? `\n${hint}` : ''}`, meta: `exit ${r.code}`, failed: r.code !== 0 };
+        return { result: `Exit code: ${r.code}\n${await fitResult(c, r.output || '(no output)', cmd.split(/\s+/).slice(0, 2).join('-'))}${hint ? `\n${hint}` : ''}`, meta: `exit ${r.code}`, failed: r.code !== 0 };
       }
       case 'check_api': {
         const r = await api.checkApi(args.names, args.language);
@@ -771,13 +951,15 @@ async function executeTool(c, call, row) {
           const vision = modelSeesImages(c);
           let text = GuiTest.summarizePage(r, !!(r.shot && vision));
           const px = r.shot && r.loaded ? await decodePicture(r.shot.png) : null;
-          const blank = !!px && Likeness.isBlank(px.rgba, px.width, px.height);
-          if (blank) text += `\n${BLANK_LINE}`;
+          const flat = !!px && Likeness.isBlank(px.rgba, px.width, px.height);
+          const blank = GuiTest.isBlankPage(r, flat);
+          if (blank) text += `\n${BLANK_LINE}${r.wantsCanvas ? ' No <canvas> is on the page although its scripts draw on one: was it added to the document (for Three.js, document.body.appendChild(renderer.domElement))?' : ''}`;
+          else if (flat) text += `\n${GuiTest.flatButDrawnLine(r)}`;
           const st = r.loaded && !r.crashed ? selfTestLines(c, r, web) : null;
           if (st) text += `\n${st.text}`;
           const like = r.loaded ? await likenessLines(c, args, web, r.shot) : [];
           if (like.length) text += `\n${like.join('\n')}`;
-          if (r.shot && !vision && r.loaded) text += `\n${await describeForBlindModel(c, r.shot)}`;
+          if (r.shot && !vision && r.loaded) text += `\n${await describeForBlindModel(c, r.shot, { page: true, canvas: !!r.hasCanvas })}`;
           row.setBody(text);
           if (r.shot) row.setImage?.(`data:image/png;base64,${r.shot.png}`);
           const errs = (r.errors || []).length;
@@ -972,6 +1154,7 @@ async function applyAgentEdit(c, row, p, before, after, title) {
   await api.write(p, after);
   syncOpenTab(p, after);
   recordChange(c, p, before, after);
+  FileState.noteWrite((c.files ||= {}), p, after);
   if (before === null) {
     expandTo(p);
     state.fileIndex = null;
@@ -1040,8 +1223,8 @@ async function maybeCheckGoal(c, failed) {
   setActivity(c, 'Checking the goal');
   const res = await cloudChat(c, 'goal', { override, messages: Goal.judgeMessages(g.text, lastReply, evidence) });
   setActivity(c, '');
-  if (override && !['ollama', 'lmstudio'].includes(override.provider) && res.usage?.promptTokens) {
-    recordSpend(c, res.model || override.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+  if (override && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider) && res.usage?.promptTokens) {
+    recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
   }
   const say = (text) => {
     const item = { t: 'notice', text };
@@ -1248,7 +1431,7 @@ async function subagentTargets(parent, tasks) {
         strong = hp
           ? { key: `node:${hp.nodeId}`, pinNodeId: hp.nodeId, override: hp.override, label: hp.label, paid: false }
           : heavy
-            ? { key: ['ollama', 'lmstudio'].includes(heavy.provider) ? `local:${heavy.baseUrl}` : null, override: heavy, label: heavyLabel(), paid: !['ollama', 'lmstudio'].includes(heavy.provider) }
+            ? { key: ['ollama', 'lmstudio', 'openai-local'].includes(heavy.provider) ? `local:${heavy.baseUrl}` : null, override: heavy, label: heavyLabel(), paid: !['ollama', 'lmstudio', 'openai-local'].includes(heavy.provider) }
             : null;
       }
       if (strong) {
@@ -1690,8 +1873,8 @@ async function proposeLessons(c) {
     setActivity(c, '');
     if (!res.ok) return;
     // A cloud teacher costs money like any other cloud call; the ⚡ node costs nothing.
-    if (override && !['ollama', 'lmstudio'].includes(override.provider) && res.usage?.promptTokens) {
-      recordSpend(c, res.model || override.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+    if (override && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider) && res.usage?.promptTokens) {
+      recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
     }
     const bullets = Lessons.dedupeLessons(Lessons.parseLessons(stripThink(res.content || '')), md);
     if (!bullets.length) return;
@@ -1790,8 +1973,8 @@ async function proposeSkill(c, failed) {
     });
     setActivity(c, '');
     if (!res.ok) return;
-    if (override && !['ollama', 'lmstudio'].includes(override.provider) && res.usage?.promptTokens) {
-      recordSpend(c, res.model || override.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+    if (override && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider) && res.usage?.promptTokens) {
+      recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
     }
     const draft = SkillWriter.parseSkillDraft(stripThink(res.content || ''));
     if (!draft) return;
@@ -1889,7 +2072,7 @@ async function reviewChanges(c, { auto } = {}) {
         { role: 'user', content: ReviewPass.reviewRequest(files) }
       ]
     });
-    if (res.usage && !['ollama', 'lmstudio'].includes(planner.provider)) recordSpend(c, res.model || planner.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+    if (res.usage && !['ollama', 'lmstudio', 'openai-local'].includes(planner.provider)) recordSpend(c, res.model || planner.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
     if (!res.ok) {
       addError(c, `The review pass failed: ${res.error}`);
       return;
@@ -1984,7 +2167,10 @@ function escalateFrom(c, item) {
   }
   const idx = c.display.indexOf(item);
   if (idx < 0) return;
-  if (typeof item.hAt === 'number' && item.hAt >= 1) c.history = c.history.slice(0, item.hAt);
+  if (typeof item.hAt === 'number' && item.hAt >= 1) {
+    c.history = c.history.slice(0, item.hAt);
+    c.pruneMark = 0; // a shorter history: the last prune's size no longer applies
+  }
   // A conversation saved before this feature has no position info; re-run from the end then.
   if (c.history[c.history.length - 1]?.role === 'assistant') {
     c.history.push({ role: 'user', content: '<system-reminder>\nRe-run the last step with a stronger approach; the previous attempt was escalated by the user.\n</system-reminder>' });
@@ -2018,13 +2204,13 @@ function suggestPlannerForPlan(c, fileCount) {
 async function pickHighPerfTarget(currentModel) {
   const nodes = Nodes.normalizeNodes(state.settings).filter((n) => n.enabled && n.highPerf);
   if (!nodes.length) return null;
-  const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl }))).catch(() => []);
+  const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   const health = Object.fromEntries(results.map((r) => [r.id, r]));
-  const pick = Nodes.pickHighPerf(nodes, health, currentModel, MODEL_CATALOG);
+  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG]);
   if (!pick) return null;
   return {
     nodeId: pick.node.id,
-    override: pick.kind === 'lmstudio'
+    override: ['lmstudio', 'openai'].includes(pick.kind)
       ? Nodes.nodeOverride(pick.node, health[pick.node.id], pick.model)
       : { provider: 'ollama', baseUrl: pick.node.baseUrl, apiKey: '', model: pick.model, keepAlive: pick.node.keepAlive },
     label: `${pick.model} on ${pick.node.name}`
@@ -2044,30 +2230,63 @@ const fitPredicted = new Set(); // baseUrl|model|ctx already estimated this sess
 // (LM Studio's estimate-only idea, for Ollama): weights + KV cache vs this PC's detected VRAM, or
 // what a remote node held when something last spilled there. Runs alongside the request, so the
 // warning — with Fit to GPU — shows while the slow first step is still going, not after it.
-async function predictGpuFit(c, baseUrl, model, isThisPc) {
+// `auto`: may lower the context window on its own — only for the everyday model (an escalated
+// step on a ⚡ node or a bigger model must not shrink the window the everyday model then runs
+// with). Returns true when it did, so the caller re-fits the conversation before sending.
+async function predictGpuFit(c, baseUrl, model, isThisPc, { auto: mayAuto = false } = {}) {
+  if (mayAuto) await restoreAutoFit(c, model);
   const ctx = Number(state.settings.contextLength) || 0;
   const key = `${baseUrl}|${model}|${ctx}`;
   if (!ctx || fitPredicted.has(key)) return;
+  // Tuned for this window (speedtune.js): it was loaded and timed there, so there is nothing to
+  // predict, and lowering the window for it would undo a setup known to be the fastest.
+  if (SpeedTune.settlesFit(state.settings.speedTune, baseUrl, model, ctx)) return;
   fitPredicted.add(key);
-  let vram = Number(state.settings.nodeVram?.[baseUrl]) || 0;
-  if (!vram && isThisPc) {
+  // A node's GPU memory set by hand (Settings → Ollama nodes) wins; else what QWS learned.
+  const setGB = isThisPc ? 0 : Number(nodeByUrl(baseUrl)?.vramGB) || 0;
+  let vram = setGB ? setGB * 1024 ** 3 : learnedVram(baseUrl);
+  if (isThisPc) {
     const specs = state.specs || (await api.systemSpecs().catch(() => null));
     if (specs) state.specs = specs;
-    vram = (specs?.gpu?.vramGB || 0) * 1024 ** 3;
+    const planned = (specs?.gpu?.vramGB || 0) * 1024 ** 3;
+    // What Ollama was seen holding is the better figure — unless the hardware changed since (a
+    // second card added: a learned 10.5 GB from the 3060 alone against 17.5 GB planned for two),
+    // or the user set the size by hand.
+    if (planned && (!vram || specs.gpu.custom || vram < planned * 0.7)) vram = planned;
   }
   if (!vram) return;
   const facts = await api.ollamaFitInfo(baseUrl, model).catch(() => null);
-  const p = Nodes.predictFit({ weights: facts?.fileSize, kvPerToken: Nodes.kvBytesPerToken(facts?.modelInfo), ctx, vram });
-  if (!p || p.fits) return;
-  predictedSpill.add(model);
-  const where = isThisPc ? "this PC's GPU" : 'that node\'s GPU';
+  if (facts?.modelInfo) fitInfoSeen.set(`${baseUrl}|${model}`, facts);
+  // Known before the fit verdict, so a spill seen later is judged as MoE or dense correctly.
   const moe = Nodes.isMoE(facts?.modelInfo);
   if (moe) moeModels.add(model);
+  if (facts?.modelInfo) moeChecked.add(model);
+  const p = Nodes.predictFit({ weights: facts?.fileSize, kvPerToken: Nodes.kvBytesPerToken(facts?.modelInfo), ctx, vram });
+  if (!p || p.fits) return false;
+  predictedSpill.add(model);
+  const where = isThisPc ? "this PC's GPU" : 'that node\'s GPU';
+  const auto = mayAuto && state.settings.fitAutoSkip !== model
+    ? Nodes.autoFitContext(p.fitCtx, { moe, enabled: state.settings.fitToGpuAuto !== false, min: Nodes.minAgentCtx(fixedPromptTokens(c, true)) })
+    : null;
+  if (auto) {
+    // Act, do not warn: the first request has not gone out yet, so it already uses the window
+    // that fits, instead of a slow first step followed by a reload.
+    await fitToGpu(auto, model, { c, auto: true, from: ctx });
+    const text = `${model} with a ${ctx}-token context window needs about ${p.neededGB} GB, but ${where} has about ${p.vramGB} GB — part of it would run on the CPU, several times slower. Context window set to ${auto} so all of it fits; it goes back to ${ctx} when you switch to another model (Settings → Model changes it, or turns this off).`;
+    const item = { t: 'notice', text };
+    c.display.push(item);
+    renderNotice(c, item);
+    DebugLog.add(c, 'notice', { text });
+    return true;
+  }
+  // A dense model that cannot fit (or only under AGENT_MIN_CTX): name an installed model that does.
+  const alt = !moe && !(p.fitCtx >= Nodes.AGENT_MIN_CTX) ? Nodes.fittingAlternative(await installedOn(baseUrl, isThisPc), typeof MODEL_CATALOG !== 'undefined' ? MODEL_CATALOG : [], { ctx, vram, exclude: model }) : null;
+  const smaller = alt ? `pick a smaller model: ${alt} is installed ${isThisPc ? 'on this PC' : 'on that node'} and fits with this window` : 'pick a smaller model (for example the 8B size of the same family)';
   const text = moe
     ? `Heads-up: ${model} with a ${ctx}-token context window needs about ${p.neededGB} GB, but ${where} has about ${p.vramGB} GB, so part of it runs on the CPU. It is a mixture-of-experts model (only a few of its experts work per token), so that costs far less speed than usual — fine to keep using.${p.fitCtx ? ` Fit to GPU (${p.fitCtx}) would still make it a bit faster.` : ''}`
-    : `Heads-up: ${model} with a ${ctx}-token context window needs about ${p.neededGB} GB, but ${where} has about ${p.vramGB} GB — part of it will run on the CPU, several times slower. ${p.fitCtx
-      ? `Fit to GPU sets "Context window" to ${p.fitCtx} so all of it fits; or pick a smaller model.`
-      : 'Even a 4K context window would not fit it — pick a smaller model (for example the 8B size of the same family).'}`;
+    : `Heads-up: ${model} with a ${ctx}-token context window needs about ${p.neededGB} GB, but ${where} has about ${p.vramGB} GB — part of it will run on the CPU, several times slower: expect minutes per step. ${p.fitCtx
+      ? `Fit to GPU sets "Context window" to ${p.fitCtx} so all of it fits${p.fitCtx < Nodes.AGENT_MIN_CTX ? ' (tight for agent work)' : ''}; or ${smaller}.`
+      : `Even a 4K context window would not fit it — ${smaller}.`}`;
   const item = { t: 'notice', text };
   c.display.push(item);
   renderNotice(c, item);
@@ -2077,16 +2296,85 @@ async function predictGpuFit(c, baseUrl, model, isThisPc) {
     : [{ label: 'Open Settings', onClick: openSettings }];
   toast({ key: 'gpu-fit', icon: 'alert', timeout: 30000, text, actions });
 }
+// A model's load settings changed (tuned, or the tuning was turned off): what was checked about
+// its fit this session no longer holds, so the next step checks again.
+function forgetFitChecks(model) {
+  for (const set of [spillChecked, fitPredicted]) for (const k of [...set]) if (k.split('|').some((x) => Nodes.sameModel(x, model))) set.delete(k);
+  predictedSpill.delete(model);
+}
+// The main process found that tuned settings no longer load and went on without them, for
+// whichever request it was (a chat, a model check, a summary).
+api.onSpeedTuneOff?.(async ({ model, reason }) => {
+  state.settings = await api.getSettings();
+  forgetFitChecks(model);
+  const text = `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
+  if (state.conv) DebugLog.add(state.conv, 'notice', { text: `${text} (${reason})` });
+  toast({ key: `tune-off-${model}`, icon: 'alert', timeout: 30000, text });
+});
+
+// Which KV cache type a node's Ollama runs with (v0.64): Ollama does not say, but a loaded
+// model's size shows it (CacheKeep.kvFactor). A full-size (f16) cache gets one notice per node
+// per session with the command that halves it — Strata keeps its cache at 8 bits too. The
+// reading is kept per node for the fit prediction.
+const kvChecked = new Set();
+const fitInfoSeen = new Map(); // `${baseUrl}|${model}` -> the fit facts the GPU checks fetched
+async function checkKvType(c, baseUrl, model, ps) {
+  const key = CacheKeep.serverKey(baseUrl); // one key per server, however its URL was written
+  if (kvChecked.has(key)) return;
+  const entry = (ps || []).find((x) => Nodes.sameModel(x.name, model));
+  if (!entry?.size || !entry?.file_size || !entry?.context_length) return;
+  // A bigger batch needs bigger buffers, which would read as cache; and a size below the file's
+  // means part of the model is not counted (experts in RAM). Neither uses up the server's check.
+  if (SpeedTune.optionsFor(state.settings.speedTune, baseUrl, model, entry.context_length).num_batch || entry.size < entry.file_size) return;
+  const facts = fitInfoSeen.get(`${baseUrl}|${model}`) || (await api.ollamaFitInfo(baseUrl, model).catch(() => null));
+  const perToken = Nodes.kvBytesPerToken(facts?.modelInfo);
+  if (!perToken) return; // sliding-window models cache too little to tell
+  // Only when the cache is a big part of the size: otherwise buffers QWS can only guess decide it.
+  if (entry.context_length * perToken < CacheKeep.KV_MIN_BYTES) return;
+  kvChecked.add(key);
+  const type = CacheKeep.kvType(CacheKeep.kvFactor({ size: entry.size, fileSize: entry.file_size, ctx: entry.context_length, kvPerToken: perToken }));
+  if (!type) return;
+  if (state.settings.nodeKvType?.[key] !== type) state.settings = await api.setSettings({ nodeKvType: { ...(state.settings.nodeKvType || {}), [key]: type } });
+  const node = Nodes.normalizeNodes(state.settings).find((n) => CacheKeep.serverKey(n.baseUrl) === key);
+  // This PC's system is known; a remote node's is not (the advice then says Windows).
+  const platform = node?.id === Nodes.THIS_PC_ID ? state.appInfo?.platform : undefined;
+  const text = CacheKeep.kvAdvice(type, node?.name || 'that PC', platform);
+  if (!text || state.settings.kvAdviceDismissed?.[key]) return;
+  DebugLog.add(c, 'notice', { text });
+  toast({
+    key: `kv-${key}`, icon: 'info', timeout: 30000, text,
+    actions: [
+      { label: 'Copy command', primary: true, onClick: () => { navigator.clipboard.writeText(CacheKeep.kvCommand(platform)); flash('Copied — run it on that PC, then restart Ollama'); } },
+      { label: 'Don\'t show again', onClick: async () => { state.settings = await api.setSettings({ kvAdviceDismissed: { ...(state.settings.kvAdviceDismissed || {}), [key]: true } }); } }
+    ]
+  });
+}
+
 async function checkGpuSpill(c, baseUrl, model) {
   const key = `${baseUrl}|${model}`;
   if (spillChecked.has(key)) return;
   spillChecked.add(key);
   const ps = await api.ollamaPs(baseUrl).catch(() => []);
+  await spillFromPs(c, baseUrl, model, ps);
+  // After the spill check, so it can reuse the model facts that check fetched.
+  await checkKvType(c, baseUrl, model, ps).catch(() => {});
+}
+async function spillFromPs(c, baseUrl, model, ps) {
+  // Tuned settings can hold a model to one card: that says nothing about the memory of all of
+  // them, and a spill was already part of what was measured.
+  if (SpeedTune.settlesFit(state.settings.speedTune, baseUrl, model, Number(state.settings.contextLength) || 0)) return;
   const sp = Nodes.spillInfo(ps, model);
-  if (!sp) return;
+  const held = ps.reduce((n, x) => n + (Number(x.size_vram) || 0), 0);
+  if (!sp) {
+    // All of it on the GPU: the GPU holds at least this much. A learned size only went down
+    // before (from spills), so a card added to a node was never noticed (v0.60).
+    if (held > learnedVram(baseUrl) * 1.02 && ps.some((x) => Nodes.sameModel(x.name, model))) {
+      state.settings = await api.setSettings({ nodeVram: { ...(state.settings.nodeVram || {}), [baseUrl]: held } });
+    }
+    return;
+  }
   spillSeen.set(model, sp);
   // A spill shows how much this machine's GPU really holds — what the fit prediction needs next time.
-  const held = ps.reduce((n, x) => n + (Number(x.size_vram) || 0), 0);
   if (held > 0 && state.settings.nodeVram?.[baseUrl] !== held) {
     state.settings = await api.setSettings({ nodeVram: { ...(state.settings.nodeVram || {}), [baseUrl]: held } });
   }
@@ -2099,6 +2387,27 @@ async function checkGpuSpill(c, baseUrl, model) {
   }
   // "Fit to GPU": the largest context window that keeps this model entirely in GPU memory.
   const fit = Nodes.fitContext(ps.find((x) => Nodes.sameModel(x.name, model)), state.settings.contextLength);
+  // A model never predicted (no VRAM figure yet) may still be MoE: look it up before judging.
+  if (!moeChecked.has(model)) {
+    const facts = await api.ollamaFitInfo(baseUrl, model).catch(() => null);
+    if (Nodes.isMoE(facts?.modelInfo)) moeModels.add(model);
+    if (facts?.modelInfo) {
+      moeChecked.add(model);
+      fitInfoSeen.set(`${baseUrl}|${model}`, facts);
+    }
+  }
+  // Only the everyday model's window is lowered on its own (not for an escalated or ⚡ step).
+  const everyday = Nodes.sameModel(model, state.settings.model) && state.settings.fitAutoSkip !== model;
+  const auto = everyday ? Nodes.autoFitContext(fit?.ctx, { moe: moeModels.has(model), enabled: state.settings.fitToGpuAuto !== false, min: Nodes.minAgentCtx(fixedPromptTokens(c, true)) }) : null;
+  if (auto) {
+    await fitToGpu(auto, model, { c, auto: true, from: Number(state.settings.contextLength) || 0 });
+    const text = `${model} was running partly on the CPU: only ${sp.gpuGB} of ${sp.totalGB} GB (${sp.pct}%) fit in GPU memory on ${host}, which made that step several times slower. Context window set to ${auto} so all of it fits from the next step (Settings → Model changes it, or turns this off).`;
+    const item = { t: 'notice', text };
+    c.display.push(item);
+    renderNotice(c, item);
+    DebugLog.add(c, 'notice', { text });
+    return;
+  }
   const advice = fit?.ctx
     ? `Fit to GPU sets "Context window" to ${fit.ctx} so all of it fits; or pick a smaller model.`
     : fit?.tooSmall
@@ -2117,22 +2426,112 @@ async function checkGpuSpill(c, baseUrl, model) {
   toast({ key: 'gpu-spill', icon: 'alert', timeout: 30000, text, actions });
 }
 
-// Takes effect on the next request: Ollama reloads the model with the new num_ctx.
-async function fitToGpu(ctx, model) {
-  state.settings = await api.setSettings({ contextLength: ctx });
+// The models a node has installed, from the last health check (app.js), by its URL — or, with
+// a single PC (no health checks run), this PC's own list.
+async function installedOn(baseUrl, isThisPc) {
+  const root = (u) => String(u || '').trim().replace(/[/]+$/, '').replace(/[/]v1$/, '');
+  const id = isThisPc ? Nodes.THIS_PC_ID : (state.settings.ollamaNodes || []).find((n) => n.baseUrl && root(n.baseUrl) === root(baseUrl))?.id;
+  const known = (id && state.nodeHealth?.byId?.[id]?.models) || [];
+  if (known.length || !isThisPc) return known;
+  const list = await api.listModels().catch(() => []);
+  return (list || []).map((m) => (typeof m === 'string' ? m : m?.id || m?.name)).filter(Boolean);
+}
+
+// A node by its URL (with or without /v1), and the GPU size QWS learned for it.
+const urlRoot = (u) => String(u || '').trim().replace(/[/]+$/, '').replace(/[/]v1$/, '');
+function nodeByUrl(baseUrl) {
+  return (state.settings.ollamaNodes || []).find((n) => n.baseUrl && urlRoot(n.baseUrl) === urlRoot(baseUrl)) || null;
+}
+function learnedVram(baseUrl) {
+  const hit = Object.entries(state.settings.nodeVram || {}).find(([k]) => urlRoot(k) === urlRoot(baseUrl));
+  return Number(hit?.[1]) || 0;
+}
+
+const moeChecked = new Set(); // models whose MoE status is known (from /api/show)
+
+// An automatic fit is undone when the everyday model changes (the window was lowered for that
+// model's size, not the user's choice), and never repeated for a model whose window the user
+// raised again by hand.
+async function restoreAutoFit(c, model) {
+  const fa = state.settings.fitAuto;
+  if (!fa) return;
+  if (Number(state.settings.contextLength) !== Number(fa.to)) {
+    state.settings = await api.setSettings({ fitAuto: null, fitAutoSkip: fa.model });
+    return;
+  }
+  if (Nodes.sameModel(fa.model, model)) return;
+  state.settings = await api.setSettings({ contextLength: fa.from, fitAuto: null });
+  if (c?.usage) delete c.usage.contextLength;
+  const text = `Context window back to ${fa.from} — it had been lowered to ${fa.to} to fit ${fa.model} on the GPU.`;
+  const item = { t: 'notice', text };
+  c.display.push(item);
+  renderNotice(c, item);
+  DebugLog.add(c, 'notice', { text });
+}
+
+// Takes effect on the next request: Ollama reloads the model with the new num_ctx. `auto`
+// remembers the window it replaced, so switching models puts it back.
+async function fitToGpu(ctx, model, { c = null, auto = false, from = 0 } = {}) {
+  state.settings = await api.setSettings({ contextLength: ctx, fitAuto: auto ? { model, from: from || Number(state.settings.contextLength) || 0, to: ctx } : null, ...(auto ? {} : { fitAutoSkip: null }) });
+  // The conversation is measured against the new window from now on (the last response's
+  // measured window is the old one).
+  if (c?.usage) delete c.usage.contextLength;
   spillSeen.delete(model);
   predictedSpill.delete(model);
   for (const k of [...spillChecked]) if (k.endsWith(`|${model}`)) spillChecked.delete(k); // re-check after the reload
   flash(`Context window set to ${ctx} — ${model} reloads to fit the GPU on its next step`);
 }
 
+// A task keeps a remote node's model loaded at least CacheKeep.TASK_KEEP (a long build or an
+// approval wait would otherwise unload it and cost a reload plus a full re-read), then gives
+// each node its own keep-alive back.
+// Tasks running now per node and model: the last one to finish restores the keep-alive, so a
+// finishing task does not cut short another task's longer one on the same node.
+const keptAliveUsers = new Map();
 async function runConversation(c) {
+  c.keptAlive = new Map();
+  try {
+    return await runConversationInner(c);
+  } finally {
+    const kept = [...c.keptAlive.entries()];
+    c.keptAlive = null;
+    for (const [key, k] of kept) {
+      const left = (keptAliveUsers.get(key) || 1) - 1;
+      if (left > 0) {
+        keptAliveUsers.set(key, left);
+        continue;
+      }
+      keptAliveUsers.delete(key);
+      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, Number(state.settings.contextLength) || 0).catch(() => {});
+    }
+  }
+}
+
+async function runConversationInner(c) {
+  // What the prompt start is built from, fixed for this task (v0.64): the model server re-reads
+  // the whole prompt when its start changes. Refreshed when the user sends the next message.
+  c.toolFreeze = { sem: !!state.semReady };
+  c.userMemorySnap = state.userMemory || '';
   const useTools = state.settings.agentMode && !!state.ws;
   const maxSteps = Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS);
+  // The limit grows while the steps keep making new changes (stepbudget.js, v0.67).
+  const budget = StepBudget.create(maxSteps);
+  const workSeen = new Set(); // call signature + result fingerprint of each step's work this run
+  let stepRecorded = false; // the step that just ran reached the bottom of the loop and was recorded
+  // Is the model the steps run on billed per token? Taken from the step that just ran (the next
+  // one usually runs on the same model); before the first step, from the main settings.
+  let stepPaid = isPaidTarget(state.settings.provider, state.settings.baseUrl, state.settings.model);
   const seen = new Map(); // call signature -> first step it ran
   let stall = 0; // consecutive rounds with no real progress
   let escalateNext = false; // run the next turn on the heavy model to break an impasse
   let autoNudges = 0; // times this run we pushed back on an announce-then-stop reply
+  let testNudges = 0; // times this run we asked for a test of changed code before finishing (testgate.js)
+  c.untested = {}; // code files changed this run and not run since: path -> true
+  c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
+  c.failingTest = null; // the last test of changed code, when it failed: { tool, target, summary }
+  c.broken = {}; // files changed this run whose last syntax check found an error: path -> { line, message, text }
+  let failNudges = 0; // finish blocked by a failing last test (v0.58)
+  let brokenNudges = 0; // finish blocked by a file still broken (v0.58)
   let ranTools = false; // whether any tool has run in this task yet
   let failStreak = 0; // consecutive rounds containing a failed call
   let interventions = 0; // how often the app has had to push back this task
@@ -2152,6 +2551,10 @@ async function runConversation(c) {
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
   let lastNodeId = c.pinNodeId || null; // which node the previous step ran on (a subagent starts on its assigned one)
   let capBlocked = false; // the user declined to pass the monthly budget; stay local this task
+  let architectNext = false; // the next step is the architect's turn (after an accepted plan)
+  let architectFiles = []; // what the architect writes
+  let lengthRetries = 0; // replies cut off at the length limit before they said anything
+  let bigBudgetNext = false; // the next cloud request gets PLAN_REPLY_TOKENS to answer in
   let runnerCrashes = 0; // Ollama model-runner crashes this task (CUDA errors, a runner that died)
   let rateWaits = 0; // per-minute rate-limit waits this task (OpenRouter free models, Groq free tier)
   let toolUseRetries = 0; // tool calls a provider refused as malformed (Groq's tool_use_failed)
@@ -2228,8 +2631,21 @@ async function runConversation(c) {
       renderNotice(c, item);
     }
   };
-  for (let step = 0; step < maxSteps; step++) {
+  for (let step = 0; step < budget.limit; step++) {
     if (c.stopRequested) return false;
+    if (step > 0) {
+      // A step that ended early (a nudge, a retry, a reasoning loop cut off) did no new work.
+      if (!stepRecorded) StepBudget.record(budget, {});
+      stepRecorded = false;
+      // Before the steer is drained, so a message the user sent lands after a finish-now reminder.
+      const verdict = StepBudget.check(budget, step - 1, stall, { paid: stepPaid, capReached: !c.capApproved && Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD) });
+      if (verdict === 'extend') {
+        DebugLog.add(c, 'notice', { text: `step limit raised to ${budget.limit} (recent steps made new changes)` });
+        if (budget.extensions === 1) note(StepBudget.extendText(budget));
+      } else if (verdict === 'last') {
+        c.history.push({ role: 'user', content: '<system-reminder>\nThis is your last step. Finish now: summarize what you did and what remains for the user, in plain text with no tool call.\n</system-reminder>' });
+      }
+    }
     if (drainSteer(c)) {
       stall = 0; // the user just changed direction; earlier no-progress rounds don't count
       note('Your message reached Qwen.');
@@ -2246,7 +2662,11 @@ async function runConversation(c) {
     }
     // Compaction only helps when the conversation is what overflows; it can't shrink the
     // fixed part, and re-summarizing every step against an oversized system prompt would loop.
-    if (cu.tokens >= cu.window * COMPACT_AT && cu.tokens - fixed > cu.window * 0.15) await compactConversation(c);
+    // First the cheap pass (toolbudget.js, from Hermes Agent): old tool results outside the recent
+    // part become one line each, with no model call; only if that is not enough, summarize.
+    let cuNow = cu;
+    if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT) && pruneOldResults(c, cu.window)) cuNow = contextUse(c);
+    if (cuNow.tokens >= cuNow.window * COMPACT_AT && cuNow.tokens - fixed > cuNow.window * 0.15) await compactConversation(c);
     if (c.stopRequested) return false;
     // An Escalate click (on a message, or from the big-plan card) runs the next step on the planner.
     if (c.escalateRequested) {
@@ -2300,6 +2720,7 @@ async function runConversation(c) {
     // plan written by something that plans well. Skipped silently when no ⚡ node can serve,
     // and never repeated — c.planned survives for the whole conversation.
     let planTurn = false;
+    let architectTurn = false;
     planRetrying = false;
     if (useTools && !override && state.settings.planFirst && planAgain && planOnPlanner && heavyOverride()) {
       // Last try for a usable plan: the planner (cloud) writes it.
@@ -2328,11 +2749,23 @@ async function runConversation(c) {
         planTurn = true;
         override = target.override;
         if (!retry) {
-          c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.PLAN_FIRST_REMINDER}\n</system-reminder>` });
+          const named = userNamedFiles(c);
+          c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.PLAN_FIRST_REMINDER}${named.length ? `\n- The user named ${named.join(', ')}: the plan uses exactly these file names.` : ''}\n</system-reminder>` });
           note(`Planning on ${target.label}.`);
         }
         DebugLog.add(c, 'escalate', { reason: retry ? 'plan-first: vague plan sent back for a rewrite' : `plan-first: ${target.who} writes the plan`, interventions, takeover: false });
       }
+    }
+    // Architect mode: right after an accepted plan for new files, the planner writes them.
+    if (architectNext && useTools && !override && heavyOverride() && !capBlocked && !cloudDead) {
+      architectNext = false;
+      architectTurn = true;
+      override = heavyOverride();
+      note(`Architect: ${heavyLabel()} writes the first version of ${architectFiles.join(', ')}; ${state.settings.model} then tests and fixes it.`);
+      DebugLog.add(c, 'escalate', { reason: `architect: the planner writes ${architectFiles.join(', ')}`, interventions, takeover: false });
+    } else if (architectNext) {
+      architectNext = false;
+      c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
     }
     // Local requests route across Ollama nodes when more than one is enabled: the first
     // healthy node that has the model gets the request, with its own keep_alive. A task STAYS
@@ -2406,6 +2839,13 @@ async function runConversation(c) {
         }
       }
     }
+    // A planning turn, or a retry after a reply cut off at the limit, gets room to answer.
+    const stepProv = override?.provider || state.settings.provider;
+    stepPaid = isPaidTarget(stepProv, override?.provider ? override.baseUrl : state.settings.baseUrl, override?.model || state.settings.model);
+    if ((planTurn || architectTurn || bigBudgetNext) && !['ollama', 'lmstudio', 'openai-local'].includes(stepProv)) {
+      override = { ...(override || {}), maxResponseTokens: Math.max(architectTurn ? ARCHITECT_REPLY_TOKENS : PLAN_REPLY_TOKENS, Number(state.settings.maxResponseTokens) || 0) };
+    }
+    bigBudgetNext = false;
     const view = addAssistantMessage(c, null, override?.model || null);
     c.display[c.display.length - 1].hAt = c.history.length; // where this turn starts, for Escalate
     const id = `r${Date.now()}${Math.random().toString(36).slice(2, 6)}`;
@@ -2429,7 +2869,7 @@ async function runConversation(c) {
     let loopCaught = false;
     // Live progress: phase, tokens so far, speed and a clock, refreshed every second, so a slow
     // local step reads as busy instead of stuck (a handoff label stays until the first token).
-    const reqMessages = requestMessages(c);
+    let reqMessages = requestMessages(c);
     const stepModel = override?.model || state.settings.model;
     const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
@@ -2441,7 +2881,18 @@ async function runConversation(c) {
     const progTimer = setInterval(paintProgress, 1000);
     if ((override?.provider || state.settings.provider) === 'ollama') {
       const fitBase = override?.baseUrl || state.settings.baseUrl;
-      predictGpuFit(c, fitBase, stepModel, !override?.baseUrl || fitBase === state.settings.baseUrl).catch(() => {});
+      const everyday = !esc && !escLocal && Nodes.sameModel(stepModel, state.settings.model);
+      const fitted = await predictGpuFit(c, fitBase, stepModel, !override?.baseUrl || fitBase === state.settings.baseUrl, { auto: everyday }).catch(() => false);
+      if (fitted) {
+        // The window just shrank: a long conversation must fit it before this request goes out
+        // (Ollama would cut the prompt silently), so prune, then summarize if still too big.
+        const cuFit = contextUse(c);
+        if (cuFit.tokens >= cuFit.window * ToolBudget.PRUNE_AT) pruneOldResults(c, cuFit.window); // the window just shrank: prune now
+        const cuNow2 = contextUse(c);
+        if (cuNow2.tokens >= cuNow2.window * COMPACT_AT) await compactConversation(c);
+        reqMessages = requestMessages(c);
+        prog.promptTokens = Progress.estimateTokens(reqMessages);
+      }
     }
     const sawToken = (phase) => {
       if (!prog.firstAt) prog.firstAt = Date.now();
@@ -2470,9 +2921,24 @@ async function runConversation(c) {
     });
     let res;
     try {
+      // A remote Ollama node keeps its model loaded through the task (see runConversation).
+      if (override?.keepAlive && (override.provider || 'ollama') === 'ollama' && c.keptAlive) {
+        const longer = CacheKeep.taskKeepAlive(override.keepAlive);
+        if (longer !== override.keepAlive) {
+          const kaKey = `${CacheKeep.serverKey(override.baseUrl)}|${stepModel}`;
+          if (!c.keptAlive.has(kaKey)) keptAliveUsers.set(kaKey, (keptAliveUsers.get(kaKey) || 0) + 1);
+          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive });
+          override = { ...override, keepAlive: longer };
+        }
+      }
+      // The fixed start of the request (system prompt and tools): when it changes between
+      // steps, the model server reads the whole prompt again — the debug report says so.
+      const startPrint = CacheKeep.fingerprint(`${reqMessages[0]?.content || ''}|${useTools ? JSON.stringify(toolsFor(c).map((t) => t.function.name)) : ''}`);
+      if (c.lastStartPrint && c.lastStartPrint !== startPrint) DebugLog.add(c, 'notice', { text: 'the prompt start (instructions or tool list) changed since the last step: the model server reads the whole prompt again' });
+      c.lastStartPrint = startPrint;
       res = await api.chatStream(id, {
         messages: reqMessages,
-        tools: useTools ? (planTurn ? Escalation.planningTools(toolsFor(c)) : toolsFor(c)) : undefined,
+        tools: useTools ? (planTurn ? Escalation.planningTools(toolsFor(c)) : architectTurn ? Escalation.architectTools(toolsFor(c)) : toolsFor(c)) : undefined,
         override: override || undefined
       });
     } finally {
@@ -2488,11 +2954,13 @@ async function runConversation(c) {
         : {
             ok: true, finishReason: res.finishReason, chars: (res.content || '').length, toolCalls: (res.toolCalls || []).length,
             promptTokens: res.usage?.promptTokens, completionTokens: res.usage?.completionTokens || (prog.tokens || undefined),
-            promptMs: res.usage?.promptMs, loadMs: res.usage?.loadMs, genTokPerSec: res.usage?.genTokPerSec,
+            promptMs: res.usage?.promptMs, loadMs: res.usage?.loadMs, genTokPerSec: res.usage?.genTokPerSec, cachedTokens: res.usage?.cachedTokens,
+            cacheRead: res.usage?.cacheRead || undefined, cacheWrite: res.usage?.cacheWrite || undefined,
             draftModel: res.usage?.draftModel, draftAccepted: res.usage?.draftAccepted,
             firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, ms: Date.now() - prog.startedAt
           })
       : { ok: false, error: String(res.error || '').slice(0, 400) });
+    if (res.redacted) DebugLog.add(c, 'notice', { text: `hid ${res.redacted} secret${res.redacted === 1 ? '' : 's'} (API keys, tokens, passwords) from the cloud model` });
     if (loopCaught) {
       // Not the user's Stop: the loop watch aborted a model thinking in circles. Push it to act,
       // and let the ladder hand the step to something stronger.
@@ -2511,7 +2979,7 @@ async function runConversation(c) {
     // (Ollama / LM Studio) are free and skipped.
     if (res.ok && res.usage) {
       const prov = override?.provider || state.settings.provider;
-      if (!['ollama', 'lmstudio'].includes(prov)) recordSpend(c, override?.model || state.settings.model, res.usage.promptTokens || 0, res.usage.completionTokens || 0);
+      if (!['ollama', 'lmstudio', 'openai-local'].includes(prov)) recordSpend(c, override?.model || state.settings.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
     }
     if (res.usage?.promptTokens && res.usage.contextLength) {
       c.usage = res.usage;
@@ -2553,7 +3021,28 @@ async function runConversation(c) {
       // server reloads the model on the next request, so retry once; then move to another node
       // that has the model, then to a stronger model; only then stop, with what helps.
       const stepProvider = override?.provider || state.settings.provider;
-      const runner = stepProvider === 'ollama' ? "Ollama's model runner" : stepProvider === 'lmstudio' ? "LM Studio's model runner" : 'The model server';
+      const runner = stepProvider === 'ollama' ? "Ollama's model runner" : stepProvider === 'lmstudio' ? "LM Studio's model runner" : stepProvider === 'openai-local' ? "The node's model server (Strata or similar)" : 'The model server';
+      // The model file itself is broken (a field report: every benchmark request failed within a
+      // second until the model was downloaded again): retrying cannot help. Another node with
+      // the model can; otherwise stop and say how to fix it.
+      if (Nodes.isModelDamaged(res.error)) {
+        const badModel = override?.model || state.settings.model;
+        const where = node ? node.name : escLocal ? escLabel : 'This PC';
+        dropEmptyTurn();
+        DebugLog.add(c, 'notice', { text: `model file damaged on ${where}: ${String(res.error).slice(0, 200)}` });
+        if (node && !escLocal) {
+          deadNodes.add(node.id);
+          const next = Nodes.nextNode(Nodes.normalizeNodes(state.settings), state.nodeHealth.byId, state.settings.model, deadNodes);
+          if (next) {
+            note(`${badModel} could not be loaded on ${node.name} (its model file looks damaged) — moving to ${next.name} for the rest of this task.`);
+            lastNodeId = next.id;
+            continue;
+          }
+        }
+        view.finish(false);
+        addError(c, `${res.error}\n\n${Nodes.damagedAdvice(badModel, where, stepProvider)}`, false);
+        return true;
+      }
       if (Nodes.isRunnerCrash(res.error)) {
         runnerCrashes++;
         const crashedModel = override?.model || state.settings.model;
@@ -2734,18 +3223,71 @@ async function runConversation(c) {
         return { ...tc, function: { ...tc.function, name: fixed } };
       });
     }
+    // Cut off at the length limit before it said anything (a field report: a planner's whole
+    // 4,096-token reply went to a plan it never finished, and the small model was then told
+    // "the plan above is approved"). Retry with room; a planning turn is asked to be briefer.
+    if (res.finishReason === 'length' && !stripThink(content).trim() && !calls.length && lengthRetries < 2) {
+      lengthRetries++;
+      view.finish(false);
+      dropEmptyTurn();
+      const limitWas = res.usage?.completionTokens || Number(override?.maxResponseTokens || state.settings.maxResponseTokens) || 0;
+      note(`${override?.model || state.settings.model}'s reply was cut off at the length limit${limitWas ? ` (${limitWas} tokens)` : ''} before it finished — retrying with room for ${PLAN_REPLY_TOKENS.toLocaleString()} tokens.`);
+      bigBudgetNext = true;
+      if (architectTurn) {
+        architectNext = true;
+        c.history.push({ role: 'user', content: '<system-reminder>\nYour previous reply was cut off before the files were complete. Write them again, more compactly (shorter comments, no repetition), one write_file call per file.\n</system-reminder>' });
+      }
+      if (planTurn) {
+        planAgain = true;
+        c.history.push({ role: 'user', content: '<system-reminder>\nYour previous reply was cut off before it finished. Keep the explanation under about 500 words and each step\'s details to 3-6 lines, and make sure the todo_write call is complete.\n</system-reminder>' });
+      }
+      continue;
+    }
     view.finish(calls.length > 0);
 
     const msg = { role: 'assistant', content: stripThink(content) };
     // Normalize arguments before the call enters history: one array-shaped `arguments`
     // (a 7B writing ask_user([{…}])) would 400 every later request on Ollama's native API.
-    if (calls.length) msg.tool_calls = calls.map((tc) => ({ ...tc, function: { ...tc.function, arguments: ToolParse.normalizeToolArgs(tc.function.arguments) } }));
+    // Almost-right JSON (a raw line break inside a file's content, C:\Users, a trailing comma,
+    // a missing closing brace, "42" where a number goes) is repaired here, so the tool runs
+    // and the history replays cleanly (argrepair.js, from Hermes Agent).
+    if (calls.length) {
+      msg.tool_calls = calls.map((tc) => {
+        const fixed = ArgRepair.repairCall(tc.function.arguments, toolSchemaFor(tc.function.name));
+        if (fixed.fixes.length) DebugLog.add(c, 'notice', { text: `repaired ${tc.function.name} arguments: ${fixed.fixes.join('; ')}` });
+        return { ...tc, function: { ...tc.function, arguments: ToolParse.normalizeToolArgs(fixed.text) } };
+      });
+    }
     c.history.push(msg);
     saveConv(c);
     if (!calls.length) {
       // A prose-only plan from the planning turn is not a final answer: the plan text is in
       // history, so hand the task to the everyday model instead of ending it.
+      if (architectTurn) {
+        // The architect answered without writing anything: the everyday model builds it.
+        if (!String(msg.content || '').trim()) c.history.pop();
+        note('The architect wrote no files — the everyday model builds them from the plan.');
+        c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+        continue;
+      }
       if (planTurn) {
+        const said = String(msg.content || '').trim();
+        // Nothing usable came back: never call it an approved plan.
+        if (said.length < 200) {
+          if (!said) c.history.pop(); // an empty assistant turn is not history
+          c.planTries = (c.planTries || 0) + 1;
+          if (c.planTries < 3) {
+            planAgain = true;
+            planOnPlanner = c.planTries === 2 && !!heavyOverride();
+            c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.planMissingReminder()}\n</system-reminder>` });
+            note('The planner sent back no plan — asking again.');
+          } else {
+            note('No plan came back after three tries — Qwen plans and works on its own.');
+            c.history.push({ role: 'user', content: '<system-reminder>\nNo plan was written. You are the everyday model: make a short plan yourself with todo_write (one checked piece per step, using the file names the user gave), then carry it out.\n</system-reminder>' });
+          }
+          continue;
+        }
+        c.planOverview = said.slice(0, 4000);
         c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above is approved. You are the everyday model now: record it with todo_write, then execute it step by step with real tool calls.\n</system-reminder>' });
         continue;
       }
@@ -2786,6 +3328,53 @@ async function runConversation(c) {
           continue;
         }
       }
+      // First, a file this run changed still fails its syntax check (JSON included, not only
+      // code): running it would only fail, so it is fixed before any test (testgate.js, v0.58).
+      const stillBroken = Object.entries(c.broken || {}).map(([path, b]) => ({ path, ...b }));
+      if (useTools && state.settings.syntaxCheck !== false && stillBroken.length) {
+        if (brokenNudges < 2 && testNudges + failNudges + brokenNudges < 4) {
+          brokenNudges++;
+          note(`${stillBroken.map((b) => b.path).join(', ')} still ${stillBroken.length === 1 ? 'has' : 'have'} a syntax error — asking Qwen to fix it before finishing.`);
+          DebugLog.add(c, 'notice', { text: `broken before done #${brokenNudges}: ${stillBroken.map((b) => `${b.path}:${b.line || '?'} ${b.message}`).join('; ')}` });
+          c.history.push({ role: 'user', content: `<system-reminder>\n${TestGate.brokenText(stillBroken)}\n</system-reminder>` });
+          continue;
+        }
+        note(`Finished with ${stillBroken.map((b) => b.path).join(', ')} still broken (syntax error).`);
+      }
+      // Test before done (testgate.js): code changed since the last run gets a test first.
+      if (useTools && state.settings.testBeforeDone !== false && Object.keys(c.untested || {}).length) {
+        const files = [];
+        for (const p of Object.keys(c.untested)) {
+          let content = null;
+          try {
+            content = findTab(p)?.model.getValue() ?? (await api.read(p));
+          } catch {
+            delete c.untested[p];
+            continue;
+          }
+          files.push({ path: p, kind: TestGate.kindOf(p, content) });
+        }
+        const userWords = Honesty.userWords(c.history, { max: 6, clip: 2000 });
+        if (files.length && testNudges < 2 && !TestGate.userSaidNoTest(userWords)) {
+          testNudges++;
+          note(`${files.map((f) => f.path).join(', ')} changed but not run yet — asking Qwen to test before finishing.`);
+          DebugLog.add(c, 'notice', { text: `test before done #${testNudges}: ${files.map((f) => `${f.path} (${f.kind})`).join(', ')}` });
+          c.history.push({ role: 'user', content: `<system-reminder>\n${TestGate.nudgeText(files, state.ws?.platform)}\n</system-reminder>` });
+          continue;
+        }
+        if (files.length && testNudges >= 2) note(`Finished without running the changes to ${files.map((f) => f.path).join(', ')} — they are untested.`);
+      }
+      // The last test of the changed code failed: that is not done either (testgate.js, v0.58).
+      if (useTools && state.settings.testBeforeDone !== false && c.failingTest && !Object.keys(c.untested || {}).length) {
+        if (failNudges < 2 && testNudges + failNudges + brokenNudges < 4) {
+          failNudges++;
+          note(`The last test failed (${c.failingTest.tool === 'test_app' ? `test_app ${c.failingTest.target}` : c.failingTest.target}) — asking Qwen to fix it before finishing.`);
+          DebugLog.add(c, 'notice', { text: `failing test before done #${failNudges}: ${c.failingTest.summary}` });
+          c.history.push({ role: 'user', content: `<system-reminder>\n${TestGate.failedTestText(c.failingTest)}\n</system-reminder>` });
+          continue;
+        }
+        note(`Finished with a failing test: ${c.failingTest.summary}`);
+      }
       // Which skills shaped this answer (an idea from Strata) — once, at the clean end.
       if (c.skillsUsed?.size) {
         note(`Skills used: ${[...c.skillsUsed].join(', ')}.`);
@@ -2822,6 +3411,8 @@ async function runConversation(c) {
     }
 
     let progressed = false;
+    let stepFresh = false;
+    let stepChange = false;
     let roundFailed = false;
     for (const batch of toolBatches(calls)) {
       if (c.stopRequested) {
@@ -2830,13 +3421,33 @@ async function runConversation(c) {
       }
       const rows = batch.map((call) => view.addStep(call));
       setActivity(c, rows.length > 1 ? `Running ${rows.length} lookups` : `${rows[0].doing} ${rows[0].target}`);
-      const outs = await Promise.all(batch.map((call, i) => (planTurn && !Escalation.isPlanningTool(call.function.name) ? Promise.resolve({ result: Escalation.PLAN_ONLY_REFUSAL, failed: true }) : runOrSkip(c, call, rows[i], seen, step))));
+      const outs = await Promise.all(batch.map((call, i) => (planTurn && !Escalation.isPlanningTool(call.function.name)
+        ? Promise.resolve({ result: Escalation.PLAN_ONLY_REFUSAL, failed: true })
+        : architectTurn && !Escalation.isArchitectTool(call.function.name)
+          ? Promise.resolve({ result: Escalation.ARCHITECT_REFUSAL, failed: true })
+          : runOrSkip(c, call, rows[i], seen, step))));
       const shots = [];
       batch.forEach((call, i) => {
         rows[i].done(outs[i]);
         c.history.push({ role: 'tool', tool_call_id: call.id, content: outs[i].result });
         if (outs[i].images?.length) shots.push(...outs[i].images);
-        if (outs[i].progress) progressed = true;
+        if (outs[i].progress) {
+          progressed = true;
+          // New work: a call (with its result) not seen before this run. The same edit or the
+          // same command with the same output again is progress to the stall rule but not new.
+          // A run's output is compared without its numbers (timings, ports, dates), so the same
+          // command with the same outcome is not new each time its clock moves.
+          const name = call.function.name;
+          const ran = name === 'run_command' || name === 'run_program' || name === 'test_app';
+          const key = `${callSignature(call)}\u0000${ran ? FailStreak.fingerprint(outs[i].result) : LoopGuard.fingerprint(outs[i].result)}`;
+          if (!workSeen.has(key)) {
+            workSeen.add(key);
+            stepFresh = true;
+            // A change is an edit, a write, a plan update or a command that is not a lookup;
+            // test_app and run_program only look at the project, however new their output.
+            if (!READ_ONLY_TOOLS.has(name) && name !== 'test_app' && name !== 'run_program' && !(name === 'run_command' && isReadOnlyCommand(commandOf(call)))) stepChange = true;
+          }
+        }
         if (outs[i].failed && !outs[i].rejected) roundFailed = true;
       });
       // Tool results are text-only on every API, so a screenshot rides in a user turn right
@@ -2876,6 +3487,27 @@ async function runConversation(c) {
         note(wrote ? `The plan is too vague for the everyday model (${problems.slice(0, 3).map((p) => `step ${p.step} ${p.why}`).join('; ')}) — sending it back for a rewrite: one checked piece per step.` : 'No plan came back — asking again for the plan only.');
       } else {
         if (unusable) note('The plan is still vague — the everyday model takes over and works out each step as it goes.');
+        // Architect mode: a plan for new files goes to the planner to write the first version.
+        const targets = state.settings.architect !== false && heavyOverride() && !capBlocked && !cloudDead
+          && !Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD)
+          ? await architectTargets(c) : [];
+        if (targets.length) {
+          architectNext = true;
+          architectFiles = targets;
+          c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.architectReminder(targets)}\n</system-reminder>` });
+        } else {
+          c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
+        }
+      }
+    }
+    // After the architect's turn: the everyday model tests and fixes what it wrote.
+    if (architectTurn) {
+      const wrote = calls.filter((tc) => tc.function?.name === 'write_file').length;
+      if (wrote) {
+        c.architectWrote = architectFiles;
+        c.history.push({ role: 'user', content: `<system-reminder>\n${Escalation.architectHandoff(architectFiles, override?.model || heavyLabel())}\n</system-reminder>` });
+      } else {
+        note('The architect wrote no files — the everyday model builds them from the plan.');
         c.history.push({ role: 'user', content: '<system-reminder>\nThe plan above was written by the planning model. You are the everyday model now: execute the todo list step by step, starting with the first item. Do not re-plan.\n</system-reminder>' });
       }
     }
@@ -2909,17 +3541,34 @@ async function runConversation(c) {
     }
 
     stall = progressed ? 0 : stall + 1;
+    StepBudget.record(budget, { fresh: stepFresh, change: stepChange });
+    stepRecorded = true;
     // Nudge the model back on track before it burns through the whole budget.
     if (stall === STALL_LIMIT) {
       c.history.push({ role: 'user', content: '<system-reminder>\nYou have repeated steps without making progress. Stop exploring. Either make the next concrete change for the current plan item, or, if you are blocked or the task is done, reply to the user in plain text (no tool call) — ask a question with ask_user if you need a decision.\n</system-reminder>' });
       escalate('Qwen seems stuck');
     }
-    if (step === maxSteps - 2) {
-      c.history.push({ role: 'user', content: '<system-reminder>\nThis is your last step. Finish now: summarize what you did and what remains for the user, in plain text with no tool call.\n</system-reminder>' });
-    }
   }
-  addStopNotice(c);
+  addStopNotice(c, budget);
   return true; // unfinished: show the task as failed, not done
+}
+
+// The answer to an edit whose old_text is not in the file. The same failed edit again is
+// refused outright (a field report: ten identical tries on a one-line HTML file, and the stop
+// rule never saw them); a small file comes back whole so the model can copy from it, with
+// write_file suggested for a file that small.
+function editMissMessage(c, p, original, oldText) {
+  c.editMisses = c.editMisses || new Map();
+  const key = `${p}\u0000${String(oldText).replace(/\s+/g, ' ').trim()}`;
+  const n = (c.editMisses.get(key) || 0) + 1;
+  c.editMisses.set(key, n);
+  const lines = original.split(/\r?\n/);
+  const small = lines.length <= 60 && original.length <= 6000;
+  const text = small ? `\nThe file as it is now (${lines.length} line${lines.length === 1 ? '' : 's'}):\n${original}` : '';
+  const rewrite = small ? ` ${p} is small: rewrite it whole with write_file instead of editing it.` : ` Read the part you want to change with read_file (start_line/end_line) and copy old_text from it character for character.`;
+  if (n >= 3) return `Error: refused — this exact edit of ${p} has failed ${n - 1} times already and will not match. Do not send it again.${rewrite}${text}`;
+  if (n === 2) return `Error: old_text was not found in ${p} — the same edit failed before. Copy old_text exactly from the file below (spaces and line breaks included), or change approach.${rewrite}${text}`;
+  return `Error: old_text was not found in ${p}. Read the file again and copy the exact text, including whitespace.${small ? ` Here is the file:${text.slice(text.indexOf('\n'))}` : ''}`;
 }
 
 // 'print' for a command that only prints text, 'plan' for a todo_write that changes nothing,
@@ -2996,7 +3645,93 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   DebugLog.add(c, 'tool', { name, meta: out.meta, failed: !!out.failed, rejected: !!out.rejected, ms: Date.now() - t0 });
   // "Progress" = a change or command or a first-time read; pure repeats and errors don't count.
-  out.progress = !out.failed && !out.rejected;
+  out.progress = !out.failed && !out.rejected && out.progress !== false;
+  trackTesting(c, name, call, out);
+  // A cycle of 2-4 calls repeating with the same results (loopguard.js, from Hermes Agent).
+  const cycle = LoopGuard.observe((c.callCycle ||= []), sig, out.result, name);
+  if (cycle) {
+    out.result += LoopGuard.notice(cycle);
+    out.progress = false;
+    DebugLog.add(c, 'notice', { text: `loop: the same ${cycle.period} calls (${cycle.names.join(', ')}) repeated ${cycle.laps} times with the same results` });
+  }
+  // The first touch of a subfolder shows its own AGENTS.md / CLAUDE.md / QWEN.md (folderhints.js).
+  if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments);
+  return out;
+}
+
+// Which changed code is still untested (testgate.js): a write or edit adds the file; a real
+// command (not a listing or a file read), a program or a test_app run counts as a test of what
+// changed — a failing run too, since the model saw what happened.
+function trackTesting(c, name, call, out) {
+  if (out.rejected) return;
+  let args;
+  try {
+    args = JSON.parse(call.function.arguments || '{}');
+  } catch {
+    return;
+  }
+  c.untested ||= {};
+  c.changedCode ||= {};
+  // A syntax error counts as a written-but-failed change too (afterWrite marks it failed), so the
+  // file still needs a run once it is fixed.
+  const wrote = (name === 'write_file' || name === 'edit_file') && (!out.failed || out.meta === 'syntax error') && out.progress !== false;
+  if (wrote && TestGate.isCode(args.path)) {
+    c.untested[normPath(args.path)] = true;
+    c.changedCode[normPath(args.path)] = true;
+  } else if (name === 'move_file' && c.untested[normPath(args.from)]) {
+    delete c.untested[normPath(args.from)];
+    c.untested[normPath(args.to)] = true;
+  } else if (name === 'delete_file') {
+    delete c.untested[normPath(args.path)];
+    if (c.broken) delete c.broken[normPath(args.path)];
+  } else if (name === 'test_app' || name === 'run_program' || (name === 'run_command' && !isReadOnlyCommand(String(args.command || '')))) {
+    // Whether this run tested the changed code — and whether that test passed (v0.58): a test
+    // that failed keeps the finish blocked until it passes.
+    const target = name === 'test_app' ? String(args.command || '') : name === 'run_program' ? 'run_program' : String(args.command || '');
+    const isTest = name !== 'run_command' || TestGate.isTestOf(target, Object.keys(c.changedCode));
+    if (isTest && Object.keys(c.changedCode).length) {
+      c.failingTest = out.failed ? { tool: name, target, summary: TestGate.failureSummary(out.result) } : null;
+    }
+    c.untested = {};
+  }
+}
+
+// A subfolder's instruction file, the first time this conversation touches that folder. Text that
+// tries to steer the agent (ignore your rules, hide this from the user) is not passed on.
+async function folderHintsFor(c, name, argText) {
+  if (!state.ws || state.settings.folderHints === false) return '';
+  let args;
+  try {
+    args = JSON.parse(argText || '{}');
+  } catch {
+    return '';
+  }
+  const targets = FolderHints.pathsOf(name, args);
+  if (!targets.length) return '';
+  c.hintDirs ||= {};
+  const seen = new Set(Object.keys(c.hintDirs));
+  let out = '';
+  for (const t of targets) {
+    const p = normPath(t.path);
+    for (const d of FolderHints.foldersFor(p, t.dir, seen)) {
+      seen.add(d);
+      c.hintDirs[d] = true;
+      for (const n of FolderHints.NAMES) {
+        const rel = `${d}/${n}`;
+        if (rel === p) break; // the agent is reading it right now
+        let text = null;
+        try {
+          text = await api.read(rel);
+        } catch {
+          continue;
+        }
+        const bad = SkillScan.injectionFindings(text, rel);
+        out += bad.length ? FolderHints.suspicious(rel, bad) : FolderHints.block(rel, text);
+        DebugLog.add(c, 'notice', { text: bad.length ? `folder instructions: ${rel} not passed on (${bad.map((f) => f.id).join(', ')})` : `folder instructions: showed ${rel}` });
+        break;
+      }
+    }
+  }
   return out;
 }
 
@@ -3024,20 +3759,91 @@ function askBudgetCard(c) {
   });
 }
 
-function addStopNotice(c) {
-  const node = el('div', { class: 'msg error' }, iconEl('alert'),
+// Is a model billed per token? Not on this machine or the local network, not a free cloud model
+// (an id ending in ":free", "openrouter/free") unless the user priced it, else yes.
+function isPaidTarget(provider, baseUrl, model) {
+  if (['ollama', 'lmstudio', 'openai-local'].includes(provider)) return false;
+  try {
+    const h = new URL(baseUrl || '').hostname;
+    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|\[::1\]$)/.test(h) || h.endsWith('.local')) return false;
+  } catch { /* no URL (a hosted provider's default): decide by the model */ }
+  const m = String(model || '');
+  const p = state.settings.prices?.[m];
+  const priced = !!p && (Number(p.in) > 0 || Number(p.out) > 0);
+  if (!priced && (/:free$/.test(m) || m === 'openrouter/free')) return false;
+  return true;
+}
+
+// The command a run_command call runs, with a leading `cd <dir> &&` and stderr-to-null
+// redirects taken off, so `cd src && grep -rn foo .` reads as the search it is.
+function commandOf(call) {
+  let cmd = '';
+  try {
+    cmd = String(JSON.parse(call.function.arguments || '{}').command || '');
+  } catch {
+    return '';
+  }
+  cmd = cmd.replace(/\s*2>\s*(\/dev\/null|nul|\$null)\b/gi, '');
+  for (let i = 0; i < 3; i++) cmd = cmd.replace(/^\s*(cd|pushd|Set-Location)\s+("[^"]*"|'[^']*'|[^\s;&|]+)\s*(&&|;)\s*/i, '');
+  return cmd.trim();
+}
+
+function addStopNotice(c, budget) {
+  const text = StepBudget.stopText(budget);
+  const node = el('div', { class: 'msg error stop-notice' }, iconEl('alert'),
     el('div', {},
-      el('div', { text: `Qwen stopped after ${Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS)} steps without finishing. It may be stuck in a loop.` }),
+      el('div', { text }),
       el('div', { class: 'stop-actions' },
         el('button', { class: 'primary', onclick: () => { if (!c.busy) { setPrompt('Continue.', true); } } }, 'Continue'),
         el('button', { class: 'ghost', onclick: () => { $('#prompt').focus(); } }, 'Give direction'),
         el('button', { class: 'ghost', onclick: () => openSettings() }, 'Raise the step limit'))));
-  c.display.push({ t: 'error', text: `Qwen stopped after ${Math.max(10, parseInt(state.settings.maxSteps, 10) || DEFAULT_MAX_STEPS)} steps without finishing. It may be stuck in a loop. Send a message to continue.` });
+  c.display.push({ t: 'error', text: `${text} Send a message to continue.` });
   c.container.append(node);
   scrollChat(c, true);
 }
 
 const COMPACT_AT = 0.85;
+
+// Where the recent, kept-whole part of the history starts: the earliest user or assistant
+// message such that everything from it fits in `share` of the window.
+function recentStart(h, size, share = KEEP_TAIL) {
+  let cut = h.length;
+  for (let i = h.length - 1; i >= 1; i--) {
+    if (h[i].role === 'tool') continue;
+    if (estimateTokens(h.slice(i)) > size * share) break;
+    cut = i;
+  }
+  return cut;
+}
+
+// Shorten old tool results in place, everything before the newest PRUNE_TAIL of the window at
+// once (see ToolBudget.shouldPrune). True when anything changed. Remembers the size it left, so
+// the next prune waits for real growth instead of rewriting a little more every step.
+function pruneOldResults(c, size) {
+  // The newest turn always stays whole: a result the model has not read yet is never shortened,
+  // however large it is (the deep cut alone could reach past it).
+  let lastTurn = c.history.length;
+  for (let i = c.history.length - 1; i >= 1; i--) {
+    if (c.history[i].role !== 'tool') {
+      lastTurn = i;
+      break;
+    }
+  }
+  const from = Math.min(recentStart(c.history, size, ToolBudget.PRUNE_TAIL), lastTurn);
+  const p = ToolBudget.pruneHistory(c.history, from);
+  if (!p.pruned) {
+    // Nothing left to shorten: wait for growth before looking again (a search that finds
+    // nothing changes nothing, but it should not run every step either).
+    c.pruneMark = { tokens: contextUse(c).tokens, window: size };
+    return false;
+  }
+  c.history.splice(0, c.history.length, ...p.messages);
+  c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
+  c.pruneMark = { tokens: contextUse(c).tokens, window: size };
+  DebugLog.add(c, 'notice', { text: `shortened ${p.pruned} old tool result${p.pruned === 1 ? '' : 's'} (~${Math.round(p.saved / 3.5).toLocaleString()} tokens) instead of summarizing` });
+  saveConv(c);
+  return true;
+}
 const KEEP_TAIL = 0.35; // share of the window kept as recent, unsummarized turns
 
 function estimateTokens(messages) {
@@ -3147,6 +3953,7 @@ async function compactConversation(c, { manual } = {}) {
     );
   }
   c.history = tail[0].role === 'user' ? [{ ...tail[0], content: `${block}\n\n${tail[0].content}` }, ...tail.slice(1)] : [{ role: 'user', content: block }, ...tail];
+  c.pruneMark = 0; // a new, short history: prune by the normal rule again
   c.usage = null;
   c.usageAt = 0;
   c.compactions = (c.compactions || 0) + 1;

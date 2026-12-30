@@ -1,6 +1,6 @@
 {
   "name": "qwen-workspace",
-  "version": "0.49.0",
+  "version": "0.68.0",
   "description": "Desktop coding workspace powered by Qwen (Ollama, LM Studio, or any OpenAI-compatible API)",
   "main": "src/main.js",
   "scripts": {
@@ -21,6 +21,12 @@
     "test:e2e:toolargs": "node test/e2e-toolargs.mjs",
     "test:e2e:remote": "node test/e2e-remote.mjs",
     "test:e2e:review": "node test/e2e-review.mjs",
+    "test:e2e:strata": "node test/e2e-strata.mjs",
+    "test:e2e:cachekeep": "node test/e2e-cachekeep.mjs",
+    "test:e2e:qwen4": "node test/e2e-qwen4.mjs",
+    "test:e2e:rmmodel": "node test/e2e-rmmodel.mjs",
+    "test:e2e:stepbudget": "node test/e2e-stepbudget.mjs",
+    "test:e2e:speedtune": "node test/e2e-speedtune.mjs",
     "dist:mac": "electron-builder --mac dmg zip",
     "test:e2e:steer": "node test/e2e-steer.mjs",
     "test:e2e:goal": "node test/e2e-goal.mjs",
@@ -39,6 +45,12 @@
     "test:e2e:lmstudio": "node test/e2e-lmstudio.mjs",
     "test:e2e:checkapi": "node test/e2e-checkapi.mjs",
     "test:e2e:runnerfixes": "node test/e2e-runnerfixes.mjs",
+    "test:e2e:bgserver": "node test/e2e-bgserver.mjs",
+    "test:e2e:pagetest": "node test/e2e-pagetest.mjs",
+    "test:e2e:hermes": "node test/e2e-hermes.mjs",
+    "test:e2e:hermes2": "node test/e2e-hermes2.mjs",
+    "test:e2e:modelfix": "node test/e2e-modelfix.mjs",
+    "test:e2e:testgate": "node test/e2e-testgate.mjs",
     "test:e2e:planwith": "node test/e2e-planwith.mjs",
     "test:e2e:samegpu": "node test/e2e-samegpu.mjs",
     "test:e2e:consult": "node test/e2e-consult.mjs",
@@ -49,7 +61,12 @@
     "test:e2e:provecheck": "node test/e2e-provecheck.mjs",
     "test:e2e:craft": "node test/e2e-craft.mjs",
     "test:e2e:freecloud": "node test/e2e-freecloud.mjs",
-    "test:e2e:gpucrash": "node test/e2e-gpucrash.mjs"
+    "test:e2e:gpucrash": "node test/e2e-gpucrash.mjs",
+    "test:e2e:planbudget": "node test/e2e-planbudget.mjs",
+    "test:e2e:architect": "node test/e2e-architect.mjs",
+    "test:e2e:bench": "node test/e2e-bench.mjs",
+    "bench": "node test/bench-run.mjs",
+    "triage": "node test/triage.mjs"
   },
   "author": "",
   "dependencies": {

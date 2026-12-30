@@ -215,6 +215,8 @@ kbd { font: 11px var(--sans); color: var(--text-3); background: var(--bg-3); bor
 
 /* ---------- terminal ---------- */
 #terminal { height: 230px; flex: none; display: flex; flex-direction: column; background: var(--bg-1); }
+.term-bg { background: none; border: 1px solid var(--border, #444); border-radius: 10px; color: var(--ok, #6c6); font-size: 11px; padding: 0 8px; margin-right: 6px; cursor: pointer; }
+.term-bg:hover { color: var(--err, #e66); border-color: currentColor; }
 #term-out { flex: 1; margin: 0; padding: 4px 14px; overflow: auto; font: 12px/1.45 var(--mono); white-space: pre-wrap; word-break: break-all; color: var(--text-2); }
 .term-input-row { display: flex; align-items: center; border-top: 1px solid var(--border); padding: 4px 10px; gap: 8px; }
 .term-input-row .prompt { color: var(--accent-2); font-family: var(--mono); }
@@ -652,6 +654,14 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .hp-btn.on { color: var(--accent); background: var(--accent-bg); border-color: var(--accent); }
 
 #node-diag-box { margin-top: 8px; }
+#speed-tune { margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-1); }
+#speed-tune-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#speed-tune-rows { margin: 6px 0; font-size: 12px; }
+#speed-tune-rows .tune-row { display: flex; gap: 10px; padding: 3px 0; }
+#speed-tune-rows .tune-row span:first-child { flex: 1; min-width: 0; }
+#speed-tune-rows .tune-row span:last-child { color: var(--text-3); text-align: right; }
+#speed-tune-rows .tune-row.best { font-weight: 600; }
+#speed-tune-rows code { display: block; margin: 4px 0; white-space: pre-wrap; user-select: text; }
 #node-diag { font-size: 11.5px; background: var(--bg-3); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }
 
 /* Steering: a message sent while Qwen works shows as waiting until the next step picks it up. */
@@ -670,3 +680,20 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .step-approval .cmd-details summary { cursor: pointer; font-size: 11.5px; color: var(--text-2); margin: 4px 0 2px; }
 
 .chip.image-chip img { width: 22px; height: 22px; object-fit: cover; border-radius: 3px; }
+
+.bench-table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 0.92em; }
+.bench-table th, .bench-table td { text-align: left; padding: 3px 6px; border-bottom: 1px solid var(--border, #3333); vertical-align: top; }
+.bench-table tr.pass td:nth-child(2) { color: var(--ok, #3fb950); }
+.bench-table tr.fail td:nth-child(2) { color: var(--bad, #f85149); }
+.bench-table tr.skipped td { color: var(--text-3); }
+
+/* Strata guide (v0.63) */
+#strata-guide { margin: 8px 0; }
+#strata-guide summary { cursor: pointer; font-weight: 600; }
+.strata-specs { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0; }
+.strata-cmd { display: block; margin-top: 4px; font-size: 12px; word-break: break-all; user-select: all; }
+
+/* Remove models (v0.66) */
+.node-models { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 2px; font-size: 12px; color: var(--muted, inherit); }
+.node-model { display: inline-flex; align-items: center; gap: 2px; }
+.icon-btn.small { width: 20px; height: 20px; padding: 0; }

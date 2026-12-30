@@ -42,10 +42,33 @@ async function buildSemIndex() {
   }
 }
 
+// Recommended skills with one-click install (skillpicks.js).
+function renderSkillPicks(skills) {
+  const box = $('#skill-picks');
+  if (!box) return;
+  const have = SkillPicks.installedPicks(skills);
+  box.replaceChildren(...SkillPicks.PICKS.map((p) => el('div', { class: 'skill-row', title: p.url },
+    iconEl('book'),
+    el('span', { class: 'sk-name', text: p.title }),
+    el('span', { class: 'sk-desc', text: p.why }),
+    have.has(p.dir)
+      ? el('span', { class: 'sk-badge', text: 'installed' })
+      : el('button', {
+        class: 'ghost small',
+        onclick: async (e) => {
+          e.currentTarget.disabled = true;
+          $('#skill-url').value = p.url;
+          await installSkillFromUrl();
+        }
+      }, 'Install'))));
+}
+
 async function renderSkillsSettings() {
   const list = $('#skills-list');
   if (!list) return;
   const [skills, archived] = await Promise.all([api.skillsList().catch(() => []), api.skillsArchived().catch(() => [])]);
+  renderSkillPicks(skills);
+  const win = Number($('#s-contextLength')?.value) || Number(state.settings.contextLength) || 32768;
   if (!skills.length && !archived.length) {
     list.replaceChildren(el('div', { class: 'empty-note', text: 'No skills yet. Install one above, or create .qwen/skills/<name>/SKILL.md in your project.' }));
     return;
@@ -55,6 +78,9 @@ async function renderSkillsSettings() {
     iconEl('book'),
     el('span', { class: 'sk-name', text: sk.name }),
     el('span', { class: 'sk-scope', text: SKILL_SCOPE_TEXT[sk.scope] || sk.scope }),
+    sk.chars
+      ? el('span', { class: `sk-badge${SkillPicks.weight(sk.chars, win) !== 'ok' ? ' stale' : ''}`, title: 'When the agent loads this skill, all of its SKILL.md enters the context. Large ones crowd a small local model\'s window.', text: SkillPicks.sizeLabel(sk.chars, win) })
+      : null,
     sk.createdBy === 'qws'
       ? el('span', { class: `sk-badge${sk.state === 'stale' ? ' stale' : ''}`, title: sk.lastUsed ? `Last used ${new Date(sk.lastUsed).toLocaleDateString()}` : 'Not used yet', text: `written by QWS · used ${sk.uses || 0}×${sk.state === 'stale' ? ' · stale' : ''}` })
       : null,
@@ -83,10 +109,18 @@ async function installSkillFromUrl() {
   if (!url) return;
   out.className = 'hint';
   out.textContent = 'Installing…';
-  const r = await api.skillsInstall(url).catch((e) => ({ ok: false, output: cleanError(e) }));
+  let r = await api.skillsInstall(url).catch((e) => ({ ok: false, output: cleanError(e) }));
+  // The safety scan (skillscan.js) found something: the user reads it and decides.
+  if (!r.ok && r.needsConfirm) {
+    const head = r.verdict === 'dangerous'
+      ? 'This skill contains things a harmful skill would do. Install it only if you trust where it came from and the lines below make sense for what it does.'
+      : 'This skill contains a few things worth a look before you install it.';
+    if (confirm(`${head}\n\n${r.report}\n\nInstall it anyway?`)) r = await api.skillsInstall(url, { force: true }).catch((e) => ({ ok: false, output: cleanError(e) }));
+    else r = { ok: false, output: 'Not installed: the safety scan found the lines shown, and you chose not to install it.' };
+  }
   if (r.ok) {
     out.className = 'hint ok';
-    out.textContent = `Installed "${r.name}" (${r.files} file${r.files === 1 ? '' : 's'}, ${r.scope === 'project' ? 'this project' : 'personal'}). New conversations can use it.`;
+    out.textContent = `Installed "${r.name}" (${r.files} file${r.files === 1 ? '' : 's'}, ${r.scope === 'project' ? 'this project' : 'personal'}). New conversations can use it.${r.verdict && r.verdict !== 'safe' ? ` Safety scan: ${r.findings} finding${r.findings === 1 ? '' : 's'}, installed because you chose to.` : ' Safety scan: nothing found.'}`;
     inp.value = '';
     renderSkillsSettings();
   } else {
@@ -309,43 +343,115 @@ let settingsNodes = null;
 // The everyday model as typed in the (maybe unsaved) form, for the per-node draft pick.
 const formModel = () => $('#s-model')?.value.trim() || state.settings.model;
 
+// Strata guide (v0.63): which documented Strata model fits a PC, with the command that starts it.
+// Filled from This PC's hardware; the model usually runs on another PC, so both are editable.
+async function renderStrataGuide() {
+  const ram = $('#strata-ram');
+  const vram = $('#strata-vram');
+  const box = $('#strata-fits');
+  if (!ram || !vram || !box) return;
+  if (!ram.dataset.filled) {
+    ram.dataset.filled = '1';
+    const specs = state.specs || (await api.systemSpecs().catch(() => null));
+    if (specs?.ramGB) ram.value = String(Math.round(specs.ramGB));
+    const gpuGB = (specs?.gpus || []).filter((g) => !g.unified).reduce((a, g) => a + (Number(g.vramGB) || 0), 0);
+    if (gpuGB) vram.value = String(Math.round(gpuGB * 2) / 2);
+    ram.oninput = renderStrataGuide;
+    vram.oninput = renderStrataGuide;
+  }
+  const list = Strata.fits({ ramGB: Number(ram.value), vramGB: Number(vram.value) });
+  if (!list.length) {
+    box.replaceChildren(el('div', { class: 'hint', text: Number(ram.value) ? 'None of the documented Strata models fits that much RAM; the smallest needs about 32 GB.' : 'Enter the RAM of the PC that will run Strata.' }));
+    return;
+  }
+  box.replaceChildren(...list.slice(0, 4).map((m, i) => {
+    const cmd = Strata.launchCommand(m, { lan: true });
+    return el('div', { class: 'mcp-item' },
+      el('div', { class: 'mcp-main' },
+        el('div', { class: 'mcp-name', text: `${m.name}${i === 0 ? ' — best fit' : ''}` }),
+        el('div', { class: 'mcp-sub', text: `needs about ${m.ramGB} GB of RAM${m.downloadGB ? ` · ${m.downloadGB} GB download` : ''} · ${m.note}` }),
+        el('code', { class: 'strata-cmd', text: cmd })),
+      el('button', { class: 'ghost', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(cmd); flash('Copied — run it on the PC that will serve the model'); } }));
+  }));
+}
+
 function renderNodesSettings() {
   const list = $('#nodes-list');
   list.replaceChildren(...settingsNodes.map((n) => {
     const isThis = n.id === Nodes.THIS_PC_ID;
     const h = state.nodeHealth.byId[n.id];
-    if (!isThis && h?.up && (h.kind === 'lmstudio') !== (n.kind === 'lmstudio')) n.kind = h.kind === 'lmstudio' ? 'lmstudio' : undefined; // detected on the last health check
+    const kindOf = (k) => (['lmstudio', 'openai'].includes(k) ? k : undefined);
+    if (!isThis && (h?.up || h?.kind === 'openai') && kindOf(h.kind) !== kindOf(n.kind)) n.kind = kindOf(h.kind); // detected on the last health check
     const lm = n.kind === 'lmstudio';
+    const oa = n.kind === 'openai';
     const status = !n.enabled ? 'off' : h ? (h.up ? 'ready' : 'error') : 'connecting';
     const draftText = !lm ? '' : !n.draftModel ? '' : n.draftModel === 'auto'
       ? ` · draft: auto${h?.lmModels ? ` (${Nodes.suggestDraft(Nodes.lmModelFor(formModel(), h.models, n.model) || '', h.lmModels) || 'none fits'})` : ''}`
       : ` · draft: ${n.draftModel}`;
     const sub = el('div', {
       class: `mcp-sub${status === 'error' ? ' bad' : ''}`,
-      text: (isThis ? `${n.baseUrl} — URL and keep-alive come from the Model section` : `${lm ? 'LM Studio · ' : ''}${n.baseUrl}${n.keepAlive ? ` · keep ${n.keepAlive}` : ''}`)
+      text: (isThis ? `${n.baseUrl} — URL and keep-alive come from the Model section` : `${lm ? 'LM Studio · ' : oa ? `${h?.server || 'OpenAI-compatible'} · ` : ''}${n.baseUrl}${n.keepAlive && !oa ? ` · keep ${n.keepAlive}` : ''}`)
+        + (oa && h?.up ? ` · ${(h.models || []).join(', ')}${h.maxContext ? ` · context ${Math.round(h.maxContext / 1024)}K` : ''}` : '')
+        + (oa && Strata.parallelNote(h) ? ` · ${Strata.parallelNote(h)}` : '')
         + (n.highPerf ? ' · high performance' : '') + draftText
+        + (!lm && !oa && tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).length ? ` · tuned: ${tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).join(', ')}` : '')
+        + (!lm && !oa && state.settings.nodeKvType?.[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)] ? ` · KV cache ${state.settings.nodeKvType[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)]}` : '')
     });
+    // Ollama older than 0.30 lacks llama.cpp's expert placement and the prompt-reuse figure (v0.64).
+    const verAdvice = !lm && !oa && h?.up ? CacheKeep.versionAdvice(h.version, n.name) : '';
+    const verLine = verAdvice ? el('div', { class: 'mcp-sub bad', text: verAdvice }) : null;
+    // GPU memory (v0.60): QWS cannot see a node's cards, only what Ollama held there; a size set
+    // here wins, and a learned one can be forgotten after the node's hardware changed.
+    const root = (u) => String(u || '').trim().replace(/[/]+$/, '').replace(/[/]v1$/, '');
+    const learnedKeys = isThis ? [] : Object.keys(state.settings.nodeVram || {}).filter((k) => root(k) === root(n.baseUrl));
+    const learnedGB = learnedKeys.length ? Math.round((Number(state.settings.nodeVram[learnedKeys[0]]) / 1024 ** 3) * 10) / 10 : 0;
+    const vramBox = isThis ? null : el('span', { class: 'node-vram', title: 'GPU memory on this node, in GB, for the "will it fit" prediction and Fit to GPU (all its cards together: Ollama splits a model that does not fit one). Empty: what QWS learned from Ollama.' },
+      el('input', { type: 'number', min: '1', max: '512', step: '0.5', placeholder: learnedGB ? `${learnedGB} GB learned` : 'GPU GB', value: n.vramGB ? String(n.vramGB) : '', style: 'width:8.5em', onchange: (e) => { n.vramGB = parseFloat(e.target.value) || undefined; } }),
+      learnedKeys.length
+        ? el('button', {
+          class: 'ghost', text: 'Forget learned size', title: 'After adding or changing a GPU on this node: forget the size QWS learned, so the old figure stops shrinking the context window.',
+          onclick: async () => {
+            const keep = { ...(state.settings.nodeVram || {}) };
+            for (const k of learnedKeys) delete keep[k];
+            state.settings = await api.setSettings({ nodeVram: keep });
+            flash(`Forgot the learned GPU size for ${n.name}`);
+            renderNodesSettings();
+          }
+        })
+        : null);
+    // An OpenAI-compatible server (Strata) manages its own memory, so it has no GPU box; it may
+    // want a key, which QWS reads from an environment variable on this PC — never from settings.
+    const keyBox = oa
+      ? el('span', { class: 'node-vram', title: 'If this server asks for an API key: the name of an environment variable on this PC that holds it (set it, then restart QWS). QWS never stores the key itself.' },
+        el('input', { type: 'text', placeholder: `Key variable: ${Strata.DEFAULT_KEY_ENV}`, value: n.keyEnv || '', style: 'width:15em', spellcheck: 'false',
+          onchange: (e) => { const v = e.target.value.trim().toUpperCase(); n.keyEnv = Strata.keyEnvName(v) || undefined; e.target.value = n.keyEnv || ''; } }))
+      : null;
     const test = el('button', {
       class: 'ghost',
       text: 'Test',
       onclick: async () => {
         sub.textContent = 'Checking…';
         const url = isThis ? $('#s-baseUrl').value.trim() : n.baseUrl;
-        const [r] = await api.nodesCheck([{ id: n.id, baseUrl: url }]);
+        const [r] = await api.nodesCheck([{ id: n.id, baseUrl: url, keyEnv: n.keyEnv }]);
         if (r?.up && !isThis) {
           state.nodeHealth.byId[n.id] = r;
-          if ((r.kind === 'lmstudio') !== (n.kind === 'lmstudio')) {
-            n.kind = r.kind === 'lmstudio' ? 'lmstudio' : undefined;
+          if (kindOf(r.kind) !== kindOf(n.kind)) {
+            n.kind = kindOf(r.kind);
             return renderNodesSettings();
           }
         }
+        if (!isThis && r?.kind === 'openai' && !n.kind) { // a server that wants a key: show the key box
+          n.kind = 'openai';
+          state.nodeHealth.byId[n.id] = r;
+          return renderNodesSettings();
+        }
         sub.classList.toggle('bad', !r?.up);
-        sub.textContent = r?.up ? `Online${r.kind === 'lmstudio' ? ' (LM Studio)' : ''} — ${r.models.length} model${r.models.length === 1 ? '' : 's'}: ${r.models.slice(0, 6).join(', ')}${r.models.length > 6 ? '…' : ''}${r.error ? ` — ${r.error}` : ''}` : `Not reachable: ${r?.error || 'no answer'}`;
+        sub.textContent = r?.up ? `Online${r.kind === 'lmstudio' ? ' (LM Studio)' : r.kind === 'openai' ? ` (${Strata.describe(r)})` : ''} — ${r.models.length} model${r.models.length === 1 ? '' : 's'}: ${r.models.slice(0, 6).join(', ')}${r.models.length > 6 ? '…' : ''}${r.error ? ` — ${r.error}` : ''}` : `Not reachable: ${r?.error || 'no answer'}`;
       }
     });
     return el('div', { class: 'mcp-item' },
       el('span', { class: `dot ${status}` }),
-      el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: n.name }), sub),
+      el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: n.name }), sub, verLine, oa ? keyBox : vramBox),
       el('button', {
         class: `icon-btn hp-btn${n.highPerf ? ' on' : ''}`,
         title: 'High-performance node: when Qwen gets stuck, the next step runs here on the strongest model this node has installed — before any money goes to the cloud planner.',
@@ -367,6 +473,13 @@ function renderNodesSettings() {
           title: 'Check which of this node\'s models really do tool calls (one prompt and one tool call, graded on the answer)',
           onclick: (e) => checkNodeModels(n, sub, e.currentTarget)
         }, iconEl('check')),
+      lm || oa
+        ? null
+        : el('button', {
+          class: `icon-btn tune-btn${tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).length ? ' on' : ''}`,
+          title: 'Tune for speed: time one of this node\'s models with different load settings (draft decoding, one card or all, bigger prompt batches) and keep the fastest. Same model, same window.',
+          onclick: (e) => pickSpeedTune(n, sub, e.currentTarget)
+        }, iconEl('wand')),
       test,
       el('label', { class: 'toggle', title: 'Use this node' },
         el('input', { type: 'checkbox', checked: n.enabled, onchange: (e) => { n.enabled = e.target.checked; } })),
@@ -379,7 +492,7 @@ function renderNodesSettings() {
 // LM Studio nodes: which small model drafts tokens for speculative decoding. "Auto" picks the
 // largest same-family model at most ¼ of the main model's size at request time.
 async function pickDraftModel(n, anchor) {
-  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: n.baseUrl }]).catch(() => []);
+  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }]).catch(() => []);
   const main = Nodes.lmModelFor(formModel(), h?.models, n.model);
   const auto = h?.lmModels && main ? Nodes.suggestDraft(main, h.lmModels) : null;
   const set = (v) => { n.draftModel = v || undefined; renderNodesSettings(); };
@@ -398,7 +511,7 @@ async function pickDraftModel(n, anchor) {
 async function checkNodeModels(n, sub, anchor) {
   const url = n.id === Nodes.THIS_PC_ID ? ($('#s-baseUrl').value.trim() || n.baseUrl) : n.baseUrl;
   sub.textContent = 'Listing models…';
-  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: url }]).catch(() => []);
+  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: url, keyEnv: n.keyEnv }]).catch(() => []);
   if (!h?.up || !h.models?.length) {
     sub.textContent = h?.up ? 'No models on this node' : `Not reachable: ${h?.error || 'no answer'}`;
     return;
@@ -416,10 +529,140 @@ async function checkNodeModels(n, sub, anchor) {
   }));
 }
 
+// ---------- Tune for speed (v0.68, speedtune.js) ----------
+// The models on a server that run with measured load settings.
+function tunedOn(baseUrl) {
+  const root = SpeedTune.tuneKey(baseUrl, 'x').replace(/x:latest$/, '');
+  return Object.entries(state.settings.speedTune || {})
+    .filter(([k, e]) => root && k.startsWith(root) && !e.off && Object.keys(SpeedTune.cleanOptions(e.options)).length)
+    // Measured with a smaller window than the one in use now: not applied until tuned again.
+    .map(([k, e]) => `${k.slice(root.length).replace(/:latest$/, '')}${e.numCtx < (Number(state.settings.contextLength) || 0) ? ' (only up to a window of ' + e.numCtx + ')' : ''}`);
+}
+
+let tuning = null; // { stop } while a tuning run is under way
+
+async function pickSpeedTune(n, sub, anchor) {
+  if (tuning) return flash('A speed test is already running');
+  const url = n.id === Nodes.THIS_PC_ID ? ($('#s-baseUrl').value.trim() || n.baseUrl) : n.baseUrl;
+  const r = anchor.getBoundingClientRect();
+  sub.textContent = 'Listing models…';
+  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: url }]).catch(() => []);
+  if (!h?.up || !h.models?.length) {
+    sub.textContent = h?.up ? 'No models on this node' : `Not reachable: ${h?.error || 'no answer'}`;
+    return;
+  }
+  sub.textContent = 'Pick a model to tune';
+  // The everyday model first: it is the one worth the minutes.
+  const models = [...h.models].sort((a, b) => Nodes.sameModel(b, state.settings.model) - Nodes.sameModel(a, state.settings.model));
+  showMenu(r.left - 200, r.bottom + 4, models.slice(0, 16).map((model) => {
+    const e = state.settings.speedTune?.[SpeedTune.tuneKey(url, model)];
+    return {
+      label: model,
+      icon: e && !e.off ? 'check' : 'zap',
+      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options),
+      onClick: () => runSpeedTune(n, url, model, h.version)
+    };
+  }));
+}
+
+async function saveSpeedTune(key, entry) {
+  const all = { ...((await api.getSettings()).speedTune || {}), [key]: entry };
+  state.settings = await api.setSettings({ speedTune: all });
+}
+
+async function runSpeedTune(n, url, model, version) {
+  if (tuning) return flash('A speed test is already running');
+  const run = { stop: false };
+  tuning = run;
+  const isThis = n.id === Nodes.THIS_PC_ID;
+  const key = SpeedTune.tuneKey(url, model);
+  // The window this model will really get: one lowered to fit another model goes back first.
+  const fa = state.settings.fitAuto;
+  const lowered = fa && Number(state.settings.contextLength) === Number(fa.to) && !Nodes.sameModel(fa.model, model);
+  const numCtx = (lowered ? Number(fa.from) : Number(state.settings.contextLength)) || 32768;
+  const box = $('#speed-tune');
+  const status = $('#speed-tune-status');
+  const list = $('#speed-tune-rows');
+  const actions = $('#speed-tune-actions');
+  box.classList.remove('hidden');
+  $('#speed-tune-title').textContent = `Tune for speed: ${model} on ${n.name}`;
+  status.textContent = 'Timing Ollama\'s own settings first. Each try loads the model again, so this takes several minutes. Leave this PC\'s other GPU work alone until it is done.';
+  list.replaceChildren();
+  actions.replaceChildren(el('button', { class: 'ghost', text: 'Stop', onclick: () => { run.stop = true; status.textContent = 'Stopping…'; api.ollamaMeasureStop(); } }));
+  box.scrollIntoView({ block: 'nearest' });
+  const line = (label, value, cls = '') => list.append(el('div', { class: `tune-row ${cls}` }, el('span', { text: label }), el('span', { text: value })));
+  const show = (row) => line(row.again ? 'Ollama\'s own settings, once more' : SpeedTune.describeOptions(row.options), row.error ? SpeedTune.errorText(row.error) : SpeedTune.speedText(row));
+  const measure = (options, limitMs) => {
+    if (run.stop) return Promise.resolve({ error: 'Stopped.', fatal: true }); // pressed before a run was under way
+    status.textContent = `Timing: ${SpeedTune.describeOptions(options)}…`;
+    return api.ollamaMeasure(url, model, { numCtx, options, limitMs }).catch((e) => ({ error: cleanError(e), fatal: true }));
+  };
+  const prev = state.settings.speedTune?.[key];
+  try {
+    const info = (await api.ollamaFitInfo(url, model).catch(() => null)) || {};
+    const first = await measure({}, 0);
+    if (first.error) {
+      status.textContent = run.stop ? 'Stopped. Nothing was changed.' : `Could not time ${model}: ${first.error}. Nothing was changed.`;
+      return;
+    }
+    show({ options: {}, ...first });
+    const specs = isThis ? state.specs || (await api.systemSpecs().catch(() => null)) : null;
+    const cards = specs ? (specs.gpus || []).filter((g) => g.vendor === specs.gpu?.vendor && !g.unified && g.vramGB >= 2) : null;
+    const facts = {
+      moe: Nodes.isMoE(info.modelInfo),
+      draft: SpeedTune.hasDraftLayer(info.modelInfo),
+      spilled: first.size > 0 && first.sizeVram < first.size * 0.95,
+      cards: cards ? cards.length : null,
+      sizeGB: first.size / 1024 ** 3,
+      largestCardGB: cards?.length ? Math.max(...cards.map((g) => g.vramGB)) : 0
+    };
+    const r = await SpeedTune.search({ facts, first, measure, onRow: show, stopped: () => run.stop });
+    if (r.stopped || run.stop) {
+      status.textContent = 'Stopped. Nothing was changed.';
+      return;
+    }
+    if (r.error) {
+      status.textContent = `${r.error} Nothing was changed.`;
+      return;
+    }
+    const speed = (m) => ({ promptTps: m.promptTps, genTps: m.genTps });
+    // A result without gains is kept too (no options): the next run can be compared with it.
+    const spilledBefore = !!prev?.spilled;
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || (facts.moe && spilledBefore), at: Date.now() };
+    await saveSpeedTune(key, entry);
+    forgetFitChecks(model);
+    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
+    if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
+    const advice = SpeedTune.moeCacheAdvice({ ...facts, spilledBefore, versionOk: CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION), where: n.name, platform: isThis ? state.appInfo?.platform : undefined });
+    if (advice) {
+      list.append(el('div', { class: 'hint tune-advice', text: advice.text }));
+      if (advice.undo && !advice.command) list.append(el('code', { text: advice.undo }));
+      if (advice.command) {
+        list.append(el('code', { text: advice.command }), el('div', { class: 'hint', text: 'To undo it, run this, then quit and restart Ollama:' }), el('code', { text: advice.undo }));
+        actions.append(el('button', { class: 'ghost', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(advice.command); flash('Copied — run it on the PC where that Ollama runs, then restart Ollama'); } }));
+      }
+    }
+    if (Object.keys(entry.options).length) {
+      actions.append(el('button', { class: 'ghost', text: 'Use Ollama\'s own settings instead', onclick: async () => { await saveSpeedTune(key, { ...entry, options: {} }); forgetFitChecks(model); status.textContent = `${model} on ${n.name} is back on Ollama's own settings.`; renderNodesSettings(); } }));
+    }
+  } catch (e) {
+    status.textContent = `The speed test failed: ${cleanError(e)}. Nothing was changed.`;
+  } finally {
+    tuning = null;
+    actions.firstChild?.remove(); // Stop
+    actions.append(el('button', { class: 'ghost', text: 'Close', onclick: () => box.classList.add('hidden') }));
+    renderNodesSettings();
+  }
+}
+
 async function runModelCheck(n, url, model, sub) {
   sub.classList.remove('bad');
   sub.textContent = `Checking ${model} (loads the model; can take a minute)…`;
-  const v = await api.modelProbe(url, model);
+  const isThis = n.id === Nodes.THIS_PC_ID;
+  // The agent's own model keeps the node's keep-alive (no reload, no change); any other model
+  // checked is held only 5 minutes, as before.
+  const keep = isThis ? (Nodes.sameModel(model, state.settings.model) ? state.settings.keepAlive : '5m') : n.keepAlive;
+  const v = await api.modelProbe(url, model, { numCtx: Number(state.settings.contextLength) || 32768, keepAlive: keep });
   const line = v.error ? `${model}: check failed — ${v.error}` : `${model}: ${v.ok ? 'tool calls OK' : 'NOT reliable for agent work'} · ${v.prompt.detail} ${v.tool.detail} (${v.seconds}s)`;
   sub.textContent = line;
   sub.classList.toggle('bad', !v.ok);
@@ -507,7 +750,10 @@ function renderSpendSummary() {
 
 function openSettings() {
   const s = state.settings;
-  api.userMemoryGet().then((text) => { state.userMemory = text; $('#s-userMemory').value = text; }).catch(() => {});
+  // USER.md arrives a moment after the form opens: until it has, a save must not write the
+  // (still empty) box over it (a headless benchmark saved the form at once and emptied USER.md).
+  $('#s-userMemory').dataset.loaded = '';
+  api.userMemoryGet().then((text) => { state.userMemory = text; $('#s-userMemory').value = text; $('#s-userMemory').dataset.loaded = '1'; }).catch(() => {});
   $('#node-diag-box').classList.add('hidden'); // a stale doctor report never greets a fresh visit
   for (const k of ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'fontSize', 'contextLength', 'maxResponseTokens', 'keepAlive', 'searchProvider', 'searchApiKey', 'searxngUrl']) $(`#s-${k}`).value = s[k] ?? '';
   $('#s-webResearch').checked = s.webResearch !== false;
@@ -517,6 +763,16 @@ function openSettings() {
   for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) $(`#s-${k}`).checked = !!s[k];
   $('#s-stopRule').checked = s.stopRule !== false;
   $('#s-describeScreens').checked = s.describeScreens !== false;
+  $('#s-readBeforeWrite').checked = s.readBeforeWrite !== false;
+  $('#s-testBeforeDone').checked = s.testBeforeDone !== false;
+  $('#s-syntaxCheck').checked = s.syntaxCheck !== false;
+  $('#s-fitToGpuAuto').checked = s.fitToGpuAuto !== false;
+  $('#s-gpuUse').value = ['all', 'largest', 'custom'].includes(s.gpuUse) ? s.gpuUse : 'all';
+  $('#s-gpuCustomGB').value = s.gpuCustomGB ? String(s.gpuCustomGB) : '';
+  $('#s-redactSecrets').checked = s.redactSecrets !== false;
+  $('#s-folderHints').checked = s.folderHints !== false;
+  $('#s-architect').checked = s.architect !== false;
+  $('#s-promptCache').checked = s.promptCache !== false;
   renderBrowserSites();
   $('#about-version').textContent = state.appInfo?.version || '';
   $('#about-kind').textContent = KIND_TEXT[state.appInfo?.kind] || '';
@@ -539,6 +795,7 @@ function openSettings() {
   $('#s-heavy-fields').classList.toggle('hidden', !h.enabled);
   $('#s-test-result').textContent = '';
   settingsNodes = Nodes.normalizeNodes(s).map((n) => ({ ...n }));
+  renderStrataGuide().catch(() => {});
   $('#node-add-result').textContent = '';
   renderNodesSettings();
   settingsDevices = (s.devices || []).map((d) => ({ ...d }));
@@ -560,6 +817,7 @@ function openSettings() {
 }
 
 async function saveSettingsFromUi() {
+  const gpuWas = `${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}`;
   const patch = {};
   for (const k of ['provider', 'baseUrl', 'apiKey', 'model', 'approvalMode', 'searchProvider', 'searchApiKey', 'searxngUrl']) patch[k] = $(`#s-${k}`).value.trim();
   patch.modelPicked = true;
@@ -570,7 +828,7 @@ async function saveSettingsFromUi() {
   patch.contextLength = Math.max(2048, parseInt($('#s-contextLength').value, 10) || 32768);
   patch.maxResponseTokens = Math.max(0, parseInt($('#s-maxResponseTokens').value, 10) || 0);
   // Personal memory lives in its own file, not in settings.json.
-  if ($('#s-userMemory').value !== (state.userMemory || '')) {
+  if ($('#s-userMemory').dataset.loaded === '1' && $('#s-userMemory').value !== (state.userMemory || '')) {
     state.userMemory = await api.userMemorySet($('#s-userMemory').value);
   }
   patch.keepAlive = ($('#s-keepAlive').value.trim() || '-1');
@@ -584,6 +842,16 @@ async function saveSettingsFromUi() {
   for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) patch[k] = $(`#s-${k}`).checked;
   patch.stopRule = $('#s-stopRule').checked;
   patch.describeScreens = $('#s-describeScreens').checked;
+  patch.readBeforeWrite = $('#s-readBeforeWrite').checked;
+  patch.testBeforeDone = $('#s-testBeforeDone').checked;
+  patch.syntaxCheck = $('#s-syntaxCheck').checked;
+  patch.fitToGpuAuto = $('#s-fitToGpuAuto').checked;
+  patch.gpuUse = $('#s-gpuUse').value;
+  patch.gpuCustomGB = parseFloat($('#s-gpuCustomGB').value) || 0;
+  patch.redactSecrets = $('#s-redactSecrets').checked;
+  patch.folderHints = $('#s-folderHints').checked;
+  patch.architect = $('#s-architect').checked;
+  patch.promptCache = $('#s-promptCache').checked;
   patch.planWith = $('#s-planWith').value;
   patch.heavy = {
     enabled: $('#s-heavy-enabled').checked,
@@ -613,11 +881,16 @@ async function saveSettingsFromUi() {
   const thisPc = settingsNodes.find((n) => n.id === Nodes.THIS_PC_ID);
   const remotes = settingsNodes
     .filter((n) => n.id !== Nodes.THIS_PC_ID)
-    .map((n) => ({ id: n.id, name: n.name, baseUrl: n.baseUrl, enabled: n.enabled, highPerf: !!n.highPerf, keepAlive: n.keepAlive, kind: n.kind === 'lmstudio' ? 'lmstudio' : undefined, model: n.model || undefined, draftModel: n.draftModel || undefined }));
+    .map((n) => ({ id: n.id, name: n.name, baseUrl: n.baseUrl, enabled: n.enabled, highPerf: !!n.highPerf, keepAlive: n.keepAlive, vramGB: Number(n.vramGB) > 0 ? Number(n.vramGB) : undefined, kind: ['lmstudio', 'openai'].includes(n.kind) ? n.kind : undefined, keyEnv: n.kind === 'openai' && Strata.keyEnvName(n.keyEnv) ? n.keyEnv : undefined, model: n.model || undefined, draftModel: n.draftModel || undefined }));
   patch.ollamaNodes = remotes.length || (thisPc && (!thisPc.enabled || thisPc.highPerf))
     ? [{ id: Nodes.THIS_PC_ID, enabled: !thisPc || thisPc.enabled, highPerf: !!thisPc?.highPerf }, ...remotes]
     : [];
   state.settings = await api.setSettings(patch);
+  // A different GPU plan changes what fits: re-read the specs with it, and predict afresh.
+  if (`${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}` !== gpuWas) {
+    state.specs = await api.systemSpecs().catch(() => state.specs);
+    if (typeof fitPredicted !== 'undefined') fitPredicted.clear();
+  }
   $('#settings-modal').classList.add('hidden');
   applySettingsToUi();
   checkConnection();
@@ -705,7 +978,7 @@ async function pickDefaultModel() {
   if (state.settings.modelPicked || state.settings.model) return;
   let model = '';
   try {
-    const { recommended } = recommendModels(await api.systemSpecs());
+    const { recommended } = recommendModels(await api.systemSpecs(), discoveredModels(state.discover, (state.tags?.models || []).map((m) => m.name)));
     model = recommended?.id || '';
   } catch {
     /* hardware probe failed */
@@ -728,14 +1001,14 @@ async function checkConnection() {
     if (found && ollama) checkContextFits();
     else state.modelInfo = null;
     if (ollama && !found) warnOnce(`missing:${state.settings.model}`, () => {
-      const known = MODEL_CATALOG.find((m) => m.id === state.settings.model);
+      const known = KNOWN_MODELS.find((m) => m.id === state.settings.model) || catalogEntryFor(state.settings.model);
       toast({
         key: 'model',
         icon: 'download',
         text: [el('b', { text: `${state.settings.model} isn't downloaded yet.` }), models.length ? ' Download it, or pick one of your installed models from the model menu.' : ' Download it, or let the app suggest a model that suits this PC.'],
         actions: [
           { label: 'Suggest a model', onClick: openModels },
-          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known || { id: state.settings.model, name: state.settings.model }) }
+          { label: `Download${known ? ` (${formatGB(known.sizeGB)})` : ''}`, primary: true, onClick: () => downloadModel(known ? { ...known, id: state.settings.model } : { id: state.settings.model, name: state.settings.model }) }
         ]
       });
     });

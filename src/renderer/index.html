@@ -115,6 +115,7 @@
         <div class="panel-head">
           <span class="view-title">Terminal <small id="term-shell"></small></span>
           <div class="view-actions">
+            <button class="term-bg hidden" id="btn-term-bg" title="Programs left running by commands (servers). Click to stop them."></button>
             <button class="icon-btn" id="btn-term-clear" title="Clear"><span data-icon="trash"></span></button>
             <button class="icon-btn" id="btn-term-close" title="Close"><span data-icon="x"></span></button>
           </div>
@@ -209,6 +210,9 @@
         <label>Temperature <input id="s-temperature" type="number" min="0" max="2" step="0.1" /></label>
         <label>Context window, tokens (Ollama) <input id="s-contextLength" type="number" min="2048" step="1024" /></label>
       </div>
+      <label>This PC's GPU memory for planning <select id="s-gpuUse"><option value="all">All GPUs together (Ollama splits a model that does not fit one card)</option><option value="largest">The largest GPU only (one Ollama per card)</option><option value="custom">Set by hand</option></select> <input id="s-gpuCustomGB" type="number" min="1" max="512" step="0.5" style="width:6em" placeholder="GB" /></label>
+      <div class="hint">Used for the model recommendations, the "will it fit" prediction and Fit to GPU. Change it after rescanning hardware in Models if you move cards.</div>
+      <label class="check"><input type="checkbox" id="s-fitToGpuAuto" /> Fit the context window to the GPU on its own: when a model would run partly on the CPU (minutes per step instead of seconds), the window is lowered to the largest size that fits and the task says so. A window under 8K is never used — then the task says to pick a smaller model</label>
       <label>Max response tokens (cloud providers)
         <input id="s-maxResponseTokens" type="number" min="0" step="256" />
         <span class="hint">Caps each reply's length for OpenRouter / DashScope, so they don't reserve (and charge for) the model's full output. 4096 is plenty for coding. 0 = no cap. Does not apply to Ollama or LM Studio.</span>
@@ -229,6 +233,21 @@
         <button id="node-add-btn" class="ghost"><span data-icon="plus"></span>Add node</button>
       </div>
       <div id="node-add-result" class="hint"></div>
+      <details id="strata-guide">
+        <summary>Run a much bigger model with Strata</summary>
+        <div class="hint"><a href="https://github.com/Niko1221/Strata" target="_blank">Strata</a> runs large mixture-of-experts models on a gaming PC: the busiest parts on the graphics cards, the rest in RAM. Install it on the PC that should run the model, start a model with the command below, then add that PC here with its address (<code>http://its-ip:8080</code>). QWS finds Strata on its own and uses the context it reports. A node marked ⚡ runs stuck steps there.</div>
+        <div class="strata-specs">
+          <label>RAM of that PC (GB) <input id="strata-ram" type="number" min="4" max="2048" step="1" style="width:6em" /></label>
+          <label>Graphics memory, all cards (GB) <input id="strata-vram" type="number" min="0" max="512" step="0.5" style="width:6em" /></label>
+        </div>
+        <div id="strata-fits"></div>
+      </details>
+      <div id="speed-tune" class="hidden">
+        <div class="mcp-name" id="speed-tune-title"></div>
+        <div class="hint" id="speed-tune-status"></div>
+        <div id="speed-tune-rows"></div>
+        <div class="stop-actions" id="speed-tune-actions"></div>
+      </div>
       <div id="node-diag-box" class="hidden">
         <pre id="node-diag"></pre>
         <button id="node-diag-copy" class="ghost">Copy report</button>
@@ -249,6 +268,11 @@
       <label class="check"><input type="checkbox" id="s-branchPerTask" /> Branch per task: when a task first edits a file in a git repo, work on a new qwen/&lt;task&gt; branch</label>
       <label class="check"><input type="checkbox" id="s-lessonsEnabled" /> Lessons: after a task that ran commands, propose up to 3 durable notes for QWEN.md (you approve the diff)</label>
       <label class="check"><input type="checkbox" id="s-subagents" /> Subagents: the agent can hand subtasks to fresh agents (only their summaries come back) — at the same time on your other machines with Ollama on 2+ nodes, and on the ⚡ node or planner for "strong" work such as reviewing a spec (paid planner runs ask first unless consult freely is on)</label>
+      <label class="check"><input type="checkbox" id="s-testBeforeDone" /> Test before done: when the agent is about to finish but has not run code it changed, it is asked to test it first (test_app for a page or game, a run on an example for a script or module)</label>
+      <label class="check"><input type="checkbox" id="s-readBeforeWrite" /> Read before overwrite: the agent may only rewrite a whole existing file after reading all of it in this task, and not if it changed since (edits are not affected)</label>
+      <label class="check"><input type="checkbox" id="s-syntaxCheck" /> Syntax-check every write (JSON, JavaScript, a page's inline scripts, Python): an error the change introduced is reported at once, so the model fixes it next</label>
+      <label class="check"><input type="checkbox" id="s-redactSecrets" /> Hide secrets from cloud models: API keys, tokens and passwords in files and command output are replaced by placeholders before anything goes to the planner or another cloud model (this PC's models see everything; files keep the real values)</label>
+      <label class="check"><input type="checkbox" id="s-folderHints" /> Folder instructions: when the agent first works in a subfolder, show it that folder's AGENTS.md, CLAUDE.md or QWEN.md (one that tells the agent to ignore its rules or hide things is not passed on)</label>
       <label class="check"><input type="checkbox" id="s-describeScreens" /> Describe screenshots for models that can't see: when the agent's model is text-only, a vision model (on another node, the planner, or this PC) describes each test_app screenshot, so "no errors" isn't taken as "looks right"</label>
       <label class="check"><input type="checkbox" id="s-stopRule" /> Stop rule: when a command fails, the agent names the cause before fixing it; after two failed fixes for the same error it stops and reports to you (or asks the planner once, with consult freely) instead of piling up guesses</label>
       <label class="check"><input type="checkbox" id="s-checksGate" /> Checks gate: when the project has checks (type <code>/checks</code> to set them up), run them before and after each agent task; if the task breaks one, the agent gets one fix attempt, then you can roll its changes back</label>
@@ -264,9 +288,9 @@
           <option value="auto">Full auto — nothing asks except destructive commands</option>
         </select>
       </label>
-      <label>Steps per task before stopping
+      <label>Step limit per task
         <input id="s-maxSteps" type="number" min="10" max="1000" step="10" />
-        <span class="hint">How many tool rounds Qwen may take on one request. If it stalls, it is nudged to finish; it stops at this limit so a loop can't run forever.</span>
+        <span class="hint">Qwen checks in at this many tool rounds. While its recent steps keep making new changes it keeps going, up to 5× this limit (at least 100, at most 1000; on a paid cloud model 2×, at least 30, and never past the monthly budget). A task whose steps stop making new changes stops here, so a loop can't run forever.</span>
       </label>
       <label>Always-allowed commands
         <input id="s-allowedCommands" placeholder="e.g. npm test, cmake, git status" spellcheck="false" />
@@ -297,7 +321,18 @@
         <button id="s-heavy-fetch" type="button">Fetch models</button>
         <div id="s-heavy-result" class="hint"></div>
       </div>
+      <label class="check"><input type="checkbox" id="s-architect" /> Architect: when a planned task builds new files, the planner writes their first complete version (one larger planner call, on the cost meter), and Qwen tests and fixes it — the part small models get wrong</label>
+      <label class="check"><input type="checkbox" id="s-promptCache" /> Prompt caching with Claude: repeated parts of each request (instructions, tools, the conversation so far) are billed at about a tenth</label>
       <label class="check"><input type="checkbox" id="s-consultFreely" /> Let Qwen consult the planner whenever it's unsure (design choices, errors it doesn't understand, failing fixes) instead of only for the hard parts — more cloud cost; your monthly budget still applies</label>
+
+      <div class="section-title">Benchmark</div>
+      <div class="hint">Measure how well this setup really does: QWS runs a set of real tasks (pages, a game, bug fixes, a CLI tool) with your current settings, each in a fresh folder with a time limit, and scores them with checks the agent never sees. Each run is compared with the last, so a change of model or setting shows what it fixed or broke.</div>
+      <div class="row">
+        <select id="bench-set" title="Which tasks"><option value="quick">Quick (3 tasks, ~20 min)</option><option value="all">All 8 tasks (~75 min)</option></select>
+        <button id="bench-run-btn" class="ghost" type="button"><span data-icon="play"></span>Run benchmark</button>
+        <button id="bench-stop-btn" class="ghost hidden" type="button">Stop</button>
+      </div>
+      <div id="bench-results"></div>
 
       <div class="section-title">Remote sessions</div>
       <div class="hint">See and drive this app's conversations from your other PCs (and theirs from here). Pair over your own network — e.g. Tailscale. <b>The pairing code is a password:</b> whoever has it can run this PC's agent with this PC's approval settings.</div>
@@ -374,6 +409,8 @@
         <button id="skill-install-btn">Install skill</button>
       </div>
       <div id="skill-install-result" class="hint"></div>
+      <div class="sk-archived-head">Recommended — from Anthropic's skills repository (checked by the same safety scan)</div>
+      <div id="skill-picks"></div>
       <div id="skills-list"></div>
 
       <div class="section-title">Tools &amp; MCP servers</div>
@@ -449,6 +486,7 @@
       <div class="specs-row" id="m-specs"></div>
       <div id="m-ollama"></div>
       <div id="m-list" class="m-list"></div>
+      <div id="m-installed"></div>
       <div id="m-nodes"></div>
       <div class="hint">Estimates assume the 4-bit builds Ollama downloads by default, at the context window shown. Real speed also depends on how new your GPU and CPU are.</div>
     </div>
@@ -497,7 +535,9 @@
   <script src="approvals.js"></script>
   <script src="schedule.js"></script>
   <script src="diffblocks.js"></script>
+  <script src="argrepair.js"></script>
   <script src="toolparse.js"></script>
+  <script src="strata.js"></script>
   <script src="nodes.js"></script>
   <script src="github.js"></script>
   <script src="lessons.js"></script>
@@ -516,19 +556,32 @@
   <script src="likeness.js"></script>
   <script src="selftest.js"></script>
   <script src="freecloud.js"></script>
+  <script src="benchtasks.js"></script>
   <script src="checks.js"></script>
   <script src="subagents.js"></script>
   <script src="guitest.js"></script>
+  <script src="syntaxnudge.js"></script>
   <script src="editmatch.js"></script>
+  <script src="loopguard.js"></script>
+  <script src="skillscan.js"></script>
+  <script src="folderhints.js"></script>
+  <script src="testgate.js"></script>
+  <script src="skillpicks.js"></script>
   <script src="cloudladder.js"></script>
   <script src="escalation.js"></script>
   <script src="costs.js"></script>
   <script src="providers.js"></script>
+  <script src="cachekeep.js"></script>
+  <script src="toolbudget.js"></script>
+  <script src="filestate.js"></script>
   <script src="tools.js"></script>
   <script src="git.js"></script>
   <script src="history.js"></script>
+  <script src="stepbudget.js"></script>
+  <script src="speedtune.js"></script>
   <script src="agent-loop.js"></script>
   <script src="automations.js"></script>
+  <script src="bench.js"></script>
   <script src="settings-ui.js"></script>
   <script src="models-ui.js"></script>
   <script src="app.js"></script>

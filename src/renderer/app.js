@@ -1,4 +1,4 @@
-/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
+/* global monaco, marked, DOMPurify, require, api, icon, iconEl, fileBadge, MODEL_CATALOG, removeQuestion, DISCOVER_CATALOG, KNOWN_MODELS, discoveredModels, FIT_INFO, recommendModels, recommendLongContext, catalogEntryFor, describeSpecs, formatGB, formatContext, DANGEROUS_COMMAND, commandNeedsApproval, describeCommand, ToolParse, Schedule, SemIndex, diffOps, diffStats, unifiedDiff, diffSegments, applyBlocks, claudeCodeFlow */
 'use strict';
 
 // `api` is the bridge exposed by preload.js (window.api).
@@ -59,6 +59,7 @@ const state = {
   pulls: new Map(), // model id -> { status, completed, total }
   modelsMode: 'standard', // or 'long' (YaRN builds) in the Models window
   hf: new Map(), // Hugging Face repo -> resolved YaRN build ({ status, ollamaId, sizeGB, ... })
+  discover: {}, // DISCOVER_CATALOG id -> what the library check found ({ status, id, sizeGB, source })
   modelInfo: null, // { contextLength, rope } of the model in use, from Ollama
   mcp: [], // connected MCP servers and their tools
   nodeHealth: { at: 0, byId: {} }, // Ollama node health: id -> { up, models, error }
@@ -74,7 +75,7 @@ const pastedImages = [];
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 // Model names that see images — a hint only; the model itself has the final word.
-const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma3|gemma4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|mistral-small3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama4/i;
+const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma3|gemma4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|qwen4|mistral-small3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama4/i;
 
 // ===================================================================
 // Boot
@@ -1919,6 +1920,17 @@ function termWrite(text, cls) {
 }
 api.onCommandOutput((t) => termWrite(t));
 
+// Programs commands left running (servers): "● 1 running · Stop" in the terminal header.
+function renderBackground(list) {
+  const b = $('#btn-term-bg');
+  if (!b) return;
+  state.background = list || [];
+  b.classList.toggle('hidden', !state.background.length);
+  b.textContent = `● ${state.background.length} running · Stop`;
+  b.title = `Left running by commands:\n${state.background.map((x) => `${x.command}${x.pids?.length ? ` (process ${x.pids.join(', ')})` : ''}`).join('\n')}\n\nClick to stop ${state.background.length === 1 ? 'it' : 'them'}.`;
+}
+api.onBackground?.(renderBackground);
+
 async function runTerminalCommand(cmd) {
   if (!requireWorkspace()) return;
   termWrite(`\n❯ ${cmd}\n`, 'term-cmd');
@@ -2032,7 +2044,7 @@ async function refreshNodeHealth(force) {
   if (!s || s.provider !== 'ollama' || !Nodes.multiNode(s)) return state.nodeHealth;
   if (!force && Date.now() - state.nodeHealth.at < 25_000) return state.nodeHealth;
   const nodes = Nodes.normalizeNodes(s);
-  const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl }))).catch(() => []);
+  const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   state.nodeHealth = { at: Date.now(), byId: Object.fromEntries(results.map((r) => [r.id, r])) };
   renderNodeStatus();
   return state.nodeHealth;
@@ -2484,6 +2496,10 @@ function bindUi() {
 
   $('#btn-term-close').onclick = () => showTerminal(false);
   $('#btn-term-clear').onclick = () => $('#term-out').replaceChildren();
+  $('#btn-term-bg').onclick = async () => {
+    const n = await api.stopBackground();
+    termWrite(`[stopped ${n} program${n === 1 ? '' : 's'} left running in the background]\n`, 'term-exit');
+  };
   $('#term-in').onkeydown = (e) => {
     if (e.key === 'Enter' && e.target.value.trim()) {
       const cmd = e.target.value.trim();
@@ -2565,6 +2581,8 @@ function bindUi() {
   $('#gimp-setup-btn').onclick = setupGimpFromSettings;
   $('#browser-setup-btn').onclick = setupBrowserFromSettings;
   $('#craft-setup-btn').onclick = setupCraftFromSettings;
+  $('#bench-run-btn').onclick = () => runBenchmark($('#bench-set').value);
+  $('#bench-stop-btn').onclick = stopBenchmark;
   $('#node-add-btn').onclick = addNodeFromForm;
   $('#price-add-btn').onclick = addPriceFromForm;
   $('#device-add-btn').onclick = addDeviceFromForm;

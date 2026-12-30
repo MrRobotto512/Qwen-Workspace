@@ -268,3 +268,49 @@ test('a crashed model runner is told apart, with advice', () => {
   assert.match(N.crashAdvice(cuda, 'qwen3-coder:30b'), /update the server .* GPU driver/);
   assert.match(N.crashAdvice('CUDA error: out of memory', 'm'), /ran out of memory/);
 });
+
+test('a damaged model file is told apart from a crash and from running out of memory', () => {
+  for (const m of [
+    "llama runner process has terminated: error loading model: tensor 'blk.0.attn_q.weight' data is not within the file bounds, model is corrupted or incomplete",
+    'llama runner process has terminated: error loading model: done_getting_tensors: wrong number of tensors; expected 399, got 398',
+    'gguf_init_from_file_impl: failed to read magic',
+    'HTTP 500: {"error":"unable to load model: C:\\\\Users\\\\r\\\\.ollama\\\\models\\\\blobs\\\\sha256-abc"}'
+  ]) assert.ok(N.isModelDamaged(m), m);
+  for (const m of ['CUDA error: an illegal memory access was encountered', 'llama runner process has terminated: error loading model: unable to allocate CUDA0 buffer', 'model requires more system memory (12 GiB) than is available', 'HTTP 404: model "x" not found, try pulling it first']) assert.ok(!N.isModelDamaged(m), m);
+  assert.match(N.damagedAdvice('qwen3:8b', 'This PC'), /"ollama rm qwen3:8b" and then "ollama pull qwen3:8b"/);
+  assert.match(N.damagedAdvice('qwen3', 'Hero', 'lmstudio'), /In LM Studio, delete the model/);
+});
+
+test('autoFitContext fits a dense model on its own, never a MoE one or a window too small for agent work', () => {
+  assert.strictEqual(N.autoFitContext(16384, {}), 16384);
+  assert.strictEqual(N.autoFitContext(8192, {}), 8192);
+  assert.strictEqual(N.autoFitContext(7168, {}), null); // under AGENT_MIN_CTX: say "smaller model" instead
+  assert.strictEqual(N.autoFitContext(16384, { moe: true }), null);
+  assert.strictEqual(N.autoFitContext(16384, { enabled: false }), null);
+  assert.strictEqual(N.autoFitContext(undefined, {}), null);
+  assert.strictEqual(N.AGENT_MIN_CTX, 8192);
+});
+
+test('fittingAlternative names the strongest installed model that fits the GPU at this window', () => {
+  const catalog = [
+    { id: 'qwen3:14b', sizeGB: 9.3, kvKB: 160, rank: 6 },
+    { id: 'qwen3:8b', sizeGB: 5.2, kvKB: 144, rank: 4 },
+    { id: 'qwen2.5-coder:7b', sizeGB: 4.7, kvKB: 56, rank: 4.5 },
+    { id: 'qwen3-coder:30b', sizeGB: 19, kvKB: 96, rank: 10 }
+  ];
+  const installed = ['qwen3:14b', 'qwen3:8b', 'qwen2.5-coder:7b', 'qwen3-coder:latest'];
+  // 10.5 GB usable, 28K window: the 14B cannot fit; the 7B coder (rank 4.5) is the best that does.
+  assert.strictEqual(N.fittingAlternative(installed, catalog, { ctx: 28672, vram: 10.5e9, exclude: 'qwen3:14b' }), 'qwen2.5-coder:7b');
+  // A smaller window lets the 8B's bigger KV cache in too, but the 7B coder still ranks higher.
+  assert.strictEqual(N.fittingAlternative(['qwen3:14b', 'qwen3:8b'], catalog, { ctx: 16384, vram: 10.5e9, exclude: 'qwen3:14b' }), 'qwen3:8b');
+  assert.strictEqual(N.fittingAlternative(['qwen3:14b'], catalog, { ctx: 28672, vram: 10.5e9, exclude: 'qwen3:14b' }), null);
+  assert.strictEqual(N.fittingAlternative(installed, catalog, { ctx: 0, vram: 10.5e9 }), null);
+  assert.strictEqual(N.fittingAlternative([], catalog, { ctx: 28672, vram: 10.5e9 }), null);
+});
+
+test('v0.60: a node keeps its GPU memory set by hand', () => {
+  const s = { baseUrl: 'http://localhost:11434', ollamaNodes: [{ id: 'alien', name: 'Alien', baseUrl: 'http://100.108.209.67:11434', vramGB: 23.5 }, { id: 'hero', name: 'Hero', baseUrl: 'http://10.0.0.9:11434', vramGB: 'x' }] };
+  const ns = N.normalizeNodes(s);
+  assert.strictEqual(ns.find((n) => n.id === 'alien').vramGB, 23.5);
+  assert.ok(!('vramGB' in ns.find((n) => n.id === 'hero')));
+});
