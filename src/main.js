@@ -1890,35 +1890,66 @@ async function openAiServer(root, keyEnv) {
   }
 }
 
-ipcMain.handle('nodes:check', async (_e, nodes) => {
-  const list = (Array.isArray(nodes) ? nodes : []).slice(0, 16);
-  return Promise.all(
-    list.map(async (n) => {
-      const root = String(n?.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
-      if (!/^https?:\/\//.test(root)) return { id: n?.id, up: false, error: 'Not an http(s) URL' };
-      try {
-        // The version rides along for features gated on it (Claude Code needs Ollama 0.14+);
-        // a server that answers tags but not version still counts as up. 8s, not 3s: an Ollama
-        // that is cold-loading a model or mid-generation answers slowly, and marking it down
-        // made tasks hop nodes for no reason.
-        const verP = fetch(`${root}/api/version`, { signal: AbortSignal.timeout(8000) })
-          .then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
-        const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(8000) });
-        const json = res.ok ? await res.json().catch(() => null) : null;
-        if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), sizes: Object.fromEntries(json.models.filter((m) => m.name).map((m) => [m.name, Number(m.size) || 0])), version: await verP };
-        // Not Ollama: maybe LM Studio's server (the app or headless `lms daemon up`).
-        const lm = await lmStudioModels(root);
-        if (lm) return { id: n.id, up: true, kind: 'lmstudio', ...lm };
-        // Not LM Studio either: an OpenAI-compatible server (Strata, llama.cpp, vLLM).
-        const oa = await openAiServer(root, n.keyEnv);
-        if (oa?.error) return { id: n.id, up: false, kind: 'openai', error: oa.error };
-        if (oa) return { id: n.id, up: true, ...oa };
-        return { id: n.id, up: false, error: res.ok ? 'Answers, but is not Ollama, LM Studio or an OpenAI-compatible server' : `HTTP ${res.status}` };
-      } catch (err) {
-        return { id: n.id, up: false, error: permissionHint(err.cause?.code || err.message) };
-      }
-    })
-  );
+async function checkNode(n) {
+  const root = String(n?.baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!/^https?:\/\//.test(root)) return { id: n?.id, up: false, error: 'Not an http(s) URL' };
+  try {
+    // The version rides along for features gated on it (Claude Code needs Ollama 0.14+);
+    // a server that answers tags but not version still counts as up. 8s, not 3s: an Ollama
+    // that is cold-loading a model or mid-generation answers slowly, and marking it down
+    // made tasks hop nodes for no reason.
+    const verP = fetch(`${root}/api/version`, { signal: AbortSignal.timeout(8000) })
+      .then((r) => (r.ok ? r.json() : null)).then((j) => j?.version).catch(() => undefined);
+    const res = await fetch(`${root}/api/tags`, { signal: AbortSignal.timeout(8000) });
+    const json = res.ok ? await res.json().catch(() => null) : null;
+    if (Array.isArray(json?.models)) return { id: n.id, up: true, kind: 'ollama', models: json.models.map((m) => m.name).filter(Boolean), sizes: Object.fromEntries(json.models.filter((m) => m.name).map((m) => [m.name, Number(m.size) || 0])), version: await verP };
+    // Not Ollama: maybe LM Studio's server (the app or headless `lms daemon up`).
+    const lm = await lmStudioModels(root);
+    if (lm) return { id: n.id, up: true, kind: 'lmstudio', ...lm };
+    // Not LM Studio either: an OpenAI-compatible server (Strata, llama.cpp, vLLM).
+    const oa = await openAiServer(root, n.keyEnv);
+    if (oa?.error) return { id: n.id, up: false, kind: 'openai', error: oa.error };
+    if (oa) return { id: n.id, up: true, ...oa };
+    return { id: n.id, up: false, error: res.ok ? 'Answers, but is not Ollama, LM Studio or an OpenAI-compatible server' : `HTTP ${res.status}` };
+  } catch (err) {
+    return { id: n.id, up: false, error: permissionHint(err.cause?.code || err.message) };
+  }
+}
+ipcMain.handle('nodes:check', (_e, nodes) => Promise.all((Array.isArray(nodes) ? nodes : []).slice(0, 16).map(checkNode)));
+
+// ---------- adding a computer by name (v0.70, tailnet.js) ----------
+const Tailnet = require('./renderer/tailnet.js');
+// The user's computers as Tailscale lists them, read from its own command line tool on this PC
+// (nothing is sent anywhere). { found, state, self, peers }.
+ipcMain.handle('tailnet:list', async () => {
+  const { execFile } = require('child_process');
+  const tools = process.env.QWS_TAILSCALE ? [process.env.QWS_TAILSCALE] : [
+    'tailscale',
+    ...(process.platform === 'win32' ? [path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')] : []),
+    ...(process.platform === 'darwin' ? ['/Applications/Tailscale.app/Contents/MacOS/Tailscale', '/usr/local/bin/tailscale', '/opt/homebrew/bin/tailscale'] : [])
+  ];
+  let found = false;
+  for (const tool of tools) {
+    // TAILSCALE_BE_CLI: the Mac app's binary then acts as the tool instead of opening the app.
+    const r = await new Promise((resolve) => execFile(tool, ['status', '--json'], { timeout: 6000, windowsHide: true, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, TAILSCALE_BE_CLI: '1' } }, (err, stdout) => resolve({ missing: err?.code === 'ENOENT', stdout })));
+    if (r.missing) continue;
+    found = true;
+    try {
+      return { found, ...Tailnet.parseStatus(JSON.parse(r.stdout)) };
+    } catch {
+      /* not signed in, or its service is not running: try the next, else say so */
+    }
+  }
+  return { found, state: 'Stopped', self: null, peers: [] };
+});
+// Is a model server running on that computer? Ollama's port first, then the others QWS knows.
+ipcMain.handle('nodes:find', async (_e, host, port) => {
+  const known = process.env.QWS_NODE_PORTS ? process.env.QWS_NODE_PORTS.split(',').map(Number) : Tailnet.PORTS;
+  const ports = Number(port) > 0 ? [Number(port)] : known;
+  const got = await Promise.all(ports.map(async (p) => ({ port: p, ...(await checkNode({ id: '', baseUrl: `http://${host}:${p}` })) })));
+  const hit = got.find((r) => r.up) || got.find((r) => r.kind === 'openai'); // the second wants a key: it is there
+  if (hit) return { ...hit, baseUrl: `http://${host}:${hit.port}` };
+  return { up: false, port: ports[0], baseUrl: `http://${host}:${ports[0]}`, error: Tailnet.mainError(got.map((r) => r.error)) };
 });
 
 // Connection doctor probes: run from the app's own process so they fail exactly the way the

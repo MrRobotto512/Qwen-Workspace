@@ -55,6 +55,8 @@ contextBridge.exposeInMainWorld('api', {
   ollamaPs: (baseUrl) => ipcRenderer.invoke('ollama:ps', baseUrl),
   ollamaKeepAlive: (baseUrl, model, keepAlive, numCtx) => ipcRenderer.invoke('ollama:keepAlive', baseUrl, model, keepAlive, numCtx),
   modelProbe: (baseUrl, model, opts) => ipcRenderer.invoke('model:probe', baseUrl, model, opts),
+  tailnetList: () => ipcRenderer.invoke('tailnet:list'),
+  nodesFind: (host, port) => ipcRenderer.invoke('nodes:find', host, port),
   nodesDiagnose: (baseUrl) => ipcRenderer.invoke('nodes:diagnose', baseUrl),
   ollamaTags: () => ipcRenderer.invoke('ollama:tags'),
   ollamaMeasure: (baseUrl, model, opts) => ipcRenderer.invoke('ollama:measure', baseUrl, model, opts),

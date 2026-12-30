@@ -226,11 +226,13 @@
       <div class="section-title">Ollama nodes</div>
       <div class="hint">Run requests on more than one PC. Each node is an Ollama server reachable by URL (e.g. a second PC on your network); requests go to the first node that is online and has the model, and a task moves to the next node if one stops answering. "This PC" is the connection from the Model section. No node is used unless it is enabled here. The ⚡ toggle marks a node as high-performance: when Qwen gets stuck, the stuck step runs there on the strongest model that node has installed, and the cloud planner is only used if that doesn't rescue the task.</div>
       <div id="nodes-list"></div>
+      <div id="node-help" class="hidden"></div>
+      <div id="tailnet-list"></div>
       <div class="mcp-add">
-        <input id="node-new-name" placeholder="Name (e.g. Shop PC)" spellcheck="false" />
-        <input id="node-new-url" placeholder="http://192.168.1.50:11434" spellcheck="false" />
+        <input id="node-new-url" placeholder="Computer name (e.g. alien) or address (e.g. http://192.168.1.50:11434)" spellcheck="false" />
+        <input id="node-new-name" placeholder="What to call it here (optional)" spellcheck="false" />
         <label>Keep model loaded on this node <input id="node-new-keep" placeholder="Empty = 5m: frees its VRAM after 5 idle minutes. -1 keeps it loaded forever" spellcheck="false" /></label>
-        <button id="node-add-btn" class="ghost"><span data-icon="plus"></span>Add node</button>
+        <button id="node-add-btn" class="ghost"><span data-icon="plus"></span>Add computer</button>
       </div>
       <div id="node-add-result" class="hint"></div>
       <details id="strata-guide">
@@ -579,6 +581,7 @@
   <script src="history.js"></script>
   <script src="stepbudget.js"></script>
   <script src="speedtune.js"></script>
+  <script src="tailnet.js"></script>
   <script src="agent-loop.js"></script>
   <script src="automations.js"></script>
   <script src="bench.js"></script>
