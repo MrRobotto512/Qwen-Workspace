@@ -83,6 +83,7 @@ const DEFAULT_SETTINGS = {
   mcpServers: [], // [{ name, command, args, env, url, type, cwd, enabled }]
   mcpProjectOff: {}, // project folder -> MCP server ids switched off there (tools hidden in that project)
   modelChecks: {},
+  speedTune: {}, // 'server|model' -> the load settings "Tune for speed" measured as fastest: { options, numCtx, before, after, at, off } (v0.68)
   nodeKvType: {}, // Ollama base URL -> 'f16' | 'q8_0' | 'q4_0', read from a loaded model's size (v0.64)
   kvAdviceDismissed: {}, // Ollama base URL -> true: the half-size KV cache advice is not shown again
   nodeVram: {}, // Ollama base URL -> GPU bytes it held when a model spilled (remote nodes' VRAM) // `${nodeId}|${model}` -> { ok, textOnly, at } from the per-model tool-call check
@@ -677,6 +678,7 @@ ipcMain.handle('output:save', async (_e, label, text) => {
 // automation, screenshots again, and closes the app. The renderer approves the launch first.
 const GuiTest = require('./renderer/guitest.js');
 const Progress = require('./renderer/progress.js');
+const SpeedTune = require('./renderer/speedtune.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function runQuiet(cmd, args, timeoutMs = 20_000) {
@@ -1491,6 +1493,29 @@ function toOllamaMessages(messages) {
   });
 }
 
+// Send a request that loads a model with the settings "Tune for speed" measured for this server,
+// model and window (speedtune.js). When they no longer load (another program took GPU memory, a
+// card was removed) but Ollama's own do, they are turned off and the renderer is told: the
+// request goes on instead of failing.
+async function postTuned(root, model, numCtx, post) {
+  const tuned = SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx);
+  const res = await post(tuned);
+  if (res.ok || res.status < 500 || !Object.keys(tuned).length) return res;
+  const text = await res.text();
+  const original = new Response(text, { status: res.status });
+  if (!SpeedTune.LOAD_FAILED.test(text)) return original;
+  const plain = await post({});
+  if (!plain.ok) return plain; // not the tuning's fault: keep it
+  const reason = text.slice(0, 200);
+  const all = loadSettings();
+  const key = SpeedTune.tuneKey(root, model);
+  if (all.speedTune?.[key] && !all.speedTune[key].off) {
+    saveSettings({ ...all, speedTune: { ...all.speedTune, [key]: { ...all.speedTune[key], off: reason } } });
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speedtune:off', { model, reason });
+  }
+  return plain;
+}
+
 async function streamOllama(s, payload, signal, send) {
   const root = ollamaRoot(s);
   const contextLength = Number(s.contextLength) || DEFAULT_SETTINGS.contextLength;
@@ -1503,18 +1528,14 @@ async function streamOllama(s, payload, signal, send) {
     options: { temperature: Number(s.temperature), num_ctx: contextLength }
   };
   if (payload.tools?.length) body.tools = payload.tools;
-
-  const res = await fetch(`${root}/api/chat`, {
+  const res = await postTuned(root, s.model, contextLength, (tuned) => fetch(`${root}/api/chat`, {
     method: 'POST',
     headers: apiHeaders(s),
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, options: { ...body.options, ...tuned } }),
     signal,
     dispatcher: modelDispatcher
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`HTTP ${res.status} from ${root}: ${text.slice(0, 600)}`);
-  }
+  }));
+  if (!res.ok) throw new Error(`HTTP ${res.status} from ${root}: ${(await res.text()).slice(0, 600)}`);
 
   let content = '';
   let reasoning = '';
@@ -1962,7 +1983,7 @@ const NodeRules = require('./renderer/nodes.js');
 // Set how long an Ollama node keeps a model loaded, without generating anything (an empty
 // generate request only loads or keeps the model). Used at the end of a task to give a node its
 // own keep-alive back after the task kept the model loaded longer.
-// It carries the window the task used: a request with another num_ctx would reload the model.
+// It carries the window and tuned load settings the task used: other ones would reload the model.
 ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return false;
@@ -1972,7 +1993,7 @@ ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx)
     const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
     if (!(ps?.models || []).some((m) => norm(m.name) === norm(model) || norm(m.model) === norm(model))) return false;
-    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx) } } : {}) }), signal: AbortSignal.timeout(15_000) });
+    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx) } } : {}) }), signal: AbortSignal.timeout(15_000) });
     return r.ok;
   } catch {
     return false;
@@ -1982,15 +2003,16 @@ ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx)
 ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return { ok: false, error: 'Not an http(s) node URL or no model.' };
+  const probeCtx = Number(opts.numCtx) > 0 ? Number(opts.numCtx) : 4096;
   const chat = async (messages, tools) => {
-    const r = await fetch(`${root}/api/chat`, {
+    const r = await postTuned(root, model, probeCtx, (tuned) => fetch(`${root}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       // The node's own window and keep-alive (v0.64): a different num_ctx makes Ollama reload the
       // model and drop its prompt cache, and the next agent step reloads it again at the real size.
-      body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: parseKeepAlive(opts.keepAlive ?? '5m'), options: { num_ctx: Number(opts.numCtx) > 0 ? Number(opts.numCtx) : 4096, temperature: 0 } }),
+      body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: parseKeepAlive(opts.keepAlive ?? '5m'), options: { num_ctx: probeCtx, temperature: 0, ...tuned } }),
       signal: AbortSignal.timeout(240_000)
-    });
+    }));
     if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
     return (await r.json()).message || {};
   };
@@ -2003,6 +2025,56 @@ ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
     return { ok: false, error: err.cause?.code || err.message };
   }
 });
+
+// "Tune for speed" (v0.68): load a model with the given load settings and time one coding answer,
+// twice (the first run after a load also warms the caches; the faster one counts). Nothing is
+// saved here. Refused while a chat runs: both would slow each other down and mean nothing.
+let tuneRun = null; // the AbortController of the measurement under way
+ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, limitMs } = {}) => {
+  const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!/^https?:\/\//.test(root) || !model) return { error: 'Not an http(s) node URL or no model.', fatal: true };
+  if (tuneRun) return { error: 'Another speed test is running.', fatal: true };
+  const busy = { error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
+  if (chatControllers.size) return busy;
+  const run = new AbortController();
+  tuneRun = run;
+  let timedOut = false;
+  const cap = Math.min(30 * 60_000, Math.max(1000, Number(limitMs) || 15 * 60_000));
+  let timer = null;
+  const post = async (extra) => {
+    const r = await fetch(`${root}/api/generate`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: run.signal, dispatcher: modelDispatcher,
+      body: JSON.stringify({ model, stream: false, keep_alive: '5m', ...extra, options: { num_ctx: Number(numCtx) || DEFAULT_SETTINGS.contextLength, temperature: 0, seed: 1, ...SpeedTune.cleanOptions(options), ...(extra.options || {}) } })
+    });
+    if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 200)}`);
+    return r.json();
+  };
+  try {
+    await post({}); // load only; a load is not part of the time limit (a big file takes minutes)
+    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    const loaded = (ps?.models || []).find((m) => NodeRules.sameModel(m.name || m.model, model));
+    const t0 = Date.now();
+    timer = setTimeout(() => { timedOut = true; run.abort(); }, cap);
+    let best = null;
+    for (let i = 0; i < 2; i++) {
+      const s = SpeedTune.speeds(await post({ prompt: SpeedTune.testPrompt(`${Date.now()}-${i}`), options: { num_predict: 200 } }));
+      if (chatControllers.size) return busy;
+      if (s.error) return s;
+      if (!best || SpeedTune.stepSeconds(s) < SpeedTune.stepSeconds(best)) best = s;
+    }
+    return { ...best, tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
+  } catch (err) {
+    if (timedOut) return { error: Number(limitMs) > 0 ? 'far slower: stopped early' : 'one answer took more than 15 minutes' };
+    if (run.signal.aborted) return { error: 'Stopped.', fatal: true };
+    const text = err.cause?.code || err.message;
+    // The server gone is the end of the test; settings it could not load only rule themselves out.
+    return { error: text, ...(/^HTTP 5/.test(text) ? {} : { fatal: true }) };
+  } finally {
+    clearTimeout(timer);
+    if (tuneRun === run) tuneRun = null;
+  }
+});
+ipcMain.handle('ollama:measureStop', () => { tuneRun?.abort(); });
 
 // What a node has loaded right now, with how much of each model sits in GPU memory.
 ipcMain.handle('ollama:ps', async (_e, baseUrl) => {

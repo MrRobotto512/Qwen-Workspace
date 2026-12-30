@@ -93,6 +93,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:qwen4
       - run: xvfb-run -a npm run test:e2e:rmmodel
       - run: xvfb-run -a npm run test:e2e:stepbudget
+      - run: xvfb-run -a npm run test:e2e:speedtune
 
   build:
     needs: smoke

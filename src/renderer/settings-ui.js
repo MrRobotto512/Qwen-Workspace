@@ -394,6 +394,7 @@ function renderNodesSettings() {
         + (oa && h?.up ? ` · ${(h.models || []).join(', ')}${h.maxContext ? ` · context ${Math.round(h.maxContext / 1024)}K` : ''}` : '')
         + (oa && Strata.parallelNote(h) ? ` · ${Strata.parallelNote(h)}` : '')
         + (n.highPerf ? ' · high performance' : '') + draftText
+        + (!lm && !oa && tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).length ? ` · tuned: ${tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).join(', ')}` : '')
         + (!lm && !oa && state.settings.nodeKvType?.[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)] ? ` · KV cache ${state.settings.nodeKvType[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)]}` : '')
     });
     // Ollama older than 0.30 lacks llama.cpp's expert placement and the prompt-reuse figure (v0.64).
@@ -472,6 +473,13 @@ function renderNodesSettings() {
           title: 'Check which of this node\'s models really do tool calls (one prompt and one tool call, graded on the answer)',
           onclick: (e) => checkNodeModels(n, sub, e.currentTarget)
         }, iconEl('check')),
+      lm || oa
+        ? null
+        : el('button', {
+          class: `icon-btn tune-btn${tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).length ? ' on' : ''}`,
+          title: 'Tune for speed: time one of this node\'s models with different load settings (draft decoding, one card or all, bigger prompt batches) and keep the fastest. Same model, same window.',
+          onclick: (e) => pickSpeedTune(n, sub, e.currentTarget)
+        }, iconEl('wand')),
       test,
       el('label', { class: 'toggle', title: 'Use this node' },
         el('input', { type: 'checkbox', checked: n.enabled, onchange: (e) => { n.enabled = e.target.checked; } })),
@@ -519,6 +527,132 @@ async function checkNodeModels(n, sub, anchor) {
       onClick: () => runModelCheck(n, url, model, sub)
     };
   }));
+}
+
+// ---------- Tune for speed (v0.68, speedtune.js) ----------
+// The models on a server that run with measured load settings.
+function tunedOn(baseUrl) {
+  const root = SpeedTune.tuneKey(baseUrl, 'x').replace(/x:latest$/, '');
+  return Object.entries(state.settings.speedTune || {})
+    .filter(([k, e]) => root && k.startsWith(root) && !e.off && Object.keys(SpeedTune.cleanOptions(e.options)).length)
+    // Measured with a smaller window than the one in use now: not applied until tuned again.
+    .map(([k, e]) => `${k.slice(root.length).replace(/:latest$/, '')}${e.numCtx < (Number(state.settings.contextLength) || 0) ? ' (only up to a window of ' + e.numCtx + ')' : ''}`);
+}
+
+let tuning = null; // { stop } while a tuning run is under way
+
+async function pickSpeedTune(n, sub, anchor) {
+  if (tuning) return flash('A speed test is already running');
+  const url = n.id === Nodes.THIS_PC_ID ? ($('#s-baseUrl').value.trim() || n.baseUrl) : n.baseUrl;
+  const r = anchor.getBoundingClientRect();
+  sub.textContent = 'Listing models…';
+  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: url }]).catch(() => []);
+  if (!h?.up || !h.models?.length) {
+    sub.textContent = h?.up ? 'No models on this node' : `Not reachable: ${h?.error || 'no answer'}`;
+    return;
+  }
+  sub.textContent = 'Pick a model to tune';
+  // The everyday model first: it is the one worth the minutes.
+  const models = [...h.models].sort((a, b) => Nodes.sameModel(b, state.settings.model) - Nodes.sameModel(a, state.settings.model));
+  showMenu(r.left - 200, r.bottom + 4, models.slice(0, 16).map((model) => {
+    const e = state.settings.speedTune?.[SpeedTune.tuneKey(url, model)];
+    return {
+      label: model,
+      icon: e && !e.off ? 'check' : 'zap',
+      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options),
+      onClick: () => runSpeedTune(n, url, model, h.version)
+    };
+  }));
+}
+
+async function saveSpeedTune(key, entry) {
+  const all = { ...((await api.getSettings()).speedTune || {}), [key]: entry };
+  state.settings = await api.setSettings({ speedTune: all });
+}
+
+async function runSpeedTune(n, url, model, version) {
+  if (tuning) return flash('A speed test is already running');
+  const run = { stop: false };
+  tuning = run;
+  const isThis = n.id === Nodes.THIS_PC_ID;
+  const key = SpeedTune.tuneKey(url, model);
+  // The window this model will really get: one lowered to fit another model goes back first.
+  const fa = state.settings.fitAuto;
+  const lowered = fa && Number(state.settings.contextLength) === Number(fa.to) && !Nodes.sameModel(fa.model, model);
+  const numCtx = (lowered ? Number(fa.from) : Number(state.settings.contextLength)) || 32768;
+  const box = $('#speed-tune');
+  const status = $('#speed-tune-status');
+  const list = $('#speed-tune-rows');
+  const actions = $('#speed-tune-actions');
+  box.classList.remove('hidden');
+  $('#speed-tune-title').textContent = `Tune for speed: ${model} on ${n.name}`;
+  status.textContent = 'Timing Ollama\'s own settings first. Each try loads the model again, so this takes several minutes. Leave this PC\'s other GPU work alone until it is done.';
+  list.replaceChildren();
+  actions.replaceChildren(el('button', { class: 'ghost', text: 'Stop', onclick: () => { run.stop = true; status.textContent = 'Stopping…'; api.ollamaMeasureStop(); } }));
+  box.scrollIntoView({ block: 'nearest' });
+  const line = (label, value, cls = '') => list.append(el('div', { class: `tune-row ${cls}` }, el('span', { text: label }), el('span', { text: value })));
+  const show = (row) => line(row.again ? 'Ollama\'s own settings, once more' : SpeedTune.describeOptions(row.options), row.error ? SpeedTune.errorText(row.error) : SpeedTune.speedText(row));
+  const measure = (options, limitMs) => {
+    if (run.stop) return Promise.resolve({ error: 'Stopped.', fatal: true }); // pressed before a run was under way
+    status.textContent = `Timing: ${SpeedTune.describeOptions(options)}…`;
+    return api.ollamaMeasure(url, model, { numCtx, options, limitMs }).catch((e) => ({ error: cleanError(e), fatal: true }));
+  };
+  const prev = state.settings.speedTune?.[key];
+  try {
+    const info = (await api.ollamaFitInfo(url, model).catch(() => null)) || {};
+    const first = await measure({}, 0);
+    if (first.error) {
+      status.textContent = run.stop ? 'Stopped. Nothing was changed.' : `Could not time ${model}: ${first.error}. Nothing was changed.`;
+      return;
+    }
+    show({ options: {}, ...first });
+    const specs = isThis ? state.specs || (await api.systemSpecs().catch(() => null)) : null;
+    const cards = specs ? (specs.gpus || []).filter((g) => g.vendor === specs.gpu?.vendor && !g.unified && g.vramGB >= 2) : null;
+    const facts = {
+      moe: Nodes.isMoE(info.modelInfo),
+      draft: SpeedTune.hasDraftLayer(info.modelInfo),
+      spilled: first.size > 0 && first.sizeVram < first.size * 0.95,
+      cards: cards ? cards.length : null,
+      sizeGB: first.size / 1024 ** 3,
+      largestCardGB: cards?.length ? Math.max(...cards.map((g) => g.vramGB)) : 0
+    };
+    const r = await SpeedTune.search({ facts, first, measure, onRow: show, stopped: () => run.stop });
+    if (r.stopped || run.stop) {
+      status.textContent = 'Stopped. Nothing was changed.';
+      return;
+    }
+    if (r.error) {
+      status.textContent = `${r.error} Nothing was changed.`;
+      return;
+    }
+    const speed = (m) => ({ promptTps: m.promptTps, genTps: m.genTps });
+    // A result without gains is kept too (no options): the next run can be compared with it.
+    const spilledBefore = !!prev?.spilled;
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || (facts.moe && spilledBefore), at: Date.now() };
+    await saveSpeedTune(key, entry);
+    forgetFitChecks(model);
+    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
+    if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
+    const advice = SpeedTune.moeCacheAdvice({ ...facts, spilledBefore, versionOk: CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION), where: n.name, platform: isThis ? state.appInfo?.platform : undefined });
+    if (advice) {
+      list.append(el('div', { class: 'hint tune-advice', text: advice.text }));
+      if (advice.undo && !advice.command) list.append(el('code', { text: advice.undo }));
+      if (advice.command) {
+        list.append(el('code', { text: advice.command }), el('div', { class: 'hint', text: 'To undo it, run this, then quit and restart Ollama:' }), el('code', { text: advice.undo }));
+        actions.append(el('button', { class: 'ghost', text: 'Copy command', onclick: () => { navigator.clipboard.writeText(advice.command); flash('Copied — run it on the PC where that Ollama runs, then restart Ollama'); } }));
+      }
+    }
+    if (Object.keys(entry.options).length) {
+      actions.append(el('button', { class: 'ghost', text: 'Use Ollama\'s own settings instead', onclick: async () => { await saveSpeedTune(key, { ...entry, options: {} }); forgetFitChecks(model); status.textContent = `${model} on ${n.name} is back on Ollama's own settings.`; renderNodesSettings(); } }));
+    }
+  } catch (e) {
+    status.textContent = `The speed test failed: ${cleanError(e)}. Nothing was changed.`;
+  } finally {
+    tuning = null;
+    actions.firstChild?.remove(); // Stop
+    actions.append(el('button', { class: 'ghost', text: 'Close', onclick: () => box.classList.add('hidden') }));
+    renderNodesSettings();
+  }
 }
 
 async function runModelCheck(n, url, model, sub) {
