@@ -4,7 +4,9 @@
 //  3. a computer that refuses the connection gets the command to run there, and can be added
 //     anyway; its Test button shows the same help;
 //  4. an offline computer and an unknown name are explained; this PC's own name is recognised;
-//  5. without Tailscale the form still takes a URL.
+//  5. without Tailscale the form still takes a URL;
+//  6. a login page on another port is not taken for a model server and is sent no key, a node
+//     added by its DNS name is not added again, and Save waits for a computer being looked up.
 // Run under a display: xvfb-run -a npm run test:e2e:tailnet
 import { _electron as electron } from 'playwright-core';
 import http from 'node:http';
@@ -26,6 +28,9 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.3', r)); // "Alien": only this loopback address answers
 const port = server.address().port;
+const pageAuth = [];
+const page = http.createServer((req, res) => { pageAuth.push(req.headers.authorization); res.writeHead(401); res.end('log in'); });
+await new Promise((r) => page.listen(0, '127.0.0.4', r)); // some other program on "Robot"
 const peer = (n, ip, more = {}) => ({ HostName: n, DNSName: `${n.toLowerCase()}.tail1.ts.net.`, OS: 'windows', TailscaleIPs: [ip], Online: true, ...more });
 const status = { BackendState: 'Running', Self: peer('Shop', '100.64.0.1'), Peer: {
   a: peer('Alien', '127.0.0.3'), b: peer('Robot', '127.0.0.4'), c: peer('Attic', '127.0.0.5', { Online: false }), d: peer('Phone', '127.0.0.6', { OS: 'iOS' })
@@ -33,7 +38,7 @@ const status = { BackendState: 'Running', Self: peer('Shop', '100.64.0.1'), Peer
 const tool = path.join(dir, 'tailscale');
 fs.writeFileSync(tool, `#!/bin/sh\n[ "$1 $2" = "status --json" ] || exit 2\ncat <<'JSON'\n${JSON.stringify(status)}\nJSON\n`, { mode: 0o755 });
 
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_TAILSCALE: tool, QWS_NODE_PORTS: String(port) } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_TAILSCALE: tool, QWS_NODE_PORTS: `${port},${page.address().port}`, STRATA_API_KEY: 'secret-key' } });
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(String(e)));
@@ -99,6 +104,20 @@ try {
   await add('what is/this');
   if (!/not a computer name/.test(await text('#node-add-result'))) fail('nonsense was accepted');
 
+  // 6. a login page, a DNS-named node, Save during a search
+  if (!pageAuth.length || pageAuth.some((a) => a)) fail(`the login page got: ${pageAuth}`);
+  await open();
+  await listed();
+  await add(`http://alien.tail1.ts.net:${port}`);
+  await add('alien');
+  await until(() => /already in the list/.test(document.querySelector('#node-add-result').textContent), null, 'a node added by its DNS name was added again');
+  if ((await nodes()).length !== 1) fail(`nodes: ${JSON.stringify(await nodes())}`);
+  await open();
+  await listed();
+  await add('alien');
+  await win.evaluate(() => document.querySelector('#s-save').onclick());
+  if (!(await win.evaluate(() => api.getSettings().then((s) => (s.ollamaNodes || []).some((n) => n.name === 'Alien'))))) fail('Save during the search lost the computer');
+
   // 5. no Tailscale
   fs.rmSync(tool);
   await open();
@@ -115,6 +134,7 @@ try {
   await app.close().catch(() => {});
   clearTimeout(watchdog);
   server.close();
+  page.close();
   fs.rmSync(dir, { recursive: true, force: true });
 }
 if (process.exitCode) process.exit(process.exitCode);

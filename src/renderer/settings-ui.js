@@ -434,6 +434,7 @@ function renderNodesSettings() {
         sub.textContent = 'Checking…';
         const url = isThis ? $('#s-baseUrl').value.trim() : n.baseUrl;
         const [r] = await api.nodesCheck([{ id: n.id, baseUrl: url, keyEnv: n.keyEnv }]);
+        if (r?.up || r?.kind === 'openai') showNodeHelp(null);
         if (r?.up && !isThis) {
           state.nodeHealth.byId[n.id] = r;
           if (kindOf(r.kind) !== kindOf(n.kind)) {
@@ -448,13 +449,14 @@ function renderNodesSettings() {
         }
         sub.classList.toggle('bad', !r?.up);
         sub.textContent = r?.up ? `Online${r.kind === 'lmstudio' ? ' (LM Studio)' : r.kind === 'openai' ? ` (${Strata.describe(r)})` : ''} — ${r.models.length} model${r.models.length === 1 ? '' : 's'}: ${r.models.slice(0, 6).join(', ')}${r.models.length > 6 ? '…' : ''}${r.error ? ` — ${r.error}` : ''}` : `Not reachable: ${r?.error || 'no answer'}`;
-        if (r?.up || isThis) return showNodeHelp(null);
+        if (r?.up || isThis || r?.kind === 'openai') return;
+        await loadTailnet();
         const peer = Tailnet.peerOfUrl(n.baseUrl, tailnet?.peers);
-        let port = 11434;
+        let u = null;
         try {
-          port = Number(new URL(n.baseUrl).port) || 11434;
-        } catch { /* keep Ollama's */ }
-        showNodeHelp(Tailnet.help({ name: n.name, error: r?.error, peer, port }), [['Test again', () => test.click()]]);
+          u = new URL(n.baseUrl);
+        } catch { /* the error says so */ }
+        showNodeHelp(Tailnet.help({ name: n.name, error: r?.error, peer, kind: n.kind, port: Number(u?.port) || (u?.protocol === 'https:' ? 443 : 80), noPort: !u?.port }), [['Test again', () => test.click()]]);
       }
     });
     return el('div', { class: 'mcp-item' },
@@ -741,7 +743,8 @@ function showNodeHelp(h, actions = []) {
 
 function pushNode(baseUrl, name, health) {
   const out = $('#node-add-result');
-  if (settingsNodes.some((n) => n.baseUrl === baseUrl)) {
+  const key = Tailnet.serverKey(baseUrl, tailnet?.peers);
+  if (settingsNodes.some((n) => n.id !== Nodes.THIS_PC_ID && Tailnet.serverKey(n.baseUrl, tailnet?.peers) === key)) {
     out.textContent = 'That computer is already in the list.';
     return false;
   }
@@ -753,44 +756,50 @@ function pushNode(baseUrl, name, health) {
   $('#node-new-name').value = '';
   $('#node-new-url').value = '';
   $('#node-new-keep').value = '';
-  out.textContent = health?.up ? `Added: ${health.models.length} model${health.models.length === 1 ? '' : 's'} there. Save to keep it.` : 'Added. Save to keep it.';
+  out.textContent = health?.up && health.error ? `Added. ${health.error}` : health?.kind === 'openai' && !health.up ? 'Added. It asks for a key: name its variable in the row above, then Test. Save to keep it.' : health?.up ? `Added: ${health.models.length} model${health.models.length === 1 ? '' : 's'} there. Save to keep it.` : 'Added. Save to keep it.';
   renderNodesSettings();
   return true;
 }
 
-let adding = false;
+let adding = null; // the search under way (Save waits for it)
+let settingsOpened = 0; // counts openings of Settings: a search from an earlier one is dropped
 // Look for a model server on a computer given by name or address, then add it; when there is
 // none, say what to do on that computer.
-async function addComputer({ host, port }, label) {
-  if (adding) return;
-  adding = true;
+function addComputer(where, label) {
+  if (adding) {
+    $('#node-add-result').textContent = 'Still looking at the previous computer. One moment…';
+    return adding;
+  }
+  adding = findAndAdd(where, label).finally(() => { adding = null; });
+  return adding;
+}
+async function findAndAdd({ host, port }, label) {
+  const opened = settingsOpened;
   const out = $('#node-add-result');
   showNodeHelp(null);
-  try {
-    if (!tailnet) await loadTailnet();
-    const peers = tailnet?.peers || [];
-    if (/^(localhost|127\.0\.0\.1)$/i.test(host) || (tailnet?.self && Tailnet.findPeer(host, [tailnet.self]))) {
-      out.textContent = 'That is this PC. It is already the first in the list.';
-      return;
-    }
-    const peer = Tailnet.findPeer(host, peers);
-    const name = label || peer?.name || host;
-    const target = peer?.ip || host;
-    out.textContent = `Looking for a model server on ${name}…`;
-    const r = await api.nodesFind(target, port).catch((e) => ({ up: false, error: cleanError(e), port: port || 11434, baseUrl: `http://${target}:${port || 11434}` }));
-    if (!settingsNodes) return; // Settings was closed meanwhile
-    if (r.up || r.kind === 'openai') {
-      pushNode(r.baseUrl, name, r);
-      return;
-    }
-    out.textContent = '';
-    showNodeHelp(Tailnet.help({ name, error: r.error, peer, port: r.port }), [
-      ['Try again', () => addComputer({ host, port }, label)],
-      ['Add it anyway', () => { if (pushNode(r.baseUrl, name)) showNodeHelp(null); }]
-    ]);
-  } finally {
-    adding = false;
+  if (!tailnet) await loadTailnet();
+  const peers = tailnet?.peers || [];
+  if (/^(localhost|127\.0\.0\.1)$/i.test(host) || (tailnet?.self && Tailnet.findPeer(host, [tailnet.self]))) {
+    out.textContent = 'That is this PC. It is already the first in the list.';
+    return;
   }
+  let peer = Tailnet.findPeer(host, peers);
+  const name = label || peer?.name || host;
+  const target = peer?.ip || host;
+  out.textContent = `Looking for a model server on ${name}…`;
+  const r = await api.nodesFind(target, port).catch((e) => ({ up: false, error: cleanError(e), port: port || 11434, baseUrl: `http://${target}:${port || 11434}` }));
+  if (opened !== settingsOpened || $('#settings-modal').classList.contains('hidden')) return; // Settings was closed meanwhile
+  if (r.up || r.kind === 'openai') {
+    pushNode(r.baseUrl, name, r);
+    return;
+  }
+  await loadTailnet(); // it may have come online since the list was read
+  peer = Tailnet.findPeer(host, tailnet?.peers) || peer;
+  out.textContent = '';
+  showNodeHelp(Tailnet.help({ name, error: r.error, peer, port: r.port }), [
+    ['Try again', () => addComputer({ host, port }, label)],
+    ['Add it anyway', () => { if (pushNode(r.baseUrl, name)) showNodeHelp(null); }]
+  ]);
 }
 
 function addNodeFromForm() {
@@ -892,6 +901,7 @@ function openSettings() {
   $('#s-heavy-fields').classList.toggle('hidden', !h.enabled);
   $('#s-test-result').textContent = '';
   settingsNodes = Nodes.normalizeNodes(s).map((n) => ({ ...n }));
+  settingsOpened++;
   showNodeHelp(null);
   loadTailnet();
   renderStrataGuide().catch(() => {});
@@ -916,6 +926,7 @@ function openSettings() {
 }
 
 async function saveSettingsFromUi() {
+  if (adding) await adding.catch(() => {}); // a computer being looked up belongs to this save
   const gpuWas = `${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}`;
   const patch = {};
   for (const k of ['provider', 'baseUrl', 'apiKey', 'model', 'approvalMode', 'searchProvider', 'searchApiKey', 'searxngUrl']) patch[k] = $(`#s-${k}`).value.trim();

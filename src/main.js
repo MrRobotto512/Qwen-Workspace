@@ -1946,9 +1946,20 @@ ipcMain.handle('tailnet:list', async () => {
 ipcMain.handle('nodes:find', async (_e, host, port) => {
   const known = process.env.QWS_NODE_PORTS ? process.env.QWS_NODE_PORTS.split(',').map(Number) : Tailnet.PORTS;
   const ports = Number(port) > 0 ? [Number(port)] : known;
-  const got = await Promise.all(ports.map(async (p) => ({ port: p, ...(await checkNode({ id: '', baseUrl: `http://${host}:${p}` })) })));
-  const hit = got.find((r) => r.up) || got.find((r) => r.kind === 'openai'); // the second wants a key: it is there
-  if (hit) return { ...hit, baseUrl: `http://${host}:${hit.port}` };
+  // No key goes out while looking (keyEnv names a variable that does not exist): the program on
+  // an untried port may be anything. The Test button and requests use the node's own key later.
+  const probes = ports.map((p) => checkNode({ id: '', baseUrl: `http://${host}:${p}`, keyEnv: 'QWS_NO_KEY_WHILE_LOOKING' }).then((r) => ({ port: p, ...r })));
+  // A login page on some port looks like an LM Studio that wants a token: believed only on
+  // LM Studio's own port, or on one the user typed.
+  const sure = (r) => !(r.kind === 'lmstudio' && r.error) || r.port === 1234 || Number(port) > 0;
+  const got = [];
+  for (const probe of probes) { // in order, without waiting for the slower ports after a hit
+    const r = await probe;
+    if (r.up && sure(r)) return { ...r, baseUrl: `http://${host}:${r.port}` };
+    got.push(r);
+  }
+  const locked = got.find((r) => r.kind === 'openai' && (r.port === 8080 || Number(port) > 0)); // wants a key: it is there
+  if (locked) return { up: false, kind: 'openai', port: locked.port, baseUrl: `http://${host}:${locked.port}` };
   return { up: false, port: ports[0], baseUrl: `http://${host}:${ports[0]}`, error: Tailnet.mainError(got.map((r) => r.error)) };
 });
 
