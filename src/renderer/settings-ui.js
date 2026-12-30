@@ -591,7 +591,7 @@ async function runSpeedTune(n, url, model, version) {
   actions.replaceChildren(el('button', { class: 'ghost', text: 'Stop', onclick: () => { run.stop = true; status.textContent = 'Stopping…'; api.ollamaMeasureStop(); } }));
   box.scrollIntoView({ block: 'nearest' });
   const line = (label, value, cls = '') => list.append(el('div', { class: `tune-row ${cls}` }, el('span', { text: label }), el('span', { text: value })));
-  const show = (row) => line(row.again ? 'Ollama\'s own settings, once more' : SpeedTune.describeOptions(row.options), row.error ? row.error : SpeedTune.speedText(row));
+  const show = (row) => line(row.again ? 'Ollama\'s own settings, once more' : SpeedTune.describeOptions(row.options), row.error ? SpeedTune.errorText(row.error) : SpeedTune.speedText(row));
   const measure = (options, limitMs) => {
     if (run.stop) return Promise.resolve({ error: 'Stopped.', fatal: true }); // pressed before a run was under way
     status.textContent = `Timing: ${SpeedTune.describeOptions(options)}…`;

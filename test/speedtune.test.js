@@ -127,6 +127,11 @@ test('a run without a winner says when it removes settings kept before', () => {
   assert.match(T.resultText(r, {}), /Nothing was changed/);
 });
 
+test('a failed try reads as a sentence', () => {
+  assert.strictEqual(T.errorText('HTTP 500: {"error":"llama-server process has terminated: invalid value for main_gpu: 1"}'), 'did not load (invalid value for main_gpu: 1)');
+  assert.strictEqual(T.errorText('the answer was too short to time'), 'the answer was too short to time');
+});
+
 test('load failures are told apart from other errors', () => {
   for (const t of ['llama-server process has terminated: exit status 1', 'llama-server reported out-of-memory during startup: x', 'CUDA error: out of memory', 'error loading model']) assert.ok(T.LOAD_FAILED.test(t), t);
   for (const t of ['invalid tool call', 'an error was encountered while running the model: EOF']) assert.ok(!T.LOAD_FAILED.test(t), t);

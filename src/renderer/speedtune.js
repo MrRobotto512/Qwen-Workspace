@@ -195,7 +195,15 @@ function speeds(j) {
 // (Ollama's words for a model runner that died or ran out of memory while starting.)
 const LOAD_FAILED = /out[ -]of[ -]memory|requires more system memory|(unable|failed) to allocate|failed to load|unable to load|error loading model|llama-server process has terminated|llama-server startup failed|waiting for llama-server to start|invalid (value for )?main_gpu/i;
 
-const SpeedTuneExports = { MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, moeCacheAdvice, testPrompt, speeds };
+// One line for a try that failed: Ollama's sentence, not its JSON.
+function errorText(error) {
+  const t = String(error || '');
+  const m = /"error"\s*:\s*"((?:[^"\\]|\\.)*)/.exec(t);
+  const why = (m ? m[1] : t).replace(/^llama-server process has terminated:\s*/, '').slice(0, 90);
+  return LOAD_FAILED.test(t) ? `did not load (${why})` : why;
+}
+
+const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, moeCacheAdvice, testPrompt, speeds };
 if (typeof module !== 'undefined' && module.exports) module.exports = SpeedTuneExports;
 if (typeof window !== 'undefined') window.SpeedTune = SpeedTuneExports;
 })();
