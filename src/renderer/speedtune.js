@@ -76,11 +76,13 @@ const better = (a, b) => stepSeconds(a) < stepSeconds(b) * (1 - MIN_GAIN);
 // { moe, draft, spilled, cards (null when unknown), sizeGB, largestCardGB }.
 function rounds(facts = {}) {
   const out = [];
-  if (facts.draft) out.push([{ draft_num_predict: 2 }, { draft_num_predict: 4 }]);
+  if (facts.draft) out.push([{ draft_num_predict: 2 }, { draft_num_predict: 3 }, { draft_num_predict: 4 }]);
   // One card alone. Pointless with one card; a dense model bigger than a card would run on the CPU.
   const cards = facts.cards == null ? 2 : Math.min(4, facts.cards);
   const tooBig = !facts.moe && (facts.spilled || (facts.largestCardGB > 0 && facts.sizeGB > facts.largestCardGB));
   if (cards >= 2 && !tooBig) out.push(Array.from({ length: cards }, (_, i) => ({ main_gpu: i })));
+  // Not above 2048: a typical step's new text (STEP_PROMPT) fits in one such batch already, and
+  // bigger buffers take room on the cards from the model.
   out.push(facts.spilled || facts.moe ? [{ num_batch: 1024 }, { num_batch: 2048 }] : [{ num_batch: 2048 }]);
   return out;
 }
@@ -129,6 +131,30 @@ async function search({ facts, first, measure, onRow = () => {}, stopped = () =>
   return { best, base, rows, faster: stepSeconds(base) / stepSeconds(best) };
 }
 
+// Two results: which is better for a typical step, in words. Less than SAME apart is noise.
+// `longReads`: when the better one writes faster but reads slower, a step with enough new text
+// goes the other way; from about how many tokens.
+const SAME = 0.03;
+function compare(now, then) {
+  const [a, b] = [stepSeconds(now), stepSeconds(then)];
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const verdict = a < b * (1 - SAME) ? 'faster' : a > b * (1 + SAME) ? 'slower' : 'same';
+  const text = verdict === 'same'
+    ? `a typical agent step takes about the same (${a.toFixed(1)} s and ${b.toFixed(1)} s)`
+    : `a typical agent step takes ${a.toFixed(1)} s instead of ${b.toFixed(1)} s (${Math.round(Math.abs(b / a - 1) * 100)}% ${verdict})`;
+  let longReads = '';
+  if (verdict === 'faster' && now.promptTps < then.promptTps && now.genTps > then.genTps) {
+    const from = (STEP_ANSWER * (1 / then.genTps - 1 / now.genTps)) / (1 / now.promptTps - 1 / then.promptTps);
+    if (from < 20_000) longReads = `It reads more slowly, so a step with more than about ${(Math.round(from / 500) * 500).toLocaleString('en-US')} new tokens to read takes longer than without it.`;
+  }
+  return { verdict, text, longReads };
+}
+
+// The best results with the expert cache off and on, carried from one run to the next.
+function remember(prev, { cacheOn, after, numCtx }) {
+  return { ...(prev?.runs || {}), [cacheOn ? 'on' : 'off']: { ...after, numCtx } };
+}
+
 const rate = (x) => (x >= 100 ? String(Math.round(x)) : x >= 10 ? x.toFixed(0) : x.toFixed(1));
 const speedText = (m) => `writes ${rate(m.genTps)} tok/s · reads ${rate(m.promptTps)} tok/s`;
 
@@ -156,19 +182,35 @@ const MOE_UNDO = {
   darwin: 'launchctl unsetenv LLAMA_ARG_MOE_CACHE_FIT',
   linux: 'sudo systemctl edit ollama   # remove the LLAMA_ARG_MOE_CACHE_FIT line\nsudo systemctl restart ollama'
 };
-// `spilledBefore`: an earlier run saw it not fit. With the cache on, Ollama reports such a model as
-// fitting, and that is exactly when the way back has to be shown.
-function moeCacheAdvice({ moe, spilled, spilledBefore, versionOk, where = 'This PC', platform } = {}) {
-  if (!moe || !(spilled || spilledBefore)) return null; // a model that fits needs no cache; a dense one has no experts
-  const cmds = (set) => (set[platform] ? set[platform] : `# Windows\n${set.win32}\n# macOS\n${set.darwin}\n# Linux\n${set.linux}`);
-  if (!spilled) return { text: `This model did not fit the cards before and now reads as fitting, which is what llama.cpp's expert cache looks like when it is on. If the figures above are worse than last time, turn it off on ${where}: run the command, then quit and restart Ollama.`, undo: cmds(MOE_UNDO) };
+// `runs`: the best result measured with the cache off and on (remember()), so the advice after
+// both have been tried is about this model on these cards, not about published figures. With the
+// cache on, Ollama reports a model that did not fit as fitting: `cacheOn` tells the two apart.
+function moeCacheAdvice({ moe, spilled, cacheOn, runs, numCtx, versionOk, where = 'This PC', platform } = {}) {
+  if (!moe || !(spilled || cacheOn)) return null; // a model that fits needs no cache; a dense one has no experts
+  const known = !!MOE_COMMANDS[platform];
+  const cmds = (set) => (known ? set[platform] : `# Windows\n${set.win32}\n# macOS\n${set.darwin}\n# Linux\n${set.linux}`);
+  const restart = 'quit and restart Ollama, then tune again so QWS uses the settings that go with it';
+  const usable = (r) => (r?.numCtx === numCtx ? r : null);
+  const [on, off] = [usable(runs?.on), usable(runs?.off)];
+  const c = on && off ? compare(on, off) : null; // the cache against no cache
+  if (cacheOn) {
+    if (!c) return { text: `This model did not fit the cards before and now reads as fitting, which is what llama.cpp's expert cache looks like when it is on. If the figures above are worse than without it, turn it off on ${where}: run the command, then ${restart}.`, undo: cmds(MOE_UNDO), known };
+    if (c.verdict === 'faster') return { text: `The expert cache pays off here: ${c.text}. Leave it on.${c.longReads ? ` ${c.longReads}` : ''} To turn it off on ${where} anyway: run the command, then ${restart}.`, undo: cmds(MOE_UNDO), known };
+    return { text: `The expert cache ${c.verdict === 'slower' ? 'makes this model slower' : 'makes no real difference'} here: ${c.text}. ${c.verdict === 'slower' ? 'Turn it off' : 'You can turn it off'} on ${where}: run the command, then ${restart}. It applies to every model on that Ollama.`, undo: cmds(MOE_UNDO), known };
+  }
   if (versionOk === false) return { text: `${where} runs an Ollama older than ${MOE_CACHE_VERSION}. Newer ones can keep a mixture-of-experts model's busiest experts on the graphics cards. Update Ollama there, then tune again.` };
+  if (c && c.verdict !== 'faster') return { text: `The expert cache was tried with this model on ${where} and did not help: with it, ${c.text}. It is off, which is right.` };
+  if (c) return { text: `The expert cache is off, but it was faster with this model on ${where}: with it, ${c.text}. To turn it on again: run the command, then ${restart}.`, command: cmds(MOE_COMMANDS), undo: cmds(MOE_UNDO), known };
   return {
-    text: `Worth trying next: this model does not fit the cards, and llama.cpp has a cache that keeps its busiest experts there. Published results range from slower to about 2.5× as fast, so measure it: on ${where} run the command${MOE_COMMANDS[platform] ? '' : ' for its system'}, quit and restart Ollama, then tune again. QWS shows both results. It applies to every model on that Ollama and is not an official Ollama setting.`,
+    text: `Worth trying next: this model does not fit the cards, and llama.cpp has a cache that keeps its busiest experts there. Published results range from slower to about 2.5× as fast, so measure it: on ${where} run the command${known ? '' : ' for its system'}, quit and restart Ollama, then tune again. QWS compares the two. It applies to every model on that Ollama and is not an official Ollama setting.`,
     command: cmds(MOE_COMMANDS),
-    undo: cmds(MOE_UNDO)
+    undo: cmds(MOE_UNDO),
+    known
   };
 }
+
+// What a computer runs, as Tailscale names it, in the names the commands go by.
+const platformOf = (os) => ({ windows: 'win32', macos: 'darwin', linux: 'linux' })[String(os || '').toLowerCase()];
 
 // ---------- the timed request ----------
 // About 3,000 tokens of code with a small edit to make: what an agent step looks like. `nonce`
@@ -203,7 +245,7 @@ function errorText(error) {
   return LOAD_FAILED.test(t) ? `did not load (${why})` : why;
 }
 
-const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, moeCacheAdvice, testPrompt, speeds };
+const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, compare, remember, platformOf, moeCacheAdvice, testPrompt, speeds };
 if (typeof module !== 'undefined' && module.exports) module.exports = SpeedTuneExports;
 if (typeof window !== 'undefined') window.SpeedTune = SpeedTuneExports;
 })();
