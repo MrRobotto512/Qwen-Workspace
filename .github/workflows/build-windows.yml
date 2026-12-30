@@ -94,6 +94,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:rmmodel
       - run: xvfb-run -a npm run test:e2e:stepbudget
       - run: xvfb-run -a npm run test:e2e:speedtune
+      - run: xvfb-run -a npm run test:e2e:plannerdown
 
   build:
     needs: smoke

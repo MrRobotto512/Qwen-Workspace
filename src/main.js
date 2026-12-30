@@ -1410,7 +1410,9 @@ function chatError(err, s) {
   if (code && /^(EACCES|EPERM)$/.test(code)) {
     msg = permissionHint(code);
   } else if (code && /^(ECONN|ETIMEDOUT|EHOST|ENET|EAI_|ENOTFOUND|UND_ERR)/.test(code)) {
-    msg = `Could not connect to ${s.baseUrl}. Is Ollama / LM Studio running? (${code})`;
+    msg = isCloudEndpoint(s)
+      ? `Could not connect to ${s.baseUrl}. Check this PC's internet connection and the server's address. (${code})`
+      : `Could not connect to ${s.baseUrl}. Is Ollama / LM Studio running? (${code})`;
   }
   return { ok: false, error: msg };
 }
