@@ -2238,6 +2238,9 @@ async function predictGpuFit(c, baseUrl, model, isThisPc, { auto: mayAuto = fals
   const ctx = Number(state.settings.contextLength) || 0;
   const key = `${baseUrl}|${model}|${ctx}`;
   if (!ctx || fitPredicted.has(key)) return;
+  // Tuned for this window (speedtune.js): it was loaded and timed there, so there is nothing to
+  // predict, and lowering the window for it would undo a setup known to be the fastest.
+  if (SpeedTune.settlesFit(state.settings.speedTune, baseUrl, model, ctx)) return;
   fitPredicted.add(key);
   // A node's GPU memory set by hand (Settings → Ollama nodes) wins; else what QWS learned.
   const setGB = isThisPc ? 0 : Number(nodeByUrl(baseUrl)?.vramGB) || 0;
@@ -2293,6 +2296,22 @@ async function predictGpuFit(c, baseUrl, model, isThisPc, { auto: mayAuto = fals
     : [{ label: 'Open Settings', onClick: openSettings }];
   toast({ key: 'gpu-fit', icon: 'alert', timeout: 30000, text, actions });
 }
+// A model's load settings changed (tuned, or the tuning was turned off): what was checked about
+// its fit this session no longer holds, so the next step checks again.
+function forgetFitChecks(model) {
+  for (const set of [spillChecked, fitPredicted]) for (const k of [...set]) if (k.split('|').some((x) => Nodes.sameModel(x, model))) set.delete(k);
+  predictedSpill.delete(model);
+}
+// The main process found that tuned settings no longer load and went on without them, for
+// whichever request it was (a chat, a model check, a summary).
+api.onSpeedTuneOff?.(async ({ model, reason }) => {
+  state.settings = await api.getSettings();
+  forgetFitChecks(model);
+  const text = `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
+  if (state.conv) DebugLog.add(state.conv, 'notice', { text: `${text} (${reason})` });
+  toast({ key: `tune-off-${model}`, icon: 'alert', timeout: 30000, text });
+});
+
 // Which KV cache type a node's Ollama runs with (v0.64): Ollama does not say, but a loaded
 // model's size shows it (CacheKeep.kvFactor). A full-size (f16) cache gets one notice per node
 // per session with the command that halves it — Strata keeps its cache at 8 bits too. The
@@ -2304,6 +2323,9 @@ async function checkKvType(c, baseUrl, model, ps) {
   if (kvChecked.has(key)) return;
   const entry = (ps || []).find((x) => Nodes.sameModel(x.name, model));
   if (!entry?.size || !entry?.file_size || !entry?.context_length) return;
+  // A bigger batch needs bigger buffers, which would read as cache; and a size below the file's
+  // means part of the model is not counted (experts in RAM). Neither uses up the server's check.
+  if (SpeedTune.optionsFor(state.settings.speedTune, baseUrl, model, entry.context_length).num_batch || entry.size < entry.file_size) return;
   const facts = fitInfoSeen.get(`${baseUrl}|${model}`) || (await api.ollamaFitInfo(baseUrl, model).catch(() => null));
   const perToken = Nodes.kvBytesPerToken(facts?.modelInfo);
   if (!perToken) return; // sliding-window models cache too little to tell
@@ -2338,6 +2360,9 @@ async function checkGpuSpill(c, baseUrl, model) {
   await checkKvType(c, baseUrl, model, ps).catch(() => {});
 }
 async function spillFromPs(c, baseUrl, model, ps) {
+  // Tuned settings can hold a model to one card: that says nothing about the memory of all of
+  // them, and a spill was already part of what was measured.
+  if (SpeedTune.settlesFit(state.settings.speedTune, baseUrl, model, Number(state.settings.contextLength) || 0)) return;
   const sp = Nodes.spillInfo(ps, model);
   const held = ps.reduce((n, x) => n + (Number(x.size_vram) || 0), 0);
   if (!sp) {

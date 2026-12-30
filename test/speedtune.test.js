@@ -1,0 +1,133 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const T = require('../src/renderer/speedtune.js');
+
+const M = (promptTps, genTps, extra = {}) => ({ promptTps, genTps, tookMs: 1000, ...extra });
+const id = (o) => JSON.stringify(o);
+
+test('one key per server and model, however written', () => {
+  assert.strictEqual(T.tuneKey('http://127.0.0.1:11434/v1/', 'a'), 'http://localhost:11434|a:latest');
+  assert.strictEqual(T.tuneKey('http://localhost:11434', 'a:latest'), 'http://localhost:11434|a:latest');
+  assert.strictEqual(T.tuneKey('', 'a'), '');
+});
+
+test('only known whole-number options in range reach a request', () => {
+  assert.deepStrictEqual(T.cleanOptions({ num_batch: 2048, main_gpu: 0, draft_num_predict: 2, num_ctx: 9, num_gpu: 3 }), { draft_num_predict: 2, main_gpu: 0, num_batch: 2048 });
+  assert.deepStrictEqual(T.cleanOptions({ num_batch: '2048', main_gpu: -1, draft_num_predict: 2.5 }), {});
+  assert.deepStrictEqual(T.cleanOptions(null), {});
+});
+
+test('a tuning applies to its server, model and window, and not when turned off', () => {
+  const st = { 'http://localhost:11434|m:latest': { options: { num_batch: 2048 }, numCtx: 32768 } };
+  const get = (u, m, c, s = st) => T.optionsFor(s, u, m, c);
+  assert.deepStrictEqual(get('http://127.0.0.1:11434/v1', 'm', 32768), { num_batch: 2048 });
+  assert.deepStrictEqual(get('http://localhost:11434', 'm', 8192), { num_batch: 2048 });
+  assert.deepStrictEqual(get('http://localhost:11434', 'm', 65536), {});
+  assert.deepStrictEqual(get('http://localhost:11434', 'm', undefined), {});
+  assert.deepStrictEqual(get('http://alien:11434', 'm', 8192), {});
+  assert.deepStrictEqual(get('http://localhost:11434', 'other', 8192), {});
+  assert.deepStrictEqual(get('http://localhost:11434', 'm', 8192, { 'http://localhost:11434|m:latest': { ...Object.values(st)[0], off: 'oom' } }), {});
+  assert.deepStrictEqual(get('http://localhost:11434', 'm', 8192, null), {});
+});
+
+test('what is tried depends on the model and the cards', () => {
+  const flat = (f) => T.rounds(f).flat().map(id);
+  assert.deepStrictEqual(flat({ cards: 1 }), [id({ num_batch: 2048 })]);
+  assert.ok(flat({ cards: 2, sizeGB: 6, largestCardGB: 12 }).includes(id({ main_gpu: 1 })));
+  assert.ok(flat({ cards: null, sizeGB: 6 }).includes(id({ main_gpu: 1 })), 'a remote node may have a second card');
+  assert.ok(!flat({ cards: 2, sizeGB: 14, largestCardGB: 12 }).some((x) => x.includes('main_gpu')), 'a dense model bigger than a card');
+  assert.ok(!flat({ cards: null, spilled: true }).some((x) => x.includes('main_gpu')));
+  assert.ok(flat({ cards: 2, moe: true, spilled: true, sizeGB: 24, largestCardGB: 12 }).some((x) => x.includes('main_gpu')), 'a MoE model can be faster on the good card alone');
+  assert.ok(flat({ draft: true }).includes(id({ draft_num_predict: 2 })));
+  assert.ok(T.hasDraftLayer({ 'general.architecture': 'qwen4', 'qwen4.nextn_predict_layers': 1 }));
+  assert.ok(!T.hasDraftLayer({ 'general.architecture': 'qwen3' }));
+});
+
+const searchWith = (table, facts, more = {}) => {
+  const calls = [];
+  return T.search({
+    facts, first: table['{}'], calls,
+    measure: async (o) => { calls.push(id(o)); const v = table[id(o)]; return typeof v === 'function' ? v(calls) : v || { error: 'HTTP 500: no' }; },
+    ...more
+  }).then((r) => ({ ...r, calls }));
+};
+
+test('each round builds on the best so far; the winner is checked against the default again', async () => {
+  const d2 = { draft_num_predict: 2 };
+  const r = await searchWith({ '{}': M(200, 10), [id(d2)]: M(200, 16), [id({ draft_num_predict: 4 })]: M(200, 15), [id({ ...d2, num_batch: 1024 })]: M(400, 16), [id({ ...d2, num_batch: 2048 })]: M(600, 16) }, { moe: true, draft: true, spilled: true, cards: 1 });
+  assert.deepStrictEqual(r.best.options, { ...d2, num_batch: 2048 });
+  assert.strictEqual(r.calls.at(-1), '{}');
+  assert.ok(Math.abs(r.faster - (1500 / 200 + 40) / (1500 / 600 + 25)) < 1e-9);
+  assert.match(T.resultText(r), /^Kept: drafts 2 tokens ahead \+ reads 2048 tokens at a time\..*instead of 47\.5 s/);
+});
+
+test('noise, failures and a default that was only slow the first time change nothing', async () => {
+  const near = await searchWith({ '{}': M(200, 10), [id({ num_batch: 2048 })]: M(210, 10.2) }, { cards: 1 });
+  assert.deepStrictEqual(near.best.options, {});
+  assert.strictEqual(near.calls.length, 1, 'no second check without a winner');
+  const failed = await searchWith({ '{}': M(200, 10) }, { cards: 2, sizeGB: 5, largestCardGB: 12 });
+  assert.deepStrictEqual(failed.best.options, {});
+  assert.match(T.resultText(failed), /already the fastest.*Nothing was changed/);
+  const table = { '{}': () => M(200, 13), [id({ num_batch: 2048 })]: M(200, 13) };
+  const cold = await T.search({ facts: { cards: 1 }, first: M(200, 10), measure: async (o) => (typeof table[id(o)] === 'function' ? table[id(o)]() : table[id(o)]) });
+  assert.deepStrictEqual(cold.best.options, {});
+  assert.strictEqual(cold.base.genTps, 13);
+});
+
+test('a stop or a lost server ends the search without a result', async () => {
+  let n = 0;
+  const s = await searchWith({ '{}': M(200, 10) }, { cards: 2 }, { stopped: () => ++n > 1 });
+  assert.ok(s.stopped && !s.best);
+  const f = await T.search({ facts: { cards: 1 }, first: M(1, 1), measure: async () => ({ error: 'ECONNREFUSED', fatal: true }) });
+  assert.strictEqual(f.error, 'ECONNREFUSED');
+  assert.ok(!f.best);
+});
+
+test('speeds count only tokens that were read, and refuse an answer too short to time', () => {
+  const j = { prompt_eval_count: 3000, prompt_eval_cached_count: 1000, prompt_eval_duration: 4e9, eval_count: 200, eval_duration: 10e9 };
+  assert.deepStrictEqual(T.speeds(j), { promptTps: 500, genTps: 20 });
+  assert.ok(T.speeds({ ...j, eval_count: 5 }).error);
+  assert.ok(T.speeds({ ...j, prompt_eval_cached_count: 3000 }).error);
+  assert.ok(T.speeds({}).error);
+});
+
+test('the expert cache is offered only where it can matter', () => {
+  assert.strictEqual(T.moeCacheAdvice({ moe: false, spilled: true }), null);
+  assert.strictEqual(T.moeCacheAdvice({ moe: true, spilled: false }), null);
+  const a = T.moeCacheAdvice({ moe: true, spilled: true, versionOk: true, where: 'Alien' });
+  assert.match(a.command, /^setx LLAMA_ARG_MOE_CACHE_FIT 1$/m);
+  assert.match(a.text, /slower/);
+  assert.ok(a.undo);
+  assert.ok(/# Linux/.test(a.command.replace(/^/, '')) , 'an unknown system gets every command');
+  assert.match(a.undo, /setx LLAMA_ARG_MOE_CACHE_FIT 0/);
+  assert.strictEqual(T.moeCacheAdvice({ moe: true, spilled: true, versionOk: true, platform: 'win32' }).command, 'setx LLAMA_ARG_MOE_CACHE_FIT 1');
+  const on = T.moeCacheAdvice({ moe: true, spilled: false, spilledBefore: true, versionOk: true, platform: 'win32' });
+  assert.ok(!on.command && /turn it off/.test(on.text) && on.undo, 'the way back stays once the cache is on');
+  const old = T.moeCacheAdvice({ moe: true, spilled: true, versionOk: false, where: 'Alien' });
+  assert.ok(!old.command && /Update Ollama/.test(old.text));
+});
+
+test('the test prompt starts differently each time and is long enough to time', () => {
+  assert.notStrictEqual(T.testPrompt('1').slice(0, 10), T.testPrompt('2').slice(0, 10));
+  assert.ok(T.testPrompt('1').length > 7000 && T.testPrompt('1').length < 14000);
+});
+
+test('a dense model that spilled still gets its window fitted; other tunings settle the fit', () => {
+  const st = (e) => ({ 'http://a|m:latest': { options: { num_batch: 2048 }, numCtx: 8192, ...e } });
+  assert.ok(!T.settlesFit(st({ spilled: true, moe: false }), 'http://a', 'm', 8192));
+  assert.ok(T.settlesFit(st({ spilled: true, moe: true }), 'http://a', 'm', 8192));
+  assert.ok(T.settlesFit(st({ spilled: false }), 'http://a', 'm', 8192));
+  assert.ok(!T.settlesFit(st({}), 'http://a', 'm', 16384));
+});
+
+test('a run without a winner says when it removes settings kept before', () => {
+  const r = { best: { options: {} }, base: M(200, 10) };
+  assert.match(T.resultText(r, { num_batch: 2048 }), /kept before \(reads 2048 tokens at a time\) no longer win/);
+  assert.match(T.resultText(r, {}), /Nothing was changed/);
+});
+
+test('load failures are told apart from other errors', () => {
+  for (const t of ['llama-server process has terminated: exit status 1', 'llama-server reported out-of-memory during startup: x', 'CUDA error: out of memory', 'error loading model']) assert.ok(T.LOAD_FAILED.test(t), t);
+  for (const t of ['invalid tool call', 'an error was encountered while running the model: EOF']) assert.ok(!T.LOAD_FAILED.test(t), t);
+});
