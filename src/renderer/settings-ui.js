@@ -1080,9 +1080,10 @@ async function fetchModels() {
   } catch (e) {
     out.className = 'hint bad';
     out.textContent = `Could not connect: ${e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}`;
-    if ($('#s-provider').value === 'ollama' && (await ollamaIsAtUsual($('#s-baseUrl').value.trim()))) {
+    const tried = $('#s-baseUrl').value.trim();
+    if ($('#s-provider').value === 'ollama' && !serverAnswered(e) && (await ollamaIsAtUsual(tried)) && $('#s-baseUrl').value.trim() === tried) {
       out.replaceChildren(`Nothing answers at this address, but Ollama is running at its usual one, ${USUAL_OLLAMA}. `,
-        el('button', { class: 'ghost', text: 'Use the usual address', onclick: async () => { await useUsualOllama(); await fetchModels(); } }));
+        el('button', { class: 'ghost', text: 'Use the usual address', onclick: async () => { if (await useUsualOllama(tried)) await fetchModels(); } }));
     }
   }
 }
@@ -1114,11 +1115,22 @@ async function ollamaIsAtUsual(baseUrl) {
   const usual = await api.nodesCheck([{ id: 'usual', baseUrl: USUAL_OLLAMA }]).then((r) => r[0]).catch(() => null);
   return !!usual?.up && usual.kind === 'ollama';
 }
-async function useUsualOllama() {
+// A server that answered with an error is there: its error is what the user needs to see.
+const serverAnswered = (e) => /\bHTTP \d{3}\b/.test(String(e?.message || e));
+// `tried` is the address the offer was made for: an offer left on screen after the provider or
+// the address changed must not put this PC's Ollama into, say, a Gemini setup.
+async function useUsualOllama(tried) {
+  const open = !$('#settings-modal').classList.contains('hidden');
+  if (state.settings.provider !== 'ollama' || state.settings.baseUrl !== tried || (open && $('#s-provider').value !== 'ollama')) {
+    flash('The connection settings changed since, so nothing was switched');
+    return false;
+  }
   state.settings = await api.setSettings({ baseUrl: USUAL_OLLAMA });
-  if (!$('#settings-modal').classList.contains('hidden')) $('#s-baseUrl').value = USUAL_OLLAMA;
+  if (open) $('#s-baseUrl').value = USUAL_OLLAMA;
   state.warned.delete('ollama-down');
+  applySettingsToUi(); // also checks the nodes again: This PC was counted as down
   await checkConnection();
+  return true;
 }
 
 async function checkConnection() {
@@ -1149,13 +1161,13 @@ async function checkConnection() {
     dot.className = 'dot bad';
     $('#btn-model').title = `Not connected: ${e.message}`;
     const tried = state.settings.baseUrl;
-    if (ollama && (await ollamaIsAtUsual(tried))) {
+    if (ollama && !serverAnswered(e) && (await ollamaIsAtUsual(tried))) {
       if (state.settings.baseUrl !== tried) return; // changed meanwhile
       return void warnOnce(`ollama-usual:${tried}`, () => toast({
         key: 'model',
         icon: 'alert',
         text: [el('b', { text: 'Ollama is running, but at another address.' }), ` QWS is set to ${tried}. Ollama answers at its usual address, ${USUAL_OLLAMA}.`],
-        actions: [{ label: 'Use the usual address', primary: true, onClick: useUsualOllama }]
+        actions: [{ label: 'Use the usual address', primary: true, onClick: () => useUsualOllama(tried) }]
       }));
     }
     if (ollama) warnOnce('ollama-down', () =>

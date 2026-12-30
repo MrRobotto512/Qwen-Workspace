@@ -2,7 +2,9 @@
 //  1. set to a dead port on this PC while Ollama answers at 11434, QWS offers the usual address,
 //     and one click connects it; "Fetch models" in Settings offers it too;
 //  2. a dead address on another computer is not replaced by this PC's Ollama;
-//  3. the tests' settings folder is not the user's (test/launch.mjs).
+//  3. an offer left on screen after switching to a cloud provider changes nothing, and a server
+//     that answers with an error keeps its error;
+//  4. the tests' settings folder is not the user's (test/launch.mjs).
 // Run under a display: xvfb-run -a npm run test:e2e:usualollama
 import { electron } from './launch.mjs';
 import http from 'node:http';
@@ -19,6 +21,8 @@ const server = http.createServer((req, res) => {
 });
 // A real Ollama on this PC does as well.
 await new Promise((r) => { server.once('error', r); server.listen(11434, '127.0.0.1', r); });
+const angry = http.createServer((_req, res) => { res.writeHead(401); res.end('no'); });
+await new Promise((r) => angry.listen(0, '127.0.0.1', r));
 const dead = 'http://127.0.0.1:9';
 const USUAL = 'http://localhost:11434/v1';
 
@@ -52,6 +56,17 @@ try {
   await setTo('http://127.0.0.2:9'); // stands for another computer
   await until(() => /Can't reach Ollama/.test(document.querySelector('#toasts').textContent), null, 'no message for another computer');
   if (/another address/.test(await win.evaluate(() => document.querySelector('#toasts').textContent))) fail('another computer\'s address was called wrong');
+
+  await setTo('http://127.0.0.1:29');
+  await until(() => /another address/.test(document.querySelector('#toasts').textContent), null, 'no second offer');
+  await win.evaluate(async () => { state.settings = await api.setSettings({ provider: 'gemini', baseUrl: 'https://example.invalid/v1' }); });
+  await press('#toasts', 'Use the usual address');
+  await win.waitForTimeout(500);
+  if ((await saved()) !== 'https://example.invalid/v1') fail('an old offer overwrote the cloud provider\'s address');
+
+  await win.evaluate((u) => { document.querySelector('#s-provider').value = 'ollama'; document.querySelector('#s-baseUrl').value = u; return fetchModels(); }, `http://127.0.0.1:${angry.address().port}`);
+  const shown = await win.evaluate(() => document.querySelector('#s-test-result').textContent);
+  if (!/HTTP 401/.test(shown) || /usual/.test(shown)) fail(`a server's own error was hidden: ${shown}`);
 } catch (e) {
   fail(String(e).split('\n').slice(0, 2).join(' '));
 } finally {
@@ -61,6 +76,7 @@ try {
   await app.close().catch(() => {});
   clearTimeout(watchdog);
   server.close();
+  angry.close();
 }
 if (process.exitCode) process.exit(process.exitCode);
 console.log('usualollama smoke ok: a dead port on this PC was swapped for Ollama\'s usual address with one click, another computer\'s address was left alone, and the test ran on its own settings');
