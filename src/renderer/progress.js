@@ -46,7 +46,7 @@ function statusLine(p, now) {
   const clock = fmtClock(now - p.startedAt);
   const who = p.model ? ` (${p.model})` : '';
   if (!p.firstAt || p.phase === 'prompt') {
-    return `Reading the prompt${p.promptTokens ? ` (~${fmtTokens(p.promptTokens)} tokens)` : ''}${who} · ${clock}`;
+    return `${p.loading ? 'Loading the model, then reading' : 'Reading'} the prompt${p.promptTokens ? ` (~${fmtTokens(p.promptTokens)} tokens)` : ''}${who} · ${clock}`;
   }
   const label = p.phase === 'thinking' ? 'Thinking' : p.phase === 'tool' ? 'Writing a tool call' : 'Writing';
   const r = rate(p, now);

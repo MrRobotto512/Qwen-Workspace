@@ -143,40 +143,35 @@ function userNamedFiles(c) {
   return Escalation.namedFiles(Honesty.userWords(c.history, { max: 6, clip: 4000 }));
 }
 
-function turnReminder(c) {
-  const lines = [];
+function reminderParts(c) {
+  const parts = {};
   const named = userNamedFiles(c);
-  if (named.length) lines.push(`Files the user named: ${named.join(', ')} — create and edit exactly these names; do not put the work in other files instead.`);
+  if (named.length) parts.named = `Files the user named: ${named.join(', ')} — create and edit exactly these names; do not put the work in other files instead.`;
   if (c.todos?.length) {
-    lines.push(`Plan (update it with todo_write as you go):\n${todoLines(c.todos)}`);
+    parts.plan = `Plan (update it with todo_write as you go):\n${todoLines(c.todos)}`;
     // The planner's detailed instructions for the step being worked on, and its overview, come
-    // from the conversation's state on every request, so compaction can't lose them.
+    // from the conversation's state, so compaction can't lose them.
     const cur = c.todos.find((t) => t.status === 'in_progress') || c.todos.find((t) => t.status === 'pending');
-    if (c.planOverview && cur) lines.push(`The planner's approach (follow it):\n${c.planOverview.slice(0, 1500)}`);
-    if (cur?.details) lines.push(`Current step: ${cur.content}\nHow to do it (from the plan):\n${cur.details}`);
+    if (c.planOverview && cur) parts.approach = `The planner's approach (follow it):\n${c.planOverview.slice(0, 1500)}`;
+    if (cur?.details) parts.step = `Current step: ${cur.content}\nHow to do it (from the plan):\n${cur.details}`;
   }
   if (state.active && c === state.conv) {
     const sel = editor.getSelection();
-    lines.push(`Open in the editor: ${state.active}${sel && !sel.isEmpty() ? ` (lines ${sel.startLineNumber}-${sel.endLineNumber} selected)` : ''}`);
+    parts.editor = `Open in the editor: ${state.active}${sel && !sel.isEmpty() ? ` (lines ${sel.startLineNumber}-${sel.endLineNumber} selected)` : ''}`;
   }
   if (c.changes.size) {
-    lines.push(`Files changed in this conversation: ${[...c.changes].map(([p, ch]) => `${p} (${ch.deleted ? 'deleted' : ch.original === null ? 'created' : `+${ch.added} -${ch.removed}`})`).join(', ')}`);
+    parts.changes = `Files changed in this conversation: ${[...c.changes].map(([p, ch]) => `${p} (${ch.deleted ? 'deleted' : ch.original === null ? 'created' : `+${ch.added} -${ch.removed}`})`).join(', ')}`;
   }
-  return lines.join('\n');
+  return parts;
 }
 
-// The messages for one model request: fixed system prompt, stored history, and the turn's
-// reminder appended to the newest message (user or tool result).
+// The messages for one model request: fixed system prompt and the stored history, each message
+// with the reminder it first went out with (Reminders.stamp, before the request).
 function requestMessages(c) {
   // Only the latest message with screenshots keeps them: every request re-sends the history,
   // and re-encoding old screenshots each step is slow on a local vision model.
   const lastImg = c.history.map((m) => !!m.images?.length).lastIndexOf(true);
-  const msgs = c.history.map((m, i) => (m.images?.length && i !== lastImg ? { role: m.role, content: `${m.content}\n[A screenshot was attached here earlier.]` } : m));
-  const reminder = turnReminder(c);
-  const last = msgs[msgs.length - 1];
-  if (reminder && last && last.role !== 'assistant') {
-    msgs[msgs.length - 1] = { ...last, content: `${last.content}\n\n<system-reminder>\n${reminder}\n</system-reminder>` };
-  }
+  const msgs = c.history.map((m, i) => Reminders.withReminder(m.images?.length && i !== lastImg ? { role: m.role, content: `${m.content}\n[A screenshot was attached here earlier.]`, reminder: m.reminder } : m));
   return [{ role: 'system', content: systemPrompt(c) }, ...msgs];
 }
 
@@ -2933,10 +2928,18 @@ async function runConversationInner(c) {
     let loopCaught = false;
     // Live progress: phase, tokens so far, speed and a clock, refreshed every second, so a slow
     // local step reads as busy instead of stuck (a handoff label stays until the first token).
+    Reminders.stamp(c.history, reminderParts(c));
     let reqMessages = requestMessages(c);
     const stepModel = override?.model || state.settings.model;
     const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
+    // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
+    // calling it reading. (Asked before the request goes out, and never waited for long.)
+    if ((override?.provider || state.settings.provider) === 'ollama') {
+      const ps = await Promise.race([api.ollamaPs(override?.baseUrl || state.settings.baseUrl).catch(() => null), new Promise((r) => setTimeout(() => r(null), 700))]);
+      if (Array.isArray(ps)) prog.loading = !ps.some((x) => Nodes.sameModel(x.name, stepModel));
+      if (c.stopRequested) return false;
+    }
     const paintProgress = () => {
       const line = Progress.statusLine(prog, Date.now());
       setActivity(c, handoff && !prog.firstAt ? `${handoff} · ${line}` : line);
@@ -3941,6 +3944,7 @@ function pruneOldResults(c, size) {
     return false;
   }
   c.history.splice(0, c.history.length, ...p.messages);
+  Reminders.dropBefore(c.history, from);
   c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
   c.pruneMark = { tokens: contextUse(c).tokens, window: size };
   DebugLog.add(c, 'notice', { text: `shortened ${p.pruned} old tool result${p.pruned === 1 ? '' : 's'} (~${Math.round(p.saved / 3.5).toLocaleString()} tokens) instead of summarizing` });
@@ -3951,7 +3955,7 @@ const KEEP_TAIL = 0.35; // share of the window kept as recent, unsummarized turn
 
 function estimateTokens(messages) {
   let chars = 0;
-  for (const m of messages) chars += (m.content || '').length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 12;
+  for (const m of messages) chars += (m.content || '').length + Reminders.length(m) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 12;
   return Math.ceil(chars / 3.5);
 }
 

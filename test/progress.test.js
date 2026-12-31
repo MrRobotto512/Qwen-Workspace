@@ -22,6 +22,7 @@ test('statusLine: reading the prompt, then thinking with speed, slow hint only w
   const t0 = 1_000_000;
   assert.equal(P.statusLine({ startedAt: t0, tokens: 0, phase: 'prompt', promptTokens: 5291, model: 'qwen3:14b' }, t0 + 102_000), 'Reading the prompt (~5.3K tokens) (qwen3:14b) · 1:42');
   const thinking = { startedAt: t0, firstAt: t0 + 60_000, tokens: 400, phase: 'thinking' };
+  assert.equal(P.statusLine({ startedAt: t0, tokens: 0, phase: 'prompt', promptTokens: 5291, model: 'qwen4:35b', loading: true }, t0 + 5_000), 'Loading the model, then reading the prompt (~5.3K tokens) (qwen4:35b) · 0:05');
   assert.equal(P.statusLine(thinking, t0 + 160_000), 'Thinking · ~400 tokens · 4.0 tok/s · 2:40');
   assert.equal(P.statusLine({ ...thinking, spill: { pct: 69 } }, t0 + 160_000), 'Thinking · ~400 tokens · 4.0 tok/s · slow: the model is partly on the CPU · 2:40');
   assert.equal(P.statusLine({ startedAt: t0, firstAt: t0 + 1000, tokens: 300, phase: 'writing' }, t0 + 11_000), 'Writing · ~300 tokens · 30 tok/s · 0:11');

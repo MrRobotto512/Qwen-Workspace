@@ -98,6 +98,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:tailnet
       - run: xvfb-run -a npm run test:e2e:usualollama
       - run: xvfb-run -a npm run test:e2e:usecomputer
+      - run: xvfb-run -a npm run test:e2e:prefix
 
   build:
     needs: smoke
