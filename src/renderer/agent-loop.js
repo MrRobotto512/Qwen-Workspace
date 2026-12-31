@@ -167,11 +167,12 @@ function reminderParts(c) {
 
 // The messages for one model request: fixed system prompt and the stored history, each message
 // with the reminder it first went out with (Reminders.stamp, before the request).
-function requestMessages(c) {
+// `blind`: this step's model cannot see images (it would refuse the whole request).
+function requestMessages(c, { blind = false } = {}) {
   // Only the latest message with screenshots keeps them: every request re-sends the history,
   // and re-encoding old screenshots each step is slow on a local vision model.
   const lastImg = c.history.map((m) => !!m.images?.length).lastIndexOf(true);
-  const msgs = c.history.map((m, i) => Reminders.withReminder(m.images?.length && i !== lastImg ? { role: m.role, content: `${m.content}\n[A screenshot was attached here earlier.]`, reminder: m.reminder } : m));
+  const msgs = c.history.map((m, i) => Reminders.withReminder(m.images?.length && (blind || i !== lastImg) ? { role: m.role, content: `${m.content}\n${blind ? '[A picture was attached here, which you cannot see. Do not guess what it shows: check with a test or read the code.]' : '[A screenshot was attached here earlier.]'}`, reminder: m.reminder } : m));
   return [{ role: 'system', content: systemPrompt(c) }, ...msgs];
 }
 
@@ -202,6 +203,9 @@ async function allowCommandPrefix(prefix) {
 // Whether the model answering this conversation looks vision-capable (by its name).
 function modelSeesImages(c) {
   const model = String(conversationOverride(c)?.model || c.model || state.settings.model || '');
+  return !c.noImages?.has(model) && modelNameSees(model); // it may have refused pictures despite its name
+}
+function modelNameSees(model) {
   // OpenRouter and Groq say (or their catalog implies) what each model takes as input.
   const known = state.cloudCatalog?.[model];
   if (known) return !!known.vision;
@@ -2196,12 +2200,12 @@ function suggestPlannerForPlan(c, fileCount) {
 // The high-performance pick, health-checked now: the node's strongest catalog model that
 // outranks `currentModel`, as a free per-request override, or null. runConversation wraps it
 // with its per-task cache and dead-node state; escalation lessons use it directly at task end.
-async function pickHighPerfTarget(currentModel) {
+async function pickHighPerfTarget(currentModel, { vision = false } = {}) {
   const nodes = Nodes.normalizeNodes(state.settings).filter((n) => n.enabled && n.highPerf);
   if (!nodes.length) return null;
   const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   const health = Object.fromEntries(results.map((r) => [r.id, r]));
-  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG]);
+  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG], (m) => !vision || modelNameSees(m));
   if (!pick) return null;
   return {
     nodeId: pick.node.id,
@@ -2588,8 +2592,10 @@ async function runConversationInner(c) {
   // The health check is cached for 30s so a takeover doesn't re-probe nodes every turn.
   const localHeavyOverride = async () => {
     if (localHeavyDead) return null;
-    if (Date.now() - lhCache.at > 30_000) {
-      lhCache = { at: Date.now(), pick: await pickHighPerfTarget(conversationOverride(c)?.model || state.settings.model) };
+    // A conversation with pictures that its model can see is not handed to one that cannot.
+    const vision = modelSeesImages(c) && c.history.some((m) => m.images?.length);
+    if (Date.now() - lhCache.at > 30_000 || lhCache.vision !== vision) {
+      lhCache = { at: Date.now(), vision, pick: await pickHighPerfTarget(conversationOverride(c)?.model || state.settings.model, { vision }) };
     }
     // ⚡ on the same PC as the everyday model: every handoff swaps two models on one GPU (a field
     // report shows 7–18 s reloads each way). Say so once, with the better setups.
@@ -2929,16 +2935,24 @@ async function runConversationInner(c) {
     // Live progress: phase, tokens so far, speed and a clock, refreshed every second, so a slow
     // local step reads as busy instead of stuck (a handoff label stays until the first token).
     Reminders.stamp(c.history, reminderParts(c));
-    let reqMessages = requestMessages(c);
     const stepModel = override?.model || state.settings.model;
-    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), model: stepModel, spill: spillSeen.get(stepModel) };
+    // Pictures go to a model that refused them never again, and not to a stand-in (a handed-off
+    // step, a plan) whose name says it cannot see: the request would fail as a whole.
+    const blind = !!c.noImages?.has(stepModel) || (stepModel !== (conversationOverride(c)?.model || state.settings.model) && !modelNameSees(stepModel));
+    let reqMessages = requestMessages(c, { blind });
+    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), readRate: c.readRates?.[stepModel], model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
     // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
     // calling it reading. (Asked before the request goes out, and never waited for long.)
     if ((override?.provider || state.settings.provider) === 'ollama') {
       const ps = await Promise.race([api.ollamaPs(override?.baseUrl || state.settings.baseUrl).catch(() => null), new Promise((r) => setTimeout(() => r(null), 700))]);
       if (Array.isArray(ps)) prog.loading = !ps.some((x) => Nodes.sameModel(x.name, stepModel));
-      if (c.stopRequested) return false;
+      if (c.stopRequested) {
+        view.finish(false);
+        dropEmptyTurn();
+        c.chatId = null;
+        return false;
+      }
     }
     const paintProgress = () => {
       const line = Progress.statusLine(prog, Date.now());
@@ -2957,7 +2971,9 @@ async function runConversationInner(c) {
         if (cuFit.tokens >= cuFit.window * ToolBudget.PRUNE_AT) pruneOldResults(c, cuFit.window); // the window just shrank: prune now
         const cuNow2 = contextUse(c);
         if (cuNow2.tokens >= cuNow2.window * COMPACT_AT) await compactConversation(c);
-        reqMessages = requestMessages(c);
+        Reminders.unstamp(c.history); // what pruning or summarizing just removed is said again
+        Reminders.stamp(c.history, reminderParts(c));
+        reqMessages = requestMessages(c, { blind });
         prog.promptTokens = Progress.estimateTokens(reqMessages);
       }
     }
@@ -3033,6 +3049,10 @@ async function runConversationInner(c) {
             firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, ms: Date.now() - prog.startedAt
           })
       : { ok: false, error: String(res.error || '').slice(0, 400) });
+    if (res.ok && res.usage?.promptMs > 0) {
+      const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
+      if (read >= 300) (c.readRates ||= {})[stepModel] = read / (res.usage.promptMs / 1000);
+    }
     if (res.redacted) DebugLog.add(c, 'notice', { text: `hid ${res.redacted} secret${res.redacted === 1 ? '' : 's'} (API keys, tokens, passwords) from the cloud model` });
     if (loopCaught) {
       // Not the user's Stop: the loop watch aborted a model thinking in circles. Push it to act,
@@ -3089,6 +3109,15 @@ async function runConversationInner(c) {
         note(heavyOverride() && !capBlocked && !cloudDead
           ? `The high-performance node stopped answering — escalations go to ${heavyLabel()} for the rest of this task.`
           : 'The high-performance node stopped answering — continuing on the default model.');
+        continue;
+      }
+      // The model cannot take pictures after all: the same step again without them, once per model.
+      if (/multimodal|image input|support(s)? (image|vision)|does not support images/i.test(res.error) && reqMessages.some((m) => m.images?.length) && !c.noImages?.has(stepModel)) {
+        dropEmptyTurn();
+        (c.noImages ||= new Set()).add(stepModel);
+        note(`${stepModel} can't read pictures — trying again without them.`);
+        if (esc && !heavyTakeover && !localTakeover) escalateNext = true;
+        repeatHelper();
         continue;
       }
       // The planner (or the ⚡ node, while planning) cannot be reached: go on without it, for a

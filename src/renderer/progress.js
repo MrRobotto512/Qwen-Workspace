@@ -42,10 +42,18 @@ function rate(p, now) {
 
 // The status line. `p` = { startedAt, firstAt, tokens, phase: 'prompt'|'thinking'|'writing'|'tool',
 // promptTokens, model, spill } and `now` the clock.
+// `readRate` (tokens a second, from an earlier step) tells when reading must be over: Ollama
+// sends nothing while a tool call is written either, and a 650-line file took two minutes under
+// the words "Reading the prompt" (a field report).
+function pastReading(p, now) {
+  if (p.loading || !(p.readRate > 0) || !p.promptTokens) return false;
+  return now - p.startedAt > (p.promptTokens / p.readRate) * 1300 + 4000;
+}
 function statusLine(p, now) {
   const clock = fmtClock(now - p.startedAt);
   const who = p.model ? ` (${p.model})` : '';
   if (!p.firstAt || p.phase === 'prompt') {
+    if (pastReading(p, now)) return `Probably writing a file or another tool call (it shows when it is finished)${who} · ${clock}`;
     return `${p.loading ? 'Loading the model, then reading' : 'Reading'} the prompt${p.promptTokens ? ` (~${fmtTokens(p.promptTokens)} tokens)` : ''}${who} · ${clock}`;
   }
   const label = p.phase === 'thinking' ? 'Thinking' : p.phase === 'tool' ? 'Writing a tool call' : 'Writing';
@@ -82,6 +90,6 @@ function timingText(ev) {
   return parts.length ? ` · ${parts.join(' · ')}` : '';
 }
 
-const ProgressExports = { SLOW_TOK_PER_SEC, fmtClock, fmtTokens, estimateTokens, statusLine, ollamaStats, timingText };
+const ProgressExports = { pastReading, SLOW_TOK_PER_SEC, fmtClock, fmtTokens, estimateTokens, statusLine, ollamaStats, timingText };
 if (typeof module !== 'undefined' && module.exports) module.exports = ProgressExports;
 if (typeof window !== 'undefined') window.Progress = ProgressExports;

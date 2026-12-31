@@ -432,7 +432,7 @@ async function downloadModel(m) {
 
 async function useModel(m) {
   const base = state.tags?.base || 'http://localhost:11434';
-  const patch = { provider: 'ollama', baseUrl: `${base}/v1`, model: m.id, modelPicked: true, workOn: '', workPrev: null }; // this PC does the work from now on
+  const patch = { provider: 'ollama', baseUrl: `${base}/v1`, model: m.id, modelPicked: true, workOn: '', workPrev: null, ...(workingNode() ? fullWindow() : {}) }; // this PC does the work from now on
   if (m.ctx) patch.contextLength = m.ctx;
   state.settings = await api.setSettings(patch);
   applySettingsToUi();

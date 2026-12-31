@@ -56,3 +56,28 @@ test('our field never reaches a model server', () => {
   assert.deepStrictEqual(R.withReminder(m), { role: 'tool', tool_call_id: 't', content: 'ok\n\n<system-reminder>\nP\nS\n</system-reminder>' });
   assert.ok(R.length(m) > 3 && R.length({ content: 'x' }) === 0);
 });
+
+test('instructions that no longer apply are taken back, once', () => {
+  const h = [{ role: 'user', content: 'go' }];
+  R.stamp(h, parts({ approach: 'A' }));
+  reply(h, 1);
+  assert.ok(R.stamp(h, { plan: 'Plan: all done' }));
+  assert.match(h.at(-1).reminder.step, /no longer apply/);
+  assert.match(h.at(-1).reminder.approach, /no longer applies/);
+  reply(h, 2);
+  assert.ok(!R.stamp(h, { plan: 'Plan: all done' }));
+  h.push({ role: 'assistant', content: 'x' }, { role: 'user', content: 'next thing' });
+  assert.ok(R.stamp(h, { plan: 'Plan: new', step: 'Step 9 details' }));
+  assert.strictEqual(h.at(-1).reminder.step, 'Step 9 details');
+});
+
+test('a rewrite of the history gives the newest message a complete reminder', () => {
+  const h = [{ role: 'user', content: 'go' }];
+  R.stamp(h, parts());
+  reply(h, 1);
+  R.stamp(h, parts());
+  R.dropBefore(h, h.length - 1);
+  R.unstamp(h);
+  assert.ok(R.stamp(h, parts()));
+  assert.deepStrictEqual(h.at(-1).reminder, parts());
+});

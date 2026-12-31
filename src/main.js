@@ -1150,6 +1150,7 @@ ipcMain.handle('model:list', async (_e, override) => {
   // `override` lets the UI list models for a connection other than the saved one (e.g. the
   // planner's), and the agent loop list live siblings during model failover.
   const s = { ...loadSettings(), ...(override || {}) };
+  if (override?.apiKey) s.workPrev = null; // a key given for this very list (see apiHeaders)
   const res = await fetch(apiUrl(s, '/models'), { headers: apiHeaders(s), signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   const json = await res.json();
@@ -1203,6 +1204,7 @@ ipcMain.handle('chat:stream', async (event, id, payload) => {
   // model) without changing the saved settings.
   const saved = loadSettings();
   const s = { ...saved, ...(payload.override || {}) };
+  if (payload.override?.apiKey && payload.override.apiKey !== saved.apiKey) s.workPrev = null; // the planner's own key (see apiHeaders)
   let redacted = 0;
   if (saved.redactSecrets !== false && isCloudEndpoint(s) && Array.isArray(payload.messages)) {
     const r = Redact.redactMessages(payload.messages, secretVault, Redact.knownSecrets(saved));

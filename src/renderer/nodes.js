@@ -136,7 +136,12 @@ const HIGH_PERF_FLOOR = 5.9;
 // outranks the model currently running the task. This is the free escalation tier: when Qwen
 // gets stuck, the next step runs here before any money goes to the cloud planner. `catalog`
 // is MODEL_CATALOG (passed in so this stays pure for tests).
-function pickHighPerf(nodes, health, currentModel, catalog) {
+// Swapping models on the computer that already runs the current one costs a minute of loading and
+// everything it has read, so there only a clearly better model counts (a field report: Qwen4
+// handed a step to Qwen3-Coder, ranked 0.1 higher). `usable(model)`: an extra test, for a step
+// with screenshots that the model can see them.
+const SWAP_GAIN = 0.5;
+function pickHighPerf(nodes, health, currentModel, catalog, usable = () => true) {
   const cat = catalog || [];
   // A Strata entry matches by prefix: "qwen3.8-flash-next-iq2_xs" is "qwen3.8-flash-next".
   const entryFor = (id) => cat.find((m) => sameModel(m.id, id)) || cat.find((m) => looseSame(m.id, id))
@@ -150,7 +155,8 @@ function pickHighPerf(nodes, health, currentModel, catalog) {
     if (!h || h.up !== true) continue;
     for (const m of h.models || []) {
       const e = entryFor(m);
-      if (!e || e.rank <= floor) continue;
+      if (!e || e.rank <= floor || !usable(m)) continue;
+      if (typeof curRank === 'number' && e.rank < curRank + SWAP_GAIN && nodeHasModel(h, currentModel)) continue;
       if (!best || e.rank > best.rank) best = { node: n, model: ['lmstudio', 'openai'].includes(h.kind) ? m : e.id, rank: e.rank, kind: h.kind || 'ollama' };
     }
   }

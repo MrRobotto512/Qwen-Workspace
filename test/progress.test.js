@@ -77,3 +77,12 @@ test('isMoE spots mixture-of-experts models from model_info', () => {
   assert.equal(N.isMoE({ 'general.architecture': 'qwen3', 'qwen3.block_count': 40 }), false);
   assert.equal(N.isMoE(null), false);
 });
+
+test('statusLine: past the time reading can take, a silent step is probably writing a tool call', () => {
+  // The field report: 8,445 tokens at 530 tokens a second, then 115 s of silence for a 654-line file.
+  const p = { startedAt: 0, tokens: 0, phase: 'prompt', promptTokens: 8445, model: 'qwen4:35b-a3b', readRate: 530 };
+  assert.match(P.statusLine(p, 15_000), /^Reading the prompt/);
+  assert.match(P.statusLine(p, 64_000), /^Probably writing a file or another tool call .* · 1:04$/);
+  assert.match(P.statusLine({ ...p, readRate: undefined }, 64_000), /^Reading the prompt/, 'no earlier step to go by');
+  assert.match(P.statusLine({ ...p, loading: true }, 64_000), /^Loading the model/);
+});

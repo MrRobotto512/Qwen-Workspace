@@ -1057,6 +1057,8 @@ async function saveSettingsFromUi() {
     // Its model is no use here: what was used before comes back, unless the form says otherwise.
     if (workPrev && ['provider', 'baseUrl', 'model'].every((k) => patch[k] === state.settings[k])) Object.assign(patch, { provider: workPrev.provider, baseUrl: workPrev.baseUrl, model: workPrev.model });
   }
+  // A window lowered for that computer's cards goes with it, unless it was changed in the form.
+  if (workOn && patch.workOn === '' && patch.contextLength === Number(state.settings.contextLength)) Object.assign(patch, fullWindow());
   state.settings = await api.setSettings(patch);
   // A different GPU plan changes what fits: re-read the specs with it, and predict afresh.
   if (`${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}` !== gpuWas) {

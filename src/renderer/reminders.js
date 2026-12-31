@@ -17,6 +17,10 @@
 const REPEAT_AFTER = 14; // messages without a reminder before all of it is repeated (about 7 steps)
 // Parts that change at almost every step: they ride along, but are no reason for a reminder.
 const QUIET = new Set(['editor', 'changes']);
+const GONE = {
+  step: 'The earlier "Current step" instructions no longer apply: go by the plan list and the user\'s latest message.',
+  approach: 'The planner\'s earlier approach no longer applies.'
+};
 
 // What the conversation still says of each part (the latest wins). Read from the messages
 // themselves, so shortening, summarizing or rewinding the history needs no bookkeeping.
@@ -38,9 +42,11 @@ const isUserWords = (m) => m.role === 'user' && !(typeof m.content === 'string' 
 function stamp(history, parts) {
   const last = history[history.length - 1];
   if (!last || last.role === 'assistant' || last.reminder) return false;
-  const now = Object.entries(parts).filter(([, text]) => text);
-  if (!now.length) return false;
   const { parts: before, at } = said(history);
+  // What was said and no longer holds is taken back, once: the old words stay in the history.
+  const gone = Object.keys(before).filter((k) => GONE[k] && !parts[k] && before[k] !== GONE[k]).map((k) => [k, GONE[k]]);
+  const now = [...Object.entries(parts).filter(([, text]) => text), ...gone];
+  if (!now.length) return false;
   const repeat = at >= 0 && history.length - 1 - at >= REPEAT_AFTER;
   const changed = now.filter(([k, text]) => repeat || before[k] !== text);
   if (!changed.some(([k]) => !QUIET.has(k)) && !(changed.length && isUserWords(last))) return false;
@@ -58,6 +64,13 @@ const length = (m) => (m.reminder ? Object.values(m.reminder).join('\n').length 
 
 // When old messages are rewritten anyway (shortened results), their reminders go: what is no
 // longer said anywhere is sent again with the next message.
+// Take the newest message's reminder off, to give it a complete one after a rewrite.
+function unstamp(history) {
+  const i = history.length - 1;
+  if (i < 0 || !history[i].reminder) return;
+  history[i] = { ...history[i] };
+  delete history[i].reminder;
+}
 function dropBefore(history, index) {
   for (let i = 0; i < Math.min(index, history.length); i++) {
     if (!history[i].reminder) continue;
@@ -66,7 +79,7 @@ function dropBefore(history, index) {
   }
 }
 
-const RemindersExports = { REPEAT_AFTER, said, stamp, withReminder, length, dropBefore };
+const RemindersExports = { REPEAT_AFTER, said, stamp, withReminder, length, dropBefore, unstamp };
 if (typeof module !== 'undefined' && module.exports) module.exports = RemindersExports;
 if (typeof window !== 'undefined') window.Reminders = RemindersExports;
 })();

@@ -332,3 +332,13 @@ test('the computer put to work comes first; another steps in only with the model
     assert.strictEqual(N.pickNode(m, { 'this-pc': up('x'), a: up('m'), b: up('m') }, 'none').id, 'this-pc');
   }
 });
+
+test('pickHighPerf: no swap on the same computer for a small gain, and none to a blind model when pictures matter (v0.74)', () => {
+  const cat = [{ id: 'qwen4:35b-a3b', rank: 9.9 }, { id: 'qwen3-coder:30b', rank: 10 }, { id: 'big:70b', rank: 11 }];
+  const nodes = [{ id: 'a', enabled: true, highPerf: true }];
+  const h = (...models) => ({ a: { up: true, models } });
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen4:35b-a3b', 'qwen3-coder:30b'), 'qwen4:35b-a3b', cat), null);
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen4:35b-a3b', 'big:70b'), 'qwen4:35b-a3b', cat).model, 'big:70b');
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen3-coder:30b'), 'qwen4:35b-a3b', cat).model, 'qwen3-coder:30b', 'another computer: nothing is unloaded');
+  assert.strictEqual(N.pickHighPerf(nodes, h('big:70b'), 'qwen4:35b-a3b', cat, (m) => m !== 'big:70b'), null);
+});
