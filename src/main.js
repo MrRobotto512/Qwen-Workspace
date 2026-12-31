@@ -1121,6 +1121,9 @@ function killTree(child) {
 
 // ---------- IPC: model ----------
 function apiHeaders(s) {
+  // Another computer took over from a cloud provider (workOn): that provider's key, kept for going
+  // back, is not for this PC's Ollama either.
+  if (s.provider === 'ollama' && s.workPrev && s.workPrev.provider !== 'ollama') s = { ...s, apiKey: '' };
   const h = { 'Content-Type': 'application/json' };
   if (s.provider === 'anthropic') {
     // Anthropic's native API authenticates with x-api-key plus a version header.

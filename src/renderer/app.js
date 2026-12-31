@@ -2089,13 +2089,22 @@ async function useComputer(node, model) {
   const patch = { workOn: node.id, model, modelPicked: true };
   if (!workingNode()) patch.workPrev = { provider: s.provider, baseUrl: s.baseUrl, model: s.model };
   if (s.provider !== 'ollama') Object.assign(patch, { provider: 'ollama', baseUrl: PROVIDERS.ollama.baseUrl });
+  Object.assign(patch, fullWindow());
   state.settings = await api.setSettings(patch);
   await workChanged(`${node.name} does the work now, with ${model}. Your files and commands stay on this PC.`);
+}
+// A window QWS lowered for one computer's graphics cards is not right for another's: back to the
+// full one, and the fit is checked anew.
+function fullWindow() {
+  const fa = state.settings.fitAuto;
+  if (!fa) return {};
+  forgetFitChecks(fa.model);
+  return { fitAuto: null, ...(Number(state.settings.contextLength) === Number(fa.to) ? { contextLength: fa.from } : {}) };
 }
 async function useThisPc(model) {
   const prev = state.settings.workPrev;
   const back = model ? { model } : prev ? { provider: prev.provider, baseUrl: prev.baseUrl, model: prev.model } : {};
-  state.settings = await api.setSettings({ workOn: '', workPrev: null, ...back });
+  state.settings = await api.setSettings({ workOn: '', workPrev: null, ...back, ...fullWindow() });
   await workChanged(`Back to ${state.settings.model || 'no model'}${state.settings.provider === 'ollama' ? ' on this PC' : ''}`);
 }
 async function workChanged(text) {
@@ -2104,6 +2113,7 @@ async function workChanged(text) {
     $('#s-provider').value = state.settings.provider;
     $('#s-baseUrl').value = state.settings.baseUrl;
     $('#s-model').value = state.settings.model;
+    $('#s-contextLength').value = state.settings.contextLength;
     renderProviderHelp();
   }
   applySettingsToUi();
@@ -2127,7 +2137,10 @@ function renderNodeStatus() {
     const down = state.nodeHealth.byId[w.id]?.up === false;
     pill.classList.toggle('bad', down); // this PC without Ollama is no fault while another does the work
     pill.lastChild.textContent = down ? `${w.name} can't be reached` : `Working on ${w.name}`;
-    if (state.nodeHealth.byId[w.id]) $('#conn-dot').className = `dot ${down ? 'bad' : 'ok'}`;
+    if (state.nodeHealth.byId[w.id]) { // green when a computer that has the model would take the next task
+      const n = Nodes.pickNode(Nodes.normalizeNodes(s), state.nodeHealth.byId, s.model);
+      $('#conn-dot').className = `dot ${Nodes.nodeHasModel(state.nodeHealth.byId[n?.id], s.model) ? 'ok' : 'bad'}`;
+    }
   }
   pill.title = `Ollama nodes (click for settings)\n${sum.detail}`;
 }

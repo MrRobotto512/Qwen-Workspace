@@ -427,7 +427,7 @@ async function resolveCloud(conn) {
 // One cloud request outside the task loop, walking the ladder on busy/unavailable answers.
 // The result carries `model`: the one that actually answered (for the cost meter).
 async function cloudChat(c, kind, payload) {
-  const base = payload.override || mainCloudConn();
+  const base = payload.override || mainCloudConn() || (await everydayOverride()); // goal checks, lessons, skills
   for (let attempt = 0; attempt < 6; attempt++) {
     const r = await resolveCloud(base);
     if (!r.conn && base) {
@@ -2551,6 +2551,8 @@ async function runConversationInner(c) {
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
   const nodeRetried = new Set(); // Ollama nodes that already got one retry after not answering
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
+  const workKey = () => `${state.settings.workOn || ''}|${state.settings.model}`;
+  let nodeFor = workKey(); // what lastNodeId was chosen for: another computer or model picked mid-task chooses again
   let lastNodeId = c.pinNodeId || null; // which node the previous step ran on (a subagent starts on its assigned one)
   let capBlocked = false; // the user declined to pass the monthly budget; stay local this task
   let architectNext = false; // the next step is the architect's turn (after an accepted plan)
@@ -2833,7 +2835,7 @@ async function runConversationInner(c) {
     if (!override && state.settings.provider === 'ollama' && Nodes.multiNode(state.settings)) {
       await refreshNodeHealth();
       const nodes = Nodes.normalizeNodes(state.settings);
-      if (lastNodeId && !deadNodes.has(lastNodeId)) {
+      if (lastNodeId && !deadNodes.has(lastNodeId) && nodeFor === workKey()) {
         const prev = nodes.find((n) => n.id === lastNodeId && n.enabled);
         if (prev && state.nodeHealth.byId[lastNodeId]?.up !== false) node = prev;
       }
@@ -2857,6 +2859,7 @@ async function runConversationInner(c) {
           else if (thisOn) note(`This PC's node doesn't have ${state.settings.model} ready — running on ${node.name}.`);
         }
         lastNodeId = node.id;
+        nodeFor = workKey();
       }
     }
     // Cloud ladder: a Gemini/Claude step runs on the best model of its family not resting after
@@ -3269,7 +3272,7 @@ async function runConversationInner(c) {
           giveUpHelper('is busy');
           continue;
         }
-        if (override) {
+        if (override && !node) { // `node`: the everyday model on another computer is no cloud helper, its error is shown
           cloudDead = true;
           if (pickStep) pickDead = true;
           releaseHelper();

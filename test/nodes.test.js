@@ -247,7 +247,7 @@ test('LM Studio nodes: loose model names, ttl, draft pick, and the per-request o
   assert.deepEqual(N.nodeOverride(node, h, 'qwen3:14b'), { provider: 'lmstudio', baseUrl: 'http://10.0.0.5:1234/v1', apiKey: '', model: 'qwen/qwen3-14b', ttl: 300, draftModel: 'qwen/qwen3-1.7b' });
   assert.equal(N.nodeOverride({ ...node, draftModel: 'missing/model' }, h, 'qwen3:14b').draftModel, undefined, 'a draft model the node does not have is dropped');
   assert.equal(N.nodeOverride({ id: 'this-pc', baseUrl: 'http://localhost:11434' }, { up: true, kind: 'ollama' }, 'x'), null);
-  assert.deepEqual(N.nodeOverride({ id: 'node-b', baseUrl: 'http://b:11434', keepAlive: '5m' }, { up: true, kind: 'ollama' }, 'x'), { baseUrl: 'http://b:11434', keepAlive: '5m' });
+  assert.deepEqual(N.nodeOverride({ id: 'node-b', baseUrl: 'http://b:11434', keepAlive: '5m' }, { up: true, kind: 'ollama' }, 'x'), { baseUrl: 'http://b:11434', keepAlive: '5m', apiKey: '' });
   assert.equal(N.normalizeNodes({ ollamaNodes: [{ id: 'node-lm', baseUrl: 'http://10.0.0.5:1234', kind: 'lmstudio', draftModel: 'auto' }] })[1].kind, 'lmstudio');
   // ⚡ pick on an LM Studio node keeps the node's own model key
   const cat = [{ id: 'qwen3:14b', rank: 7 }, { id: 'qwen2.5-coder:7b', rank: 5 }];
@@ -324,6 +324,7 @@ test('the computer put to work comes first; another steps in only with the model
   assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('m'), b: { up: false } }, 'm').id, 'a');
   assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('x'), b: { up: false } }, 'm').id, 'b', 'not one without the model');
   assert.strictEqual(N.nextNode(nodes, { 'this-pc': up('x'), a: up('x'), b: up('m') }, 'm', new Set(['b'])), null);
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('x'), b: up('m') }, 'm', new Set(['b'])).id, 'b', 'given up this task: still not one without the model');
   // Switched off, removed or not set: as before.
   for (const o of [{ workOn: '' }, { workOn: 'gone' }, { ollamaNodes: [s.ollamaNodes[0], { ...s.ollamaNodes[1], enabled: false }] }]) {
     const m = N.normalizeNodes({ ...s, ...o });

@@ -103,9 +103,9 @@ function nodeHasModel(h, model) {
 function pickNode(nodes, health, model, exclude) {
   const skip = exclude || new Set();
   const enabled = nodes.filter((n) => n.enabled && !skip.has(n.id));
-  if (!enabled.length) return null;
   const healthy = enabled.filter((n) => health?.[n.id]?.up === true);
-  const work = workNode(enabled);
+  const work = workNode(nodes); // also when it failed this task: still no computer without the model
+  if (!enabled.length) return null;
   if (work) {
     // The computer put to work, else another that has the model. Never one without it: its
     // "model not found" would hide that the chosen computer is off.
@@ -237,7 +237,7 @@ function nodeOverride(node, health, model) {
     return { provider: 'openai-local', baseUrl: `${cleanUrl(node.baseUrl).replace(/\/v1$/, '')}/v1`, apiKey: '', model: key, keyEnv: node.keyEnv || 'STRATA_API_KEY', nodeCtx: Number(health?.maxContext) || undefined };
   }
   if (node.id === THIS_PC_ID) return null;
-  return { baseUrl: node.baseUrl, keepAlive: node.keepAlive };
+  return { baseUrl: node.baseUrl, keepAlive: node.keepAlive, apiKey: '' }; // a cloud provider's key left in the settings stays here
 }
 
 // A request that never reached a server, as opposed to a server that answered with an

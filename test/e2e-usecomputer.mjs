@@ -5,7 +5,9 @@
 //  2. it survives a restart and Settings → Save;
 //  3. the model menu lists Alien's models and switches between them;
 //  4. Alien gone: QWS says so and offers this PC; back again, it is used again;
-//  5. "Use this PC again" brings back the provider, address and model from before.
+//  5. a model that is not there ends the task with its error, not a loop;
+//  6. from a cloud provider: its API key does not go to Alien, and going back restores it;
+//  7. "Use this PC again" brings back the provider, address and model from before.
 // Run under a display: xvfb-run -a npm run test:e2e:usecomputer
 import { electron } from './launch.mjs';
 import http from 'node:http';
@@ -20,9 +22,11 @@ const fail = (msg) => {
 };
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-usecomputer-'));
 const chats = [];
+const keys = [];
 let gone = false;
 const alien = http.createServer((req, res) => {
   if (gone) return void req.socket.destroy();
+  if (req.headers.authorization) keys.push(req.headers.authorization);
   const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (req.url === '/api/version') return json({ version: '0.40.26' });
   if (req.url === '/api/tags') return json({ models: [{ name: 'zz-other:1b', size: 1e9 }, { name: 'qwen4:35b-a3b', size: 24e9 }] });
@@ -33,6 +37,10 @@ const alien = http.createServer((req, res) => {
     if (req.url !== '/api/chat') return json({});
     const b = JSON.parse(body);
     chats.push(b);
+    if (b.model === 'missing:1b') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      return res.end('{"error":"model \'missing:1b\' not found"}');
+    }
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
     res.end(`${JSON.stringify({ message: { role: 'assistant', content: 'Answer from Alien.' }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 50, eval_count: 5 })}\n`);
   });
@@ -117,13 +125,31 @@ try {
   await win.evaluate(() => [...document.querySelectorAll('#toasts button')].find((b) => b.textContent === 'Try again').click());
   await until(() => /Working on Alien/.test(document.querySelector('#sb-nodes').textContent) && !/can't be reached/.test(document.querySelector('#toasts').textContent), null, 'Alien back was not noticed');
 
-  // 5. back to this PC
+  // 5. a model Alien does not have
+  await win.evaluate(async () => { state.settings = await api.setSettings({ model: 'missing:1b' }); });
+  const tries = await say('with a model that is gone');
+  if (tries.length > 2) fail(`asked ${tries.length} times for a model that is not there`);
+  if (!(await win.evaluate(() => state.conv.display.some((d) => d.t === 'error' && /not found/.test(d.text))))) fail('the missing model\'s error was not shown');
+  await win.evaluate(async () => { state.settings = await api.setSettings({ model: 'zz-other:1b' }); });
+
+  // 7. back to this PC
   await win.evaluate(() => { openSettings(); selectSettingsPage('Ollama nodes'); });
   await row('Use this PC again');
   await until(() => document.querySelector('#model-name').textContent === 'local:7b', null, 'the old model did not come back');
   const s = await win.evaluate(() => api.getSettings());
   if (s.workOn || s.baseUrl !== DEAD || s.provider !== 'ollama' || s.workPrev) fail(`after going back: ${JSON.stringify([s.workOn, s.baseUrl, s.provider, s.workPrev])}`);
   if (await win.evaluate(() => document.querySelector('#s-model').value) !== 'local:7b') fail('the open form still holds Alien\'s model');
+
+  // 6. from a cloud provider
+  await win.evaluate(async () => {
+    state.settings = await api.setSettings({ provider: 'gemini', baseUrl: 'http://127.0.0.2:9/gemini', model: 'gemini-x', apiKey: 'cloud-secret' });
+    await useComputer(Nodes.normalizeNodes(state.settings).find((n) => n.name === 'Alien'), 'zz-other:1b');
+  });
+  if ((await say('from the cloud'))[0]?.model !== 'zz-other:1b') fail('Alien did not take over from the cloud provider');
+  if (keys.length) fail(`the cloud key went to Alien: ${keys[0]}`);
+  await win.evaluate(() => useThisPc());
+  const g = await win.evaluate(() => api.getSettings());
+  if (g.provider !== 'gemini' || g.model !== 'gemini-x' || g.apiKey !== 'cloud-secret' || g.baseUrl !== 'http://127.0.0.2:9/gemini') fail(`the cloud setup did not come back: ${g.provider} ${g.model} ${g.baseUrl}`);
 } catch (e) {
   fail(String(e).split('\n').slice(0, 2).join(' '));
 } finally {

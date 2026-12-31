@@ -1050,7 +1050,13 @@ async function saveSettingsFromUi() {
     .map((p) => [p.model, { in: Number(p.in) || 0, out: Number(p.out) || 0 }]));
   patch.ollamaNodes = nodesToSave();
   // The computer that did the work was removed or switched off here.
-  if (state.settings.workOn && !settingsNodes.some((n) => n.id === state.settings.workOn && n.enabled)) patch.workOn = '';
+  const { workOn, workPrev } = state.settings;
+  if (workOn && patch.provider !== 'ollama') Object.assign(patch, { workOn: '', workPrev: null });
+  else if (workOn && !settingsNodes.some((n) => n.id === workOn && n.enabled)) {
+    Object.assign(patch, { workOn: '', workPrev: null });
+    // Its model is no use here: what was used before comes back, unless the form says otherwise.
+    if (workPrev && ['provider', 'baseUrl', 'model'].every((k) => patch[k] === state.settings[k])) Object.assign(patch, { provider: workPrev.provider, baseUrl: workPrev.baseUrl, model: workPrev.model });
+  }
   state.settings = await api.setSettings(patch);
   // A different GPU plan changes what fits: re-read the specs with it, and predict afresh.
   if (`${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}` !== gpuWas) {
@@ -1231,10 +1237,13 @@ async function checkConnection() {
   const dot = $('#conn-dot');
   dot.className = 'dot';
   const ollama = state.settings.provider === 'ollama';
-  if (ollama && (await checkOtherComputers(dot))) return;
+  if (ollama && workingNode() && (await checkOtherComputers(dot))) return;
   try {
     const models = await api.listModels();
     const found = models.includes(state.settings.model);
+    // Not on this PC: another computer in the list may have it (asked only now: one that is off
+    // takes seconds to say so).
+    if (ollama && !found && (await checkOtherComputers(dot))) return;
     dot.className = `dot ${found || !models.length ? 'ok' : 'bad'}`;
     $('#btn-model').title = found || !models.length ? `Connected to ${state.settings.baseUrl}` : `Model "${state.settings.model}" not found on the server. Click to choose another.`;
     if (found) $('#toasts .toast[data-key="model"]')?.remove();
@@ -1255,6 +1264,7 @@ async function checkConnection() {
   } catch (e) {
     dot.className = 'dot bad';
     $('#btn-model').title = `Not connected: ${e.message}`;
+    if (ollama && (await checkOtherComputers(dot))) return;
     const tried = state.settings.baseUrl;
     if (ollama && !serverAnswered(e) && (await ollamaIsAtUsual(tried))) {
       if (state.settings.baseUrl !== tried) return; // changed meanwhile

@@ -75,6 +75,13 @@ function assignNodes(nodes, health, model, count, sameModel) {
   const same = sameModel || ((a, b) => a === b);
   const up = (nodes || []).filter((n) => n.enabled && health?.[n.id]?.up === true);
   if (!up.length) return null;
+  // One computer was put to work (v0.73): subtasks run there too, or on another with the model.
+  const work = nodes.find((n) => n.work && n.enabled);
+  if (work) {
+    const has = up.filter((n) => hasModel(health[n.id], model, same));
+    const pick = has.includes(work) ? work : has[0] || (up.includes(work) ? work : null);
+    return pick ? Array(count).fill(pick) : null;
+  }
   const pool = [...up.filter((n) => hasModel(health[n.id], model, same)), ...up.filter((n) => !hasModel(health[n.id], model, same))];
   return Array.from({ length: count }, (_, i) => pool[i % pool.length]);
 }
