@@ -64,8 +64,12 @@ function normalizeNodes(s) {
       ...(typeof n.draftModel === 'string' && n.draftModel.trim() ? { draftModel: n.draftModel.trim() } : {}),
       ...(Number(n.vramGB) > 0 ? { vramGB: Number(n.vramGB) } : {})
     }));
+  // The computer the user put to work (v0.73): it comes first wherever a node is chosen.
+  const work = s.workOn && remotes.find((n) => n.id === s.workOn && n.enabled);
+  if (work) work.work = true;
   return [thisPc, ...remotes];
 }
+const workNode = (nodes) => nodes.find((n) => n.work && n.enabled) || null;
 
 // Whether routing is in play at all: it is, unless the enabled set is exactly the implicit
 // "This PC" — then there is nothing to route and the app behaves exactly as it always did.
@@ -101,6 +105,12 @@ function pickNode(nodes, health, model, exclude) {
   const enabled = nodes.filter((n) => n.enabled && !skip.has(n.id));
   if (!enabled.length) return null;
   const healthy = enabled.filter((n) => health?.[n.id]?.up === true);
+  const work = workNode(enabled);
+  if (work) {
+    // The computer put to work, else another that has the model. Never one without it: its
+    // "model not found" would hide that the chosen computer is off.
+    return healthy.includes(work) && nodeHasModel(health[work.id], model) ? work : healthy.find((n) => nodeHasModel(health[n.id], model)) || work;
+  }
   return (
     healthy.find((n) => nodeHasModel(health[n.id], model)) ||
     healthy[0] ||
@@ -115,7 +125,7 @@ function nextNode(nodes, health, model, exclude) {
   const skip = exclude || new Set();
   const enabled = nodes.filter((n) => n.enabled && !skip.has(n.id) && health?.[n.id]?.up === true);
   if (!enabled.length) return null;
-  return enabled.find((n) => nodeHasModel(health[n.id], model)) || enabled[0];
+  return enabled.find((n) => nodeHasModel(health[n.id], model)) || (workNode(nodes) ? null : enabled[0]);
 }
 
 // When the current model has no catalog entry, a high-perf pick must still be a solidly
@@ -429,6 +439,6 @@ function crashAdvice(msg, model, runner = "Ollama's GPU runner") {
   return `${runner} crashed while running ${model} (${(/CUDA error[^.\n]*|illegal memory access[^.\n]*|GGML_ASSERT[^.\n]*|runner[^.\n]*/i.exec(t) || [t.slice(0, 80)])[0].trim()}). This is usually a model-server or GPU-driver bug that shows up when a model does not fit fully in VRAM: update the server (Ollama, LM Studio) and the GPU driver, lower "Context window" in Settings → Model, or run this model on another node.`;
 }
 
-const NodesExports = { isModelDamaged, damagedAdvice, isRunnerCrash, crashAdvice, THIS_PC_ID, REMOTE_KEEP_DEFAULT, nodeId, normalizeNodes, multiNode, sameModel, nodeHasModel, pickNode, nextNode, pickHighPerf, spillInfo, fitContext, kvBytesPerToken, predictFit, autoFitContext, minAgentCtx, AGENT_MIN_CTX, fittingAlternative, isMoE, looseModelKey, looseSame, lmModelFor, ttlSeconds, suggestDraft, nodeOverride, probeVerdict, PROBE_PROMPT, PROBE_TOOL_PROMPT, PROBE_TOOL, isConnectionError, summarize };
+const NodesExports = { isModelDamaged, damagedAdvice, isRunnerCrash, crashAdvice, THIS_PC_ID, REMOTE_KEEP_DEFAULT, nodeId, normalizeNodes, workNode, multiNode, sameModel, nodeHasModel, pickNode, nextNode, pickHighPerf, spillInfo, fitContext, kvBytesPerToken, predictFit, autoFitContext, minAgentCtx, AGENT_MIN_CTX, fittingAlternative, isMoE, looseModelKey, looseSame, lmModelFor, ttlSeconds, suggestDraft, nodeOverride, probeVerdict, PROBE_PROMPT, PROBE_TOOL_PROMPT, PROBE_TOOL, isConnectionError, summarize };
 if (typeof module !== 'undefined' && module.exports) module.exports = NodesExports;
 if (typeof window !== 'undefined') window.Nodes = NodesExports;

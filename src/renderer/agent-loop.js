@@ -2843,7 +2843,11 @@ async function runConversationInner(c) {
         // 5m default), so the node — not the global setting — decides how long its model stays.
         // An LM Studio node also gets its own model key, idle ttl and (optional) draft model.
         override = Nodes.nodeOverride(node, state.nodeHealth.byId[node.id], state.settings.model) || override;
+        const work = Nodes.workNode(nodes);
         if (lastNodeId && node.id !== lastNodeId) note(`Running on the ${node.name} node.`);
+        else if (!lastNodeId && work) {
+          if (node !== work) note(`${work.name} ${state.nodeHealth.byId[work.id]?.up ? `doesn't have ${state.settings.model}` : "can't be reached"} — running on ${node.name} for now.`);
+        }
         else if (!lastNodeId && node.id !== Nodes.THIS_PC_ID) {
           const thisH = state.nodeHealth.byId[Nodes.THIS_PC_ID];
           const thisOn = nodes.find((n) => n.id === Nodes.THIS_PC_ID)?.enabled;
@@ -4013,12 +4017,7 @@ async function compactConversation(c, { manual } = {}) {
   const before = contextUse(c).tokens;
   setActivity(c, 'Summarizing earlier messages');
   // Summarize on whichever node is reachable, so compaction doesn't die with a downed node.
-  let compactOverride;
-  if (state.settings.provider === 'ollama' && Nodes.multiNode(state.settings)) {
-    await refreshNodeHealth();
-    const n = Nodes.pickNode(Nodes.normalizeNodes(state.settings), state.nodeHealth.byId, state.settings.model);
-    if (n && n.id !== Nodes.THIS_PC_ID) compactOverride = { baseUrl: n.baseUrl, keepAlive: n.keepAlive };
-  }
+  const compactOverride = await everydayOverride();
   const res = await api.chatStream(`k${Date.now()}`, {
     override: compactOverride,
     messages: [

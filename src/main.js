@@ -44,6 +44,8 @@ const DEFAULT_SETTINGS = {
   maxSteps: 60, // how many tool rounds the agent may take before stopping
   maxResponseTokens: 4096, // cap on reply length for cloud providers (max_tokens); 0 = no cap
   keepAlive: '-1', // how long Ollama keeps the model loaded: -1 = forever, '5m', '0' = unload now
+  workOn: '', // node id of the computer that does the work ('' = this PC first, then the others in order) (v0.73)
+  workPrev: null, // { provider, baseUrl, model } from before, for "Use this PC again"
   ollamaNodes: [], // extra Ollama servers [{ id, name, baseUrl, enabled, keepAlive }]; "This PC" (baseUrl above) is implicit
   escalation: { failStreak: false, failStreakN: 2, bigPlan: false, bigPlanN: 5 }, // planner-handoff triggers, all off by default
   branchPerTask: false, // agent tasks that edit files start a qwen/<task> branch

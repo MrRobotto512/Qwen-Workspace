@@ -11,18 +11,32 @@ async function showModelMenu(anchor) {
     /* server not reachable */
   }
   const checks = state.settings.modelChecks || {};
+  // Other computers' models (v0.73): choosing one puts that computer to work.
+  await Promise.race([refreshNodeHealth(), new Promise((res) => setTimeout(res, 1500))]);
+  const work = workingNode();
   const items = models.slice(0, 14).map((id) => ({
     label: id,
     // Results of Settings → Ollama nodes → check models, for This PC.
     detail: checks[`this-pc|${id}`] ? (checks[`this-pc|${id}`].ok ? 'tool calls OK' : 'no reliable tool calls') : undefined,
-    checked: id === state.settings.model,
+    checked: !work && id === state.settings.model,
     onClick: async () => {
+      if (work) return useThisPc(id);
       state.settings = await api.setSettings({ model: id, modelPicked: true });
       applySettingsToUi();
       checkConnection();
       flash(`Model: ${id}`);
     }
   }));
+  for (const n of Nodes.normalizeNodes(state.settings).filter((x) => x.enabled && x.id !== Nodes.THIS_PC_ID)) {
+    const h = state.nodeHealth.byId[n.id];
+    if (items.length) items.push('-');
+    if (!h?.up) {
+      items.push({ label: `${n.name} can't be reached`, icon: 'alert', onClick: () => { openSettings(); selectSettingsPage('Ollama nodes'); } });
+      continue;
+    }
+    for (const id of (h.models || []).slice(0, 12)) items.push({ label: id, detail: `on ${n.name}`, icon: 'server', checked: work?.id === n.id && Nodes.sameModel(id, state.settings.model), onClick: () => useComputer(n, id) });
+  }
+  if (work) items.push({ label: 'Use this PC again', icon: 'undo', onClick: () => useThisPc() });
   if (items.length) items.push('-');
   items.push({ label: 'Models for this PC…', icon: 'cpu', onClick: () => openModels('standard') });
   items.push({ label: 'Long context (YaRN)…', icon: 'book', onClick: () => openModels('long') });

@@ -1127,7 +1127,7 @@ function renderConvModel() {
   if (!label) return;
   // When the conversation has priced cloud spend, show it next to the model name.
   const { total, priced } = Costs.costUSD(state.conv?.spend, state.settings?.prices);
-  label.textContent = convModelLabel(state.conv) + (priced && total > 0 ? ` · ${Costs.formatUSD(total)}` : '');
+  label.textContent = (conversationOverride(state.conv) ? convModelLabel(state.conv) : modelWithPlace(convModelLabel(state.conv))) + (priced && total > 0 ? ` · ${Costs.formatUSD(total)}` : '');
 }
 
 // Record one cloud response's tokens: on the conversation (for its badge) and on the
@@ -1185,7 +1185,7 @@ async function showConvModelMenu(anchor) {
   const ch = c.modelChoice || 'default';
   const items = [{
     label: state.settings.model || '(no model set)',
-    desc: `Default · ${state.settings.provider}`,
+    desc: `Default · ${workingNode() ? workingNode().name : state.settings.provider}`,
     icon: 'cpu',
     checked: ch === 'default',
     onClick: () => setConvModel(c, 'default')
@@ -2017,7 +2017,7 @@ function closeQuick() {
 // ===================================================================
 function applySettingsToUi() {
   const s = state.settings;
-  $('#model-name').textContent = s.model || 'no model';
+  $('#model-name').textContent = modelWithPlace(s.model || 'no model');
   renderConvModel();
   editor?.updateOptions({ fontSize: Number(s.fontSize) || 14 });
   reviewEditor?.updateOptions({ fontSize: Number(s.fontSize) || 14 });
@@ -2061,9 +2061,60 @@ function syncNodeRouting() {
   renderNodeStatus();
 }
 
+// ---------- which computer does the work (v0.73) ----------
+// The remote computer the user put to work, or null: this PC, or a cloud provider.
+function workingNode() {
+  return state.settings?.provider === 'ollama' ? Nodes.workNode(Nodes.normalizeNodes(state.settings)) : null;
+}
+// "qwen4:35b-a3b · Alien" while Alien does the work; without the place when another computer
+// has to step in because Alien lacks that model.
+function modelWithPlace(model) {
+  const w = workingNode();
+  const h = w && state.nodeHealth.byId[w.id];
+  return w && !(h?.up && !Nodes.nodeHasModel(h, state.settings.model)) ? `${model} · ${w.name}` : model;
+}
+// Where a request outside a task (a commit message, a summary) runs: the same computer a task
+// would use. Undefined for this PC and for cloud providers.
+async function everydayOverride() {
+  if (state.settings.provider !== 'ollama' || !Nodes.multiNode(state.settings)) return undefined;
+  await refreshNodeHealth();
+  const n = Nodes.pickNode(Nodes.normalizeNodes(state.settings), state.nodeHealth.byId, state.settings.model);
+  return (n && Nodes.nodeOverride(n, state.nodeHealth.byId[n.id], state.settings.model)) || undefined;
+}
+
+// Put a remote computer to work with one of its models. What was used before is kept for
+// "Use this PC again"; this PC stays a node, so it can still help.
+async function useComputer(node, model) {
+  const s = state.settings;
+  const patch = { workOn: node.id, model, modelPicked: true };
+  if (!workingNode()) patch.workPrev = { provider: s.provider, baseUrl: s.baseUrl, model: s.model };
+  if (s.provider !== 'ollama') Object.assign(patch, { provider: 'ollama', baseUrl: PROVIDERS.ollama.baseUrl });
+  state.settings = await api.setSettings(patch);
+  await workChanged(`${node.name} does the work now, with ${model}. Your files and commands stay on this PC.`);
+}
+async function useThisPc(model) {
+  const prev = state.settings.workPrev;
+  const back = model ? { model } : prev ? { provider: prev.provider, baseUrl: prev.baseUrl, model: prev.model } : {};
+  state.settings = await api.setSettings({ workOn: '', workPrev: null, ...back });
+  await workChanged(`Back to ${state.settings.model || 'no model'}${state.settings.provider === 'ollama' ? ' on this PC' : ''}`);
+}
+async function workChanged(text) {
+  $('#toasts .toast[data-key="model"]')?.remove();
+  if (!$('#settings-modal').classList.contains('hidden')) { // the open form would save the old values back
+    $('#s-provider').value = state.settings.provider;
+    $('#s-baseUrl').value = state.settings.baseUrl;
+    $('#s-model').value = state.settings.model;
+    renderProviderHelp();
+  }
+  applySettingsToUi();
+  flash(text);
+  await checkConnection();
+}
+
 function renderNodeStatus() {
   const pill = $('#sb-nodes');
   if (!pill) return;
+  if (state.settings) $('#model-name').textContent = modelWithPlace(state.settings.model || 'no model');
   const s = state.settings;
   const on = s?.provider === 'ollama' && Nodes.multiNode(s);
   pill.classList.toggle('hidden', !on);
@@ -2071,6 +2122,13 @@ function renderNodeStatus() {
   const sum = Nodes.summarize(Nodes.normalizeNodes(s), state.nodeHealth.byId);
   pill.classList.toggle('bad', sum.up < sum.total);
   pill.lastChild.textContent = `Nodes ${sum.up}/${sum.total}`;
+  const w = workingNode();
+  if (w) {
+    const down = state.nodeHealth.byId[w.id]?.up === false;
+    pill.classList.toggle('bad', down); // this PC without Ollama is no fault while another does the work
+    pill.lastChild.textContent = down ? `${w.name} can't be reached` : `Working on ${w.name}`;
+    if (state.nodeHealth.byId[w.id]) $('#conn-dot').className = `dot ${down ? 'bad' : 'ok'}`;
+  }
   pill.title = `Ollama nodes (click for settings)\n${sum.detail}`;
 }
 

@@ -114,6 +114,7 @@ ${status.output}`);
 
 async function generateCommitMessage(diff, porcelain) {
   const res = await api.chatStream(`commit${Date.now()}`, {
+    override: await everydayOverride(),
     messages: [
       { role: 'system', content: 'You write Conventional Commits messages. Reply with only the commit message: a subject line "type(scope): summary" under 72 chars (types: feat, fix, docs, refactor, test, chore, build), optionally a blank line and a short body of what changed and why. No backticks, no preamble.' },
       { role: 'user', content: `Write a commit message for these staged changes.
@@ -396,6 +397,7 @@ function renderGitBar() {
 async function draftText(system, user, fallback) {
   try {
     const res = await api.chatStream(`draft${Date.now()}`, {
+      override: await everydayOverride(),
       messages: [{ role: 'system', content: system }, { role: 'user', content: user }]
     });
     const out = res.ok ? stripThink(res.content || '').replace(/^```[\w]*\n?|```$/g, '').trim() : '';

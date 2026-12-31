@@ -314,3 +314,20 @@ test('v0.60: a node keeps its GPU memory set by hand', () => {
   assert.strictEqual(ns.find((n) => n.id === 'alien').vramGB, 23.5);
   assert.ok(!('vramGB' in ns.find((n) => n.id === 'hero')));
 });
+
+test('the computer put to work comes first; another steps in only with the model (v0.73)', () => {
+  const s = { baseUrl: 'http://localhost:11434', workOn: 'b', ollamaNodes: [{ id: 'a', baseUrl: 'http://a:11434' }, { id: 'b', baseUrl: 'http://b:11434' }] };
+  const nodes = N.normalizeNodes(s);
+  const up = (...models) => ({ up: true, models });
+  assert.strictEqual(N.workNode(nodes).id, 'b');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('m'), a: up('m'), b: up('m') }, 'm').id, 'b');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('m'), b: { up: false } }, 'm').id, 'a');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('x'), b: { up: false } }, 'm').id, 'b', 'not one without the model');
+  assert.strictEqual(N.nextNode(nodes, { 'this-pc': up('x'), a: up('x'), b: up('m') }, 'm', new Set(['b'])), null);
+  // Switched off, removed or not set: as before.
+  for (const o of [{ workOn: '' }, { workOn: 'gone' }, { ollamaNodes: [s.ollamaNodes[0], { ...s.ollamaNodes[1], enabled: false }] }]) {
+    const m = N.normalizeNodes({ ...s, ...o });
+    assert.strictEqual(N.workNode(m), null);
+    assert.strictEqual(N.pickNode(m, { 'this-pc': up('x'), a: up('m'), b: up('m') }, 'none').id, 'this-pc');
+  }
+});
