@@ -143,40 +143,36 @@ function userNamedFiles(c) {
   return Escalation.namedFiles(Honesty.userWords(c.history, { max: 6, clip: 4000 }));
 }
 
-function turnReminder(c) {
-  const lines = [];
+function reminderParts(c) {
+  const parts = {};
   const named = userNamedFiles(c);
-  if (named.length) lines.push(`Files the user named: ${named.join(', ')} — create and edit exactly these names; do not put the work in other files instead.`);
+  if (named.length) parts.named = `Files the user named: ${named.join(', ')} — create and edit exactly these names; do not put the work in other files instead.`;
   if (c.todos?.length) {
-    lines.push(`Plan (update it with todo_write as you go):\n${todoLines(c.todos)}`);
+    parts.plan = `Plan (update it with todo_write as you go):\n${todoLines(c.todos)}`;
     // The planner's detailed instructions for the step being worked on, and its overview, come
-    // from the conversation's state on every request, so compaction can't lose them.
+    // from the conversation's state, so compaction can't lose them.
     const cur = c.todos.find((t) => t.status === 'in_progress') || c.todos.find((t) => t.status === 'pending');
-    if (c.planOverview && cur) lines.push(`The planner's approach (follow it):\n${c.planOverview.slice(0, 1500)}`);
-    if (cur?.details) lines.push(`Current step: ${cur.content}\nHow to do it (from the plan):\n${cur.details}`);
+    if (c.planOverview && cur) parts.approach = `The planner's approach (follow it):\n${c.planOverview.slice(0, 1500)}`;
+    if (cur?.details) parts.step = `Current step: ${cur.content}\nHow to do it (from the plan):\n${cur.details}`;
   }
   if (state.active && c === state.conv) {
     const sel = editor.getSelection();
-    lines.push(`Open in the editor: ${state.active}${sel && !sel.isEmpty() ? ` (lines ${sel.startLineNumber}-${sel.endLineNumber} selected)` : ''}`);
+    parts.editor = `Open in the editor: ${state.active}${sel && !sel.isEmpty() ? ` (lines ${sel.startLineNumber}-${sel.endLineNumber} selected)` : ''}`;
   }
   if (c.changes.size) {
-    lines.push(`Files changed in this conversation: ${[...c.changes].map(([p, ch]) => `${p} (${ch.deleted ? 'deleted' : ch.original === null ? 'created' : `+${ch.added} -${ch.removed}`})`).join(', ')}`);
+    parts.changes = `Files changed in this conversation: ${[...c.changes].map(([p, ch]) => `${p} (${ch.deleted ? 'deleted' : ch.original === null ? 'created' : `+${ch.added} -${ch.removed}`})`).join(', ')}`;
   }
-  return lines.join('\n');
+  return parts;
 }
 
-// The messages for one model request: fixed system prompt, stored history, and the turn's
-// reminder appended to the newest message (user or tool result).
-function requestMessages(c) {
+// The messages for one model request: fixed system prompt and the stored history, each message
+// with the reminder it first went out with (Reminders.stamp, before the request).
+// `blind`: this step's model cannot see images (it would refuse the whole request).
+function requestMessages(c, { blind = false } = {}) {
   // Only the latest message with screenshots keeps them: every request re-sends the history,
   // and re-encoding old screenshots each step is slow on a local vision model.
   const lastImg = c.history.map((m) => !!m.images?.length).lastIndexOf(true);
-  const msgs = c.history.map((m, i) => (m.images?.length && i !== lastImg ? { role: m.role, content: `${m.content}\n[A screenshot was attached here earlier.]` } : m));
-  const reminder = turnReminder(c);
-  const last = msgs[msgs.length - 1];
-  if (reminder && last && last.role !== 'assistant') {
-    msgs[msgs.length - 1] = { ...last, content: `${last.content}\n\n<system-reminder>\n${reminder}\n</system-reminder>` };
-  }
+  const msgs = c.history.map((m, i) => Reminders.withReminder(m.images?.length && (blind || i !== lastImg) ? { role: m.role, content: `${m.content}\n${blind ? '[A picture was attached here, which you cannot see. Do not guess what it shows: check with a test or read the code.]' : '[A screenshot was attached here earlier.]'}`, reminder: m.reminder } : m));
   return [{ role: 'system', content: systemPrompt(c) }, ...msgs];
 }
 
@@ -207,6 +203,14 @@ async function allowCommandPrefix(prefix) {
 // Whether the model answering this conversation looks vision-capable (by its name).
 function modelSeesImages(c) {
   const model = String(conversationOverride(c)?.model || c.model || state.settings.model || '');
+  return !c.noImages?.has(model) && modelNameSees(model); // it may have refused pictures despite its name
+}
+// Known not to see pictures (an unknown name is not: see BLIND_MODEL).
+function modelIsBlind(model) {
+  const known = state.cloudCatalog?.[model];
+  return known ? !known.vision : BLIND_MODEL.test(model) && !VISION_MODEL.test(model);
+}
+function modelNameSees(model) {
   // OpenRouter and Groq say (or their catalog implies) what each model takes as input.
   const known = state.cloudCatalog?.[model];
   if (known) return !!known.vision;
@@ -427,7 +431,7 @@ async function resolveCloud(conn) {
 // One cloud request outside the task loop, walking the ladder on busy/unavailable answers.
 // The result carries `model`: the one that actually answered (for the cost meter).
 async function cloudChat(c, kind, payload) {
-  const base = payload.override || mainCloudConn();
+  const base = payload.override || mainCloudConn() || (await everydayOverride()); // goal checks, lessons, skills
   for (let attempt = 0; attempt < 6; attempt++) {
     const r = await resolveCloud(base);
     if (!r.conn && base) {
@@ -2201,12 +2205,12 @@ function suggestPlannerForPlan(c, fileCount) {
 // The high-performance pick, health-checked now: the node's strongest catalog model that
 // outranks `currentModel`, as a free per-request override, or null. runConversation wraps it
 // with its per-task cache and dead-node state; escalation lessons use it directly at task end.
-async function pickHighPerfTarget(currentModel) {
+async function pickHighPerfTarget(currentModel, { vision = false } = {}) {
   const nodes = Nodes.normalizeNodes(state.settings).filter((n) => n.enabled && n.highPerf);
   if (!nodes.length) return null;
   const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   const health = Object.fromEntries(results.map((r) => [r.id, r]));
-  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG]);
+  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG], (m) => !vision || !modelIsBlind(m));
   if (!pick) return null;
   return {
     nodeId: pick.node.id,
@@ -2551,6 +2555,8 @@ async function runConversationInner(c) {
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
   const nodeRetried = new Set(); // Ollama nodes that already got one retry after not answering
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
+  const workKey = () => `${state.settings.workOn || ''}|${state.settings.model}`;
+  let nodeFor = workKey(); // what lastNodeId was chosen for: another computer or model picked mid-task chooses again
   let lastNodeId = c.pinNodeId || null; // which node the previous step ran on (a subagent starts on its assigned one)
   let capBlocked = false; // the user declined to pass the monthly budget; stay local this task
   let architectNext = false; // the next step is the architect's turn (after an accepted plan)
@@ -2591,8 +2597,11 @@ async function runConversationInner(c) {
   // The health check is cached for 30s so a takeover doesn't re-probe nodes every turn.
   const localHeavyOverride = async () => {
     if (localHeavyDead) return null;
-    if (Date.now() - lhCache.at > 30_000) {
-      lhCache = { at: Date.now(), pick: await pickHighPerfTarget(conversationOverride(c)?.model || state.settings.model) };
+    // A conversation with pictures that its model can see is not handed to one that cannot.
+    // Not once the node drives the task: it would lose it to the paid planner over one screenshot.
+    const vision = !localTakeover && modelSeesImages(c) && c.history.some((m) => m.images?.length);
+    if (Date.now() - lhCache.at > 30_000 || lhCache.vision !== vision) {
+      lhCache = { at: Date.now(), vision, pick: await pickHighPerfTarget(conversationOverride(c)?.model || state.settings.model, { vision }) };
     }
     // ⚡ on the same PC as the everyday model: every handoff swaps two models on one GPU (a field
     // report shows 7–18 s reloads each way). Say so once, with the better setups.
@@ -2697,7 +2706,10 @@ async function runConversationInner(c) {
         } else if (localTakeover) {
           // The node vanished or lost its strong model mid-takeover; the planner inherits.
           localTakeover = false;
-          if (plannerReady()) heavyTakeover = true;
+          if (plannerReady()) {
+            heavyTakeover = true;
+            note(`The high-performance node has no suitable model any more — ${heavyLabel()} drives the rest of this task.`);
+          }
         }
       }
       if (!esc && !cloudDead && !capBlocked && (heavyTakeover || escalateNext)) {
@@ -2833,7 +2845,7 @@ async function runConversationInner(c) {
     if (!override && state.settings.provider === 'ollama' && Nodes.multiNode(state.settings)) {
       await refreshNodeHealth();
       const nodes = Nodes.normalizeNodes(state.settings);
-      if (lastNodeId && !deadNodes.has(lastNodeId)) {
+      if (lastNodeId && !deadNodes.has(lastNodeId) && nodeFor === workKey()) {
         const prev = nodes.find((n) => n.id === lastNodeId && n.enabled);
         if (prev && state.nodeHealth.byId[lastNodeId]?.up !== false) node = prev;
       }
@@ -2843,7 +2855,11 @@ async function runConversationInner(c) {
         // 5m default), so the node — not the global setting — decides how long its model stays.
         // An LM Studio node also gets its own model key, idle ttl and (optional) draft model.
         override = Nodes.nodeOverride(node, state.nodeHealth.byId[node.id], state.settings.model) || override;
+        const work = Nodes.workNode(nodes);
         if (lastNodeId && node.id !== lastNodeId) note(`Running on the ${node.name} node.`);
+        else if (!lastNodeId && work) {
+          if (node !== work) note(`${work.name} ${state.nodeHealth.byId[work.id]?.up ? `doesn't have ${state.settings.model}` : "can't be reached"} — running on ${node.name} for now.`);
+        }
         else if (!lastNodeId && node.id !== Nodes.THIS_PC_ID) {
           const thisH = state.nodeHealth.byId[Nodes.THIS_PC_ID];
           const thisOn = nodes.find((n) => n.id === Nodes.THIS_PC_ID)?.enabled;
@@ -2853,6 +2869,7 @@ async function runConversationInner(c) {
           else if (thisOn) note(`This PC's node doesn't have ${state.settings.model} ready — running on ${node.name}.`);
         }
         lastNodeId = node.id;
+        nodeFor = workKey();
       }
     }
     // Cloud ladder: a Gemini/Claude step runs on the best model of its family not resting after
@@ -2926,10 +2943,27 @@ async function runConversationInner(c) {
     let loopCaught = false;
     // Live progress: phase, tokens so far, speed and a clock, refreshed every second, so a slow
     // local step reads as busy instead of stuck (a handoff label stays until the first token).
-    let reqMessages = requestMessages(c);
+    Reminders.stamp(c.history, reminderParts(c));
     const stepModel = override?.model || state.settings.model;
-    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), model: stepModel, spill: spillSeen.get(stepModel) };
+    // Pictures go to a model that refused them never again, and not to a stand-in (a handed-off
+    // step, a plan) known not to see: the request would fail as a whole. With `node` it is the
+    // everyday model, maybe under that server's own name for it.
+    const blind = !!c.noImages?.has(stepModel) || (!node && stepModel !== (conversationOverride(c)?.model || state.settings.model) && modelIsBlind(stepModel));
+    let reqMessages = requestMessages(c, { blind });
+    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), readRate: c.readRates?.[stepModel], model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
+    // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
+    // calling it reading. (Asked before the request goes out, and never waited for long.)
+    if ((override?.provider || state.settings.provider) === 'ollama') {
+      const ps = await Promise.race([api.ollamaPs(override?.baseUrl || state.settings.baseUrl).catch(() => null), new Promise((r) => setTimeout(() => r(null), 700))]);
+      if (Array.isArray(ps)) prog.loading = !ps.some((x) => Nodes.sameModel(x.name, stepModel));
+      if (c.stopRequested) {
+        view.finish(false);
+        dropEmptyTurn();
+        c.chatId = null;
+        return false;
+      }
+    }
     const paintProgress = () => {
       const line = Progress.statusLine(prog, Date.now());
       setActivity(c, handoff && !prog.firstAt ? `${handoff} · ${line}` : line);
@@ -2947,7 +2981,9 @@ async function runConversationInner(c) {
         if (cuFit.tokens >= cuFit.window * ToolBudget.PRUNE_AT) pruneOldResults(c, cuFit.window); // the window just shrank: prune now
         const cuNow2 = contextUse(c);
         if (cuNow2.tokens >= cuNow2.window * COMPACT_AT) await compactConversation(c);
-        reqMessages = requestMessages(c);
+        Reminders.unstamp(c.history); // what pruning or summarizing just removed is said again
+        Reminders.stamp(c.history, reminderParts(c));
+        reqMessages = requestMessages(c, { blind });
         prog.promptTokens = Progress.estimateTokens(reqMessages);
       }
     }
@@ -3023,6 +3059,10 @@ async function runConversationInner(c) {
             firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, ms: Date.now() - prog.startedAt
           })
       : { ok: false, error: String(res.error || '').slice(0, 400) });
+    if (res.ok && res.usage?.promptMs > 0 && res.usage.cachedTokens != null) { // without that count the speed would be far too high
+      const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
+      if (read >= 300) (c.readRates ||= {})[stepModel] = read / (res.usage.promptMs / 1000);
+    }
     if (res.redacted) DebugLog.add(c, 'notice', { text: `hid ${res.redacted} secret${res.redacted === 1 ? '' : 's'} (API keys, tokens, passwords) from the cloud model` });
     if (loopCaught) {
       // Not the user's Stop: the loop watch aborted a model thinking in circles. Push it to act,
@@ -3079,6 +3119,15 @@ async function runConversationInner(c) {
         note(heavyOverride() && !capBlocked && !cloudDead
           ? `The high-performance node stopped answering — escalations go to ${heavyLabel()} for the rest of this task.`
           : 'The high-performance node stopped answering — continuing on the default model.');
+        continue;
+      }
+      // The model cannot take pictures after all: the same step again without them, once per model.
+      if (/multimodal|image input|support(s)? (image|vision)|does not support images/i.test(res.error) && reqMessages.some((m) => m.images?.length) && !c.noImages?.has(stepModel)) {
+        dropEmptyTurn();
+        (c.noImages ||= new Set()).add(stepModel);
+        note(`${stepModel} can't read pictures — trying again without them.`);
+        if (esc && !heavyTakeover && !localTakeover) escalateNext = true;
+        repeatHelper();
         continue;
       }
       // The planner (or the ⚡ node, while planning) cannot be reached: go on without it, for a
@@ -3265,7 +3314,7 @@ async function runConversationInner(c) {
           giveUpHelper('is busy');
           continue;
         }
-        if (override) {
+        if (override && !node) { // `node`: the everyday model on another computer is no cloud helper, its error is shown
           cloudDead = true;
           if (pickStep) pickDead = true;
           releaseHelper();
@@ -3934,6 +3983,7 @@ function pruneOldResults(c, size) {
     return false;
   }
   c.history.splice(0, c.history.length, ...p.messages);
+  Reminders.dropBefore(c.history, from);
   c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
   c.pruneMark = { tokens: contextUse(c).tokens, window: size };
   DebugLog.add(c, 'notice', { text: `shortened ${p.pruned} old tool result${p.pruned === 1 ? '' : 's'} (~${Math.round(p.saved / 3.5).toLocaleString()} tokens) instead of summarizing` });
@@ -3944,7 +3994,7 @@ const KEEP_TAIL = 0.35; // share of the window kept as recent, unsummarized turn
 
 function estimateTokens(messages) {
   let chars = 0;
-  for (const m of messages) chars += (m.content || '').length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 12;
+  for (const m of messages) chars += (m.content || '').length + Reminders.length(m) + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0) + 12;
   return Math.ceil(chars / 3.5);
 }
 
@@ -4013,12 +4063,7 @@ async function compactConversation(c, { manual } = {}) {
   const before = contextUse(c).tokens;
   setActivity(c, 'Summarizing earlier messages');
   // Summarize on whichever node is reachable, so compaction doesn't die with a downed node.
-  let compactOverride;
-  if (state.settings.provider === 'ollama' && Nodes.multiNode(state.settings)) {
-    await refreshNodeHealth();
-    const n = Nodes.pickNode(Nodes.normalizeNodes(state.settings), state.nodeHealth.byId, state.settings.model);
-    if (n && n.id !== Nodes.THIS_PC_ID) compactOverride = { baseUrl: n.baseUrl, keepAlive: n.keepAlive };
-  }
+  const compactOverride = await everydayOverride();
   const res = await api.chatStream(`k${Date.now()}`, {
     override: compactOverride,
     messages: [

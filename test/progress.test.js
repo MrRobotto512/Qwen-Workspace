@@ -22,6 +22,7 @@ test('statusLine: reading the prompt, then thinking with speed, slow hint only w
   const t0 = 1_000_000;
   assert.equal(P.statusLine({ startedAt: t0, tokens: 0, phase: 'prompt', promptTokens: 5291, model: 'qwen3:14b' }, t0 + 102_000), 'Reading the prompt (~5.3K tokens) (qwen3:14b) · 1:42');
   const thinking = { startedAt: t0, firstAt: t0 + 60_000, tokens: 400, phase: 'thinking' };
+  assert.equal(P.statusLine({ startedAt: t0, tokens: 0, phase: 'prompt', promptTokens: 5291, model: 'qwen4:35b', loading: true }, t0 + 5_000), 'Loading the model, then reading the prompt (~5.3K tokens) (qwen4:35b) · 0:05');
   assert.equal(P.statusLine(thinking, t0 + 160_000), 'Thinking · ~400 tokens · 4.0 tok/s · 2:40');
   assert.equal(P.statusLine({ ...thinking, spill: { pct: 69 } }, t0 + 160_000), 'Thinking · ~400 tokens · 4.0 tok/s · slow: the model is partly on the CPU · 2:40');
   assert.equal(P.statusLine({ startedAt: t0, firstAt: t0 + 1000, tokens: 300, phase: 'writing' }, t0 + 11_000), 'Writing · ~300 tokens · 30 tok/s · 0:11');
@@ -75,4 +76,13 @@ test('isMoE spots mixture-of-experts models from model_info', () => {
   assert.equal(N.isMoE({ 'general.architecture': 'qwen3moe', 'qwen3moe.expert_count': 128, 'qwen3moe.expert_used_count': 8 }), true);
   assert.equal(N.isMoE({ 'general.architecture': 'qwen3', 'qwen3.block_count': 40 }), false);
   assert.equal(N.isMoE(null), false);
+});
+
+test('statusLine: past the time reading can take, a silent step is probably writing a tool call', () => {
+  // The field report: 8,445 tokens at 530 tokens a second, then 115 s of silence for a 654-line file.
+  const p = { startedAt: 0, tokens: 0, phase: 'prompt', promptTokens: 8445, model: 'qwen4:35b-a3b', readRate: 530 };
+  assert.match(P.statusLine(p, 15_000), /^Reading the prompt/);
+  assert.match(P.statusLine(p, 64_000), /^Probably writing a file or another tool call .* · 1:04$/);
+  assert.match(P.statusLine({ ...p, readRate: undefined }, 64_000), /^Reading the prompt/, 'no earlier step to go by');
+  assert.match(P.statusLine({ ...p, loading: true }, 64_000), /^Loading the model/);
 });

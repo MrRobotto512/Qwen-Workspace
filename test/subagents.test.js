@@ -76,3 +76,13 @@ test('formatResults shows the tier and any fallback note', () => {
   assert.match(out, /Subtask 1 \(on claude-opus on planner, strong\)/);
   assert.match(out, /Subtask 2 \(on home\): x\nStatus: finished \(no strong model is set up\)/);
 });
+
+test('subtasks run on the computer put to work, or on another that has the model (v0.73)', () => {
+  const S2 = require('../src/renderer/subagents.js');
+  const nodes = [{ id: 'this-pc', enabled: true }, { id: 'b', enabled: true, work: true }];
+  const ids = (h) => S2.assignNodes(nodes, h, 'm', 2)?.map((n) => n.id) ?? null;
+  const up = (...models) => ({ up: true, models });
+  assert.deepStrictEqual(ids({ 'this-pc': up('m'), b: up('m') }), ['b', 'b']);
+  assert.deepStrictEqual(ids({ 'this-pc': up('m'), b: { up: false } }), ['this-pc', 'this-pc']);
+  assert.strictEqual(ids({ 'this-pc': up('x'), b: { up: false } }), null);
+});

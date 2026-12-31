@@ -385,6 +385,7 @@ function renderNodesSettings() {
     if (!isThis && (h?.up || h?.kind === 'openai') && kindOf(h.kind) !== kindOf(n.kind)) n.kind = kindOf(h.kind); // detected on the last health check
     const lm = n.kind === 'lmstudio';
     const oa = n.kind === 'openai';
+    const doesWork = !isThis && workingNode()?.id === n.id;
     const status = !n.enabled ? 'off' : h ? (h.up ? 'ready' : 'error') : 'connecting';
     const draftText = !lm ? '' : !n.draftModel ? '' : n.draftModel === 'auto'
       ? ` · draft: auto${h?.lmModels ? ` (${Nodes.suggestDraft(Nodes.lmModelFor(formModel(), h.models, n.model) || '', h.lmModels) || 'none fits'})` : ''}`
@@ -394,7 +395,7 @@ function renderNodesSettings() {
       text: (isThis ? `${n.baseUrl} — URL and keep-alive come from the Model section` : `${lm ? 'LM Studio · ' : oa ? `${h?.server || 'OpenAI-compatible'} · ` : ''}${n.baseUrl}${n.keepAlive && !oa ? ` · keep ${n.keepAlive}` : ''}`)
         + (oa && h?.up ? ` · ${(h.models || []).join(', ')}${h.maxContext ? ` · context ${Math.round(h.maxContext / 1024)}K` : ''}` : '')
         + (oa && Strata.parallelNote(h) ? ` · ${Strata.parallelNote(h)}` : '')
-        + (n.highPerf ? ' · high performance' : '') + draftText
+        + (doesWork ? ' · does the work' : '') + (n.highPerf ? ' · high performance' : '') + draftText
         + (!lm && !oa && tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).length ? ` · tuned: ${tunedOn(isThis ? state.settings.baseUrl : n.baseUrl).join(', ')}` : '')
         + (!lm && !oa && state.settings.nodeKvType?.[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)] ? ` · KV cache ${state.settings.nodeKvType[CacheKeep.serverKey(isThis ? state.settings.baseUrl : n.baseUrl)]}` : '')
     });
@@ -490,6 +491,12 @@ function renderNodesSettings() {
           title: 'Tune for speed: time one of this node\'s models with different load settings (draft decoding, one card or all, bigger prompt batches) and keep the fastest. Same model, same window.',
           onclick: (e) => pickSpeedTune(n, sub, e.currentTarget)
         }, iconEl('wand')),
+      isThis ? null : el('button', {
+        class: `ghost work-btn${doesWork ? ' on' : ''}`,
+        text: doesWork ? 'Use this PC again' : 'Use this computer',
+        title: doesWork ? 'Run the model on this PC again, as before.' : 'Send all model work to this computer. Your files stay here and commands run here.',
+        onclick: (e) => (doesWork ? useThisPc().then(renderNodesSettings) : pickWorkModel(n, sub, e.currentTarget))
+      }),
       test,
       el('label', { class: 'toggle', title: 'Use this node' },
         el('input', { type: 'checkbox', checked: n.enabled, onchange: (e) => { n.enabled = e.target.checked; } })),
@@ -518,6 +525,33 @@ async function pickDraftModel(n, anchor) {
 
 // Per-model tool-call check: pick one of the node's models; the result shows on the row and is
 // remembered (settings.modelChecks) so the model menu can flag models that can't call tools.
+// "Use this computer": one of its models, then everything runs there (useComputer, app.js).
+async function pickWorkModel(n, sub, anchor) {
+  const r = anchor.getBoundingClientRect();
+  sub.textContent = 'Listing models…';
+  const [h] = await api.nodesCheck([{ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }]).catch(() => []);
+  if (!h?.up || !h.models?.length) {
+    sub.classList.add('bad');
+    sub.textContent = h?.up ? `No models on ${n.name} yet: download one there first` : `Not reachable: ${h?.error || 'no answer'} (Test says what to do)`;
+    return;
+  }
+  state.nodeHealth.byId[n.id] = h;
+  if (['lmstudio', 'openai'].includes(h.kind)) n.kind = h.kind;
+  sub.textContent = `Pick the model ${n.name} should run`;
+  // Best for agent work first, as far as the catalog knows them.
+  const rank = (m) => catalogEntryFor(m)?.rank ?? -1;
+  showMenu(r.left - 120, r.bottom + 4, [...h.models].sort((a, b) => rank(b) - rank(a)).slice(0, 16).map((model) => ({
+    label: model, icon: 'server', checked: Nodes.sameModel(model, state.settings.model),
+    onClick: async () => {
+      n.enabled = true;
+      // The list as it is in the dialog: the computer may have been added a moment ago.
+      state.settings = await api.setSettings({ ollamaNodes: nodesToSave() });
+      await useComputer(n, model);
+      renderNodesSettings();
+    }
+  })));
+}
+
 async function checkNodeModels(n, sub, anchor) {
   const url = n.id === Nodes.THIS_PC_ID ? ($('#s-baseUrl').value.trim() || n.baseUrl) : n.baseUrl;
   sub.textContent = 'Listing models…';
@@ -771,7 +805,7 @@ function pushNode(baseUrl, name, health) {
   $('#node-new-name').value = '';
   $('#node-new-url').value = '';
   $('#node-new-keep').value = '';
-  out.textContent = health?.up && health.error ? `Added. ${health.error}` : health?.kind === 'openai' && !health.up ? 'Added. It asks for a key: name its variable in the row above, then Test. Save to keep it.' : health?.up ? `Added: ${health.models.length} model${health.models.length === 1 ? '' : 's'} there. Save to keep it.` : 'Added. Save to keep it.';
+  out.textContent = health?.up && health.error ? `Added. ${health.error}` : health?.kind === 'openai' && !health.up ? 'Added. It asks for a key: name its variable in the row above, then Test. Save to keep it.' : health?.up ? `Added: ${health.models.length} model${health.models.length === 1 ? '' : 's'} there. Save to keep it, or click "Use this computer" to work on it.` : 'Added. Save to keep it.';
   renderNodesSettings();
   return true;
 }
@@ -940,6 +974,19 @@ function openSettings() {
   $('#settings-modal').classList.remove('hidden');
 }
 
+// The dialog's node list as it is saved.
+function nodesToSave() {
+  // Nodes: remotes are saved as entered; "This PC" only remembers its enabled flag (its URL
+  // and keep-alive live in the plain settings). A pristine setup saves [] so nothing changes.
+  const thisPc = settingsNodes.find((n) => n.id === Nodes.THIS_PC_ID);
+  const remotes = settingsNodes
+    .filter((n) => n.id !== Nodes.THIS_PC_ID)
+    .map((n) => ({ id: n.id, name: n.name, baseUrl: n.baseUrl, enabled: n.enabled, highPerf: !!n.highPerf, keepAlive: n.keepAlive, vramGB: Number(n.vramGB) > 0 ? Number(n.vramGB) : undefined, kind: ['lmstudio', 'openai'].includes(n.kind) ? n.kind : undefined, keyEnv: n.kind === 'openai' && Strata.keyEnvName(n.keyEnv) ? n.keyEnv : undefined, model: n.model || undefined, draftModel: n.draftModel || undefined }));
+  return remotes.length || (thisPc && (!thisPc.enabled || thisPc.highPerf))
+    ? [{ id: Nodes.THIS_PC_ID, enabled: !thisPc || thisPc.enabled, highPerf: !!thisPc?.highPerf }, ...remotes]
+    : [];
+}
+
 async function saveSettingsFromUi() {
   if (adding) await adding.catch(() => {}); // a computer being looked up belongs to this save
   const gpuWas = `${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}`;
@@ -1001,15 +1048,17 @@ async function saveSettingsFromUi() {
   patch.prices = Object.fromEntries(settingsPrices
     .filter((p) => p.model)
     .map((p) => [p.model, { in: Number(p.in) || 0, out: Number(p.out) || 0 }]));
-  // Nodes: remotes are saved as entered; "This PC" only remembers its enabled flag (its URL
-  // and keep-alive live in the plain settings). A pristine setup saves [] so nothing changes.
-  const thisPc = settingsNodes.find((n) => n.id === Nodes.THIS_PC_ID);
-  const remotes = settingsNodes
-    .filter((n) => n.id !== Nodes.THIS_PC_ID)
-    .map((n) => ({ id: n.id, name: n.name, baseUrl: n.baseUrl, enabled: n.enabled, highPerf: !!n.highPerf, keepAlive: n.keepAlive, vramGB: Number(n.vramGB) > 0 ? Number(n.vramGB) : undefined, kind: ['lmstudio', 'openai'].includes(n.kind) ? n.kind : undefined, keyEnv: n.kind === 'openai' && Strata.keyEnvName(n.keyEnv) ? n.keyEnv : undefined, model: n.model || undefined, draftModel: n.draftModel || undefined }));
-  patch.ollamaNodes = remotes.length || (thisPc && (!thisPc.enabled || thisPc.highPerf))
-    ? [{ id: Nodes.THIS_PC_ID, enabled: !thisPc || thisPc.enabled, highPerf: !!thisPc?.highPerf }, ...remotes]
-    : [];
+  patch.ollamaNodes = nodesToSave();
+  // The computer that did the work was removed or switched off here.
+  const { workOn, workPrev } = state.settings;
+  if (workOn && patch.provider !== 'ollama') Object.assign(patch, { workOn: '', workPrev: null });
+  else if (workOn && !settingsNodes.some((n) => n.id === workOn && n.enabled)) {
+    Object.assign(patch, { workOn: '', workPrev: null });
+    // Its model is no use here: what was used before comes back, unless the form says otherwise.
+    if (workPrev && ['provider', 'baseUrl', 'model'].every((k) => patch[k] === state.settings[k])) Object.assign(patch, { provider: workPrev.provider, baseUrl: workPrev.baseUrl, model: workPrev.model });
+  }
+  // A window lowered for that computer's cards goes with it, unless it was changed in the form.
+  if (workOn && patch.workOn === '' && patch.contextLength === Number(state.settings.contextLength)) Object.assign(patch, fullWindow());
   state.settings = await api.setSettings(patch);
   // A different GPU plan changes what fits: re-read the specs with it, and predict afresh.
   if (`${state.settings.gpuUse || 'all'}|${state.settings.gpuCustomGB || 0}` !== gpuWas) {
@@ -1148,13 +1197,55 @@ async function useUsualOllama(tried) {
   return true;
 }
 
+// With other computers in use (v0.73), the one a task would run on is what counts: this PC then
+// needs neither Ollama nor the model. True when that settled the check.
+async function checkOtherComputers(dot) {
+  if (!Nodes.multiNode(state.settings)) return false;
+  const { model } = state.settings;
+  await refreshNodeHealth(true);
+  if (model !== state.settings.model) return true; // changed meanwhile: that change checks again
+  const nodes = Nodes.normalizeNodes(state.settings);
+  const work = workingNode();
+  const n = Nodes.pickNode(nodes, state.nodeHealth.byId, model);
+  const h = n && state.nodeHealth.byId[n.id];
+  if (n && n.id !== Nodes.THIS_PC_ID && Nodes.nodeHasModel(h, model)) {
+    dot.className = 'dot ok';
+    $('#btn-model').title = `${model} runs on ${n.name}`;
+    $('#toasts .toast[data-key="model"]')?.remove();
+    state.modelInfo = null; // read from this PC's Ollama only
+    return true;
+  }
+  if (!work || n?.id === Nodes.THIS_PC_ID) return false;
+  dot.className = 'dot bad';
+  const up = h?.up;
+  $('#btn-model').title = up ? `${work.name} doesn't have ${model}` : `${work.name} can't be reached`;
+  if (!tailnet && !up) await loadTailnet();
+  const why = up ? `${work.name} does the work, but it doesn't have ${model}. Pick one of its models from the model menu.`
+    : Tailnet.help({ name: work.name, error: h?.error, peer: Tailnet.peerOfUrl(work.baseUrl, tailnet?.peers), kind: work.kind, port: Number(new URL(work.baseUrl).port) || 80 }).text;
+  warnOnce(`work:${work.id}:${up ? model : 'down'}`, () => toast({
+    key: 'model',
+    icon: 'alert',
+    text: [el('b', { text: up ? 'That model is not there. ' : `${work.name} can't be reached. ` }), why],
+    actions: [
+      { label: 'Use this PC', onClick: () => useThisPc() },
+      up ? { label: 'Choose a model', primary: true, onClick: () => showModelMenu($('#btn-model')) }
+        : { label: 'Try again', primary: true, onClick: () => { state.warned.delete(`work:${work.id}:down`); checkConnection(); } }
+    ]
+  }));
+  return true;
+}
+
 async function checkConnection() {
   const dot = $('#conn-dot');
   dot.className = 'dot';
   const ollama = state.settings.provider === 'ollama';
+  if (ollama && workingNode() && (await checkOtherComputers(dot))) return;
   try {
     const models = await api.listModels();
     const found = models.includes(state.settings.model);
+    // Not on this PC: another computer in the list may have it (asked only now: one that is off
+    // takes seconds to say so).
+    if (ollama && !found && (await checkOtherComputers(dot))) return;
     dot.className = `dot ${found || !models.length ? 'ok' : 'bad'}`;
     $('#btn-model').title = found || !models.length ? `Connected to ${state.settings.baseUrl}` : `Model "${state.settings.model}" not found on the server. Click to choose another.`;
     if (found) $('#toasts .toast[data-key="model"]')?.remove();
@@ -1175,6 +1266,7 @@ async function checkConnection() {
   } catch (e) {
     dot.className = 'dot bad';
     $('#btn-model').title = `Not connected: ${e.message}`;
+    if (ollama && (await checkOtherComputers(dot))) return;
     const tried = state.settings.baseUrl;
     if (ollama && !serverAnswered(e) && (await ollamaIsAtUsual(tried))) {
       if (state.settings.baseUrl !== tried) return; // changed meanwhile
@@ -1192,6 +1284,7 @@ async function checkConnection() {
         text: [el('b', { text: "Can't reach Ollama." }), ' Qwen runs on this PC through Ollama. Install it, or start it if it is already installed.'],
         actions: [
           { label: 'Retry', onClick: checkConnection },
+          { label: 'Use another computer', onClick: () => { openSettings(); selectSettingsPage('Ollama nodes'); } },
           { label: 'Get Ollama', primary: true, onClick: () => api.openExternal('https://ollama.com/download') }
         ]
       }));

@@ -224,7 +224,8 @@
       <div class="hint">The context window is how much of the conversation Qwen can see. 32768 suits agent mode; lower it if Ollama runs out of GPU memory. To go past 32K, use a long-context (YaRN) build from Models for this PC.</div>
 
       <div class="section-title">Ollama nodes</div>
-      <div class="hint">Run requests on more than one PC. Each node is an Ollama server reachable by URL (e.g. a second PC on your network); requests go to the first node that is online and has the model, and a task moves to the next node if one stops answering. "This PC" is the connection from the Model section. No node is used unless it is enabled here. The ⚡ toggle marks a node as high-performance: when Qwen gets stuck, the stuck step runs there on the strongest model that node has installed, and the cloud planner is only used if that doesn't rescue the task.</div>
+      <div class="hint"><b>To let another computer run the model while you work here:</b> add it below and click <b>Use this computer</b>. Your files stay on this PC and the agent's commands run here; the other computer only does the thinking. It has to be on, with its model server running.</div>
+      <div class="hint">Without that, work goes to the first computer in the list that is online and has the model, and moves on if one stops answering. The checkbox says whether a computer may be used at all. ⚡ marks a high-performance computer: when Qwen gets stuck, the stuck step runs there on its strongest model, before any cloud planner.</div>
       <div id="nodes-list"></div>
       <div id="node-help" class="hidden"></div>
       <div id="tailnet-list"></div>
@@ -574,6 +575,7 @@
   <script src="costs.js"></script>
   <script src="providers.js"></script>
   <script src="cachekeep.js"></script>
+  <script src="reminders.js"></script>
   <script src="toolbudget.js"></script>
   <script src="filestate.js"></script>
   <script src="tools.js"></script>

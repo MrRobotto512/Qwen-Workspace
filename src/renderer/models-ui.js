@@ -11,18 +11,38 @@ async function showModelMenu(anchor) {
     /* server not reachable */
   }
   const checks = state.settings.modelChecks || {};
+  // Other computers' models (v0.73): choosing one puts that computer to work.
+  // Each is asked on its own, so one that is off does not hide the others, and also while a cloud
+  // provider is in use (refreshNodeHealth then checks nothing).
+  const others = Nodes.normalizeNodes(state.settings).filter((x) => x.enabled && x.id !== Nodes.THIS_PC_ID);
+  await Promise.race([
+    Promise.all(others.map((n) => api.nodesCheck([{ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }]).then(([h]) => { if (h) state.nodeHealth.byId[n.id] = h; }).catch(() => {}))),
+    new Promise((res) => setTimeout(res, 1500))
+  ]);
+  const work = workingNode();
   const items = models.slice(0, 14).map((id) => ({
     label: id,
     // Results of Settings → Ollama nodes → check models, for This PC.
     detail: checks[`this-pc|${id}`] ? (checks[`this-pc|${id}`].ok ? 'tool calls OK' : 'no reliable tool calls') : undefined,
-    checked: id === state.settings.model,
+    checked: !work && id === state.settings.model,
     onClick: async () => {
+      if (work) return useThisPc(id);
       state.settings = await api.setSettings({ model: id, modelPicked: true });
       applySettingsToUi();
       checkConnection();
       flash(`Model: ${id}`);
     }
   }));
+  for (const n of others) {
+    const h = state.nodeHealth.byId[n.id];
+    if (items.length) items.push('-');
+    if (!h?.up) {
+      items.push({ label: h ? `${n.name} can't be reached` : `${n.name} has not answered yet`, icon: 'alert', onClick: () => { openSettings(); selectSettingsPage('Ollama nodes'); } });
+      continue;
+    }
+    for (const id of (h.models || []).slice(0, 12)) items.push({ label: id, detail: `on ${n.name}`, icon: 'server', checked: work?.id === n.id && Nodes.sameModel(id, state.settings.model), onClick: () => useComputer(n, id) });
+  }
+  if (work) items.push({ label: 'Use this PC again', icon: 'undo', onClick: () => useThisPc() });
   if (items.length) items.push('-');
   items.push({ label: 'Models for this PC…', icon: 'cpu', onClick: () => openModels('standard') });
   items.push({ label: 'Long context (YaRN)…', icon: 'book', onClick: () => openModels('long') });
@@ -412,7 +432,7 @@ async function downloadModel(m) {
 
 async function useModel(m) {
   const base = state.tags?.base || 'http://localhost:11434';
-  const patch = { provider: 'ollama', baseUrl: `${base}/v1`, model: m.id, modelPicked: true };
+  const patch = { provider: 'ollama', baseUrl: `${base}/v1`, model: m.id, modelPicked: true, workOn: '', workPrev: null, ...(workingNode() ? fullWindow() : {}) }; // this PC does the work from now on
   if (m.ctx) patch.contextLength = m.ctx;
   state.settings = await api.setSettings(patch);
   applySettingsToUi();

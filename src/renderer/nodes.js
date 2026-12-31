@@ -64,8 +64,12 @@ function normalizeNodes(s) {
       ...(typeof n.draftModel === 'string' && n.draftModel.trim() ? { draftModel: n.draftModel.trim() } : {}),
       ...(Number(n.vramGB) > 0 ? { vramGB: Number(n.vramGB) } : {})
     }));
+  // The computer the user put to work (v0.73): it comes first wherever a node is chosen.
+  const work = s.workOn && remotes.find((n) => n.id === s.workOn && n.enabled);
+  if (work) work.work = true;
   return [thisPc, ...remotes];
 }
+const workNode = (nodes) => nodes.find((n) => n.work && n.enabled) || null;
 
 // Whether routing is in play at all: it is, unless the enabled set is exactly the implicit
 // "This PC" — then there is nothing to route and the app behaves exactly as it always did.
@@ -99,8 +103,14 @@ function nodeHasModel(h, model) {
 function pickNode(nodes, health, model, exclude) {
   const skip = exclude || new Set();
   const enabled = nodes.filter((n) => n.enabled && !skip.has(n.id));
-  if (!enabled.length) return null;
   const healthy = enabled.filter((n) => health?.[n.id]?.up === true);
+  const work = workNode(nodes); // also when it failed this task: still no computer without the model
+  if (!enabled.length) return null;
+  if (work) {
+    // The computer put to work, else another that has the model. Never one without it: its
+    // "model not found" would hide that the chosen computer is off.
+    return healthy.includes(work) && nodeHasModel(health[work.id], model) ? work : healthy.find((n) => nodeHasModel(health[n.id], model)) || work;
+  }
   return (
     healthy.find((n) => nodeHasModel(health[n.id], model)) ||
     healthy[0] ||
@@ -115,7 +125,7 @@ function nextNode(nodes, health, model, exclude) {
   const skip = exclude || new Set();
   const enabled = nodes.filter((n) => n.enabled && !skip.has(n.id) && health?.[n.id]?.up === true);
   if (!enabled.length) return null;
-  return enabled.find((n) => nodeHasModel(health[n.id], model)) || enabled[0];
+  return enabled.find((n) => nodeHasModel(health[n.id], model)) || (workNode(nodes) ? null : enabled[0]);
 }
 
 // When the current model has no catalog entry, a high-perf pick must still be a solidly
@@ -126,7 +136,12 @@ const HIGH_PERF_FLOOR = 5.9;
 // outranks the model currently running the task. This is the free escalation tier: when Qwen
 // gets stuck, the next step runs here before any money goes to the cloud planner. `catalog`
 // is MODEL_CATALOG (passed in so this stays pure for tests).
-function pickHighPerf(nodes, health, currentModel, catalog) {
+// Swapping models on the computer that already runs the current one costs a minute of loading and
+// everything it has read, so there only a clearly better model counts (a field report: Qwen4
+// handed a step to Qwen3-Coder, ranked 0.1 higher). `usable(model)`: an extra test, for a step
+// with screenshots that the model can see them.
+const SWAP_GAIN = 0.5;
+function pickHighPerf(nodes, health, currentModel, catalog, usable = () => true) {
   const cat = catalog || [];
   // A Strata entry matches by prefix: "qwen3.8-flash-next-iq2_xs" is "qwen3.8-flash-next".
   const entryFor = (id) => cat.find((m) => sameModel(m.id, id)) || cat.find((m) => looseSame(m.id, id))
@@ -140,7 +155,8 @@ function pickHighPerf(nodes, health, currentModel, catalog) {
     if (!h || h.up !== true) continue;
     for (const m of h.models || []) {
       const e = entryFor(m);
-      if (!e || e.rank <= floor) continue;
+      if (!e || e.rank <= floor || !usable(m)) continue;
+      if (typeof curRank === 'number' && e.rank < curRank + SWAP_GAIN && nodeHasModel(h, currentModel)) continue;
       if (!best || e.rank > best.rank) best = { node: n, model: ['lmstudio', 'openai'].includes(h.kind) ? m : e.id, rank: e.rank, kind: h.kind || 'ollama' };
     }
   }
@@ -227,7 +243,7 @@ function nodeOverride(node, health, model) {
     return { provider: 'openai-local', baseUrl: `${cleanUrl(node.baseUrl).replace(/\/v1$/, '')}/v1`, apiKey: '', model: key, keyEnv: node.keyEnv || 'STRATA_API_KEY', nodeCtx: Number(health?.maxContext) || undefined };
   }
   if (node.id === THIS_PC_ID) return null;
-  return { baseUrl: node.baseUrl, keepAlive: node.keepAlive };
+  return { baseUrl: node.baseUrl, keepAlive: node.keepAlive, apiKey: '' }; // a cloud provider's key left in the settings stays here
 }
 
 // A request that never reached a server, as opposed to a server that answered with an
@@ -429,6 +445,6 @@ function crashAdvice(msg, model, runner = "Ollama's GPU runner") {
   return `${runner} crashed while running ${model} (${(/CUDA error[^.\n]*|illegal memory access[^.\n]*|GGML_ASSERT[^.\n]*|runner[^.\n]*/i.exec(t) || [t.slice(0, 80)])[0].trim()}). This is usually a model-server or GPU-driver bug that shows up when a model does not fit fully in VRAM: update the server (Ollama, LM Studio) and the GPU driver, lower "Context window" in Settings → Model, or run this model on another node.`;
 }
 
-const NodesExports = { isModelDamaged, damagedAdvice, isRunnerCrash, crashAdvice, THIS_PC_ID, REMOTE_KEEP_DEFAULT, nodeId, normalizeNodes, multiNode, sameModel, nodeHasModel, pickNode, nextNode, pickHighPerf, spillInfo, fitContext, kvBytesPerToken, predictFit, autoFitContext, minAgentCtx, AGENT_MIN_CTX, fittingAlternative, isMoE, looseModelKey, looseSame, lmModelFor, ttlSeconds, suggestDraft, nodeOverride, probeVerdict, PROBE_PROMPT, PROBE_TOOL_PROMPT, PROBE_TOOL, isConnectionError, summarize };
+const NodesExports = { isModelDamaged, damagedAdvice, isRunnerCrash, crashAdvice, THIS_PC_ID, REMOTE_KEEP_DEFAULT, nodeId, normalizeNodes, workNode, multiNode, sameModel, nodeHasModel, pickNode, nextNode, pickHighPerf, spillInfo, fitContext, kvBytesPerToken, predictFit, autoFitContext, minAgentCtx, AGENT_MIN_CTX, fittingAlternative, isMoE, looseModelKey, looseSame, lmModelFor, ttlSeconds, suggestDraft, nodeOverride, probeVerdict, PROBE_PROMPT, PROBE_TOOL_PROMPT, PROBE_TOOL, isConnectionError, summarize };
 if (typeof module !== 'undefined' && module.exports) module.exports = NodesExports;
 if (typeof window !== 'undefined') window.Nodes = NodesExports;

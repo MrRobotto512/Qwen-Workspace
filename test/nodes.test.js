@@ -247,7 +247,7 @@ test('LM Studio nodes: loose model names, ttl, draft pick, and the per-request o
   assert.deepEqual(N.nodeOverride(node, h, 'qwen3:14b'), { provider: 'lmstudio', baseUrl: 'http://10.0.0.5:1234/v1', apiKey: '', model: 'qwen/qwen3-14b', ttl: 300, draftModel: 'qwen/qwen3-1.7b' });
   assert.equal(N.nodeOverride({ ...node, draftModel: 'missing/model' }, h, 'qwen3:14b').draftModel, undefined, 'a draft model the node does not have is dropped');
   assert.equal(N.nodeOverride({ id: 'this-pc', baseUrl: 'http://localhost:11434' }, { up: true, kind: 'ollama' }, 'x'), null);
-  assert.deepEqual(N.nodeOverride({ id: 'node-b', baseUrl: 'http://b:11434', keepAlive: '5m' }, { up: true, kind: 'ollama' }, 'x'), { baseUrl: 'http://b:11434', keepAlive: '5m' });
+  assert.deepEqual(N.nodeOverride({ id: 'node-b', baseUrl: 'http://b:11434', keepAlive: '5m' }, { up: true, kind: 'ollama' }, 'x'), { baseUrl: 'http://b:11434', keepAlive: '5m', apiKey: '' });
   assert.equal(N.normalizeNodes({ ollamaNodes: [{ id: 'node-lm', baseUrl: 'http://10.0.0.5:1234', kind: 'lmstudio', draftModel: 'auto' }] })[1].kind, 'lmstudio');
   // ⚡ pick on an LM Studio node keeps the node's own model key
   const cat = [{ id: 'qwen3:14b', rank: 7 }, { id: 'qwen2.5-coder:7b', rank: 5 }];
@@ -313,4 +313,32 @@ test('v0.60: a node keeps its GPU memory set by hand', () => {
   const ns = N.normalizeNodes(s);
   assert.strictEqual(ns.find((n) => n.id === 'alien').vramGB, 23.5);
   assert.ok(!('vramGB' in ns.find((n) => n.id === 'hero')));
+});
+
+test('the computer put to work comes first; another steps in only with the model (v0.73)', () => {
+  const s = { baseUrl: 'http://localhost:11434', workOn: 'b', ollamaNodes: [{ id: 'a', baseUrl: 'http://a:11434' }, { id: 'b', baseUrl: 'http://b:11434' }] };
+  const nodes = N.normalizeNodes(s);
+  const up = (...models) => ({ up: true, models });
+  assert.strictEqual(N.workNode(nodes).id, 'b');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('m'), a: up('m'), b: up('m') }, 'm').id, 'b');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('m'), b: { up: false } }, 'm').id, 'a');
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('x'), b: { up: false } }, 'm').id, 'b', 'not one without the model');
+  assert.strictEqual(N.nextNode(nodes, { 'this-pc': up('x'), a: up('x'), b: up('m') }, 'm', new Set(['b'])), null);
+  assert.strictEqual(N.pickNode(nodes, { 'this-pc': up('x'), a: up('x'), b: up('m') }, 'm', new Set(['b'])).id, 'b', 'given up this task: still not one without the model');
+  // Switched off, removed or not set: as before.
+  for (const o of [{ workOn: '' }, { workOn: 'gone' }, { ollamaNodes: [s.ollamaNodes[0], { ...s.ollamaNodes[1], enabled: false }] }]) {
+    const m = N.normalizeNodes({ ...s, ...o });
+    assert.strictEqual(N.workNode(m), null);
+    assert.strictEqual(N.pickNode(m, { 'this-pc': up('x'), a: up('m'), b: up('m') }, 'none').id, 'this-pc');
+  }
+});
+
+test('pickHighPerf: no swap on the same computer for a small gain, and none to a blind model when pictures matter (v0.74)', () => {
+  const cat = [{ id: 'qwen4:35b-a3b', rank: 9.9 }, { id: 'qwen3-coder:30b', rank: 10 }, { id: 'big:70b', rank: 11 }];
+  const nodes = [{ id: 'a', enabled: true, highPerf: true }];
+  const h = (...models) => ({ a: { up: true, models } });
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen4:35b-a3b', 'qwen3-coder:30b'), 'qwen4:35b-a3b', cat), null);
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen4:35b-a3b', 'big:70b'), 'qwen4:35b-a3b', cat).model, 'big:70b');
+  assert.strictEqual(N.pickHighPerf(nodes, h('qwen3-coder:30b'), 'qwen4:35b-a3b', cat).model, 'qwen3-coder:30b', 'another computer: nothing is unloaded');
+  assert.strictEqual(N.pickHighPerf(nodes, h('big:70b'), 'qwen4:35b-a3b', cat, (m) => m !== 'big:70b'), null);
 });
