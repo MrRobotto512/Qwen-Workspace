@@ -75,7 +75,10 @@ const pastedImages = [];
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 6 * 1024 * 1024;
 // Model names that see images — a hint only; the model itself has the final word.
-const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma3|gemma4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|qwen4|mistral-small3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama4/i;
+// Models known to read text only. Between the two lists a name says nothing: such a model gets
+// the pictures, and gets the step again without them if it refuses.
+const BLIND_MODEL = /coder|codestral|devstral|starcoder|deepseek|granite|(?:^|\/)(?:qwen2(?:\.5)?|qwen3|llama-?3(?:\.[13])?|phi-?[34]|gpt-oss)(?=[-:_]|$)/i;
+const VISION_MODEL = /(?:^|[-_.:/])(?:vl|vision)\b|llava|gemma-?3|gemma-?4|minicpm-v|moondream|bakllava|qwen2\.5vl|qwen3-vl|qwen3\.[5-9]|qwen4|mistral-small-?3|claude|gpt-4o|gpt-4\.1|gpt-5|gemini|pixtral|llama-?4/i;
 
 // ===================================================================
 // Boot

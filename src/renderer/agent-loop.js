@@ -205,6 +205,11 @@ function modelSeesImages(c) {
   const model = String(conversationOverride(c)?.model || c.model || state.settings.model || '');
   return !c.noImages?.has(model) && modelNameSees(model); // it may have refused pictures despite its name
 }
+// Known not to see pictures (an unknown name is not: see BLIND_MODEL).
+function modelIsBlind(model) {
+  const known = state.cloudCatalog?.[model];
+  return known ? !known.vision : BLIND_MODEL.test(model) && !VISION_MODEL.test(model);
+}
 function modelNameSees(model) {
   // OpenRouter and Groq say (or their catalog implies) what each model takes as input.
   const known = state.cloudCatalog?.[model];
@@ -2205,7 +2210,7 @@ async function pickHighPerfTarget(currentModel, { vision = false } = {}) {
   if (!nodes.length) return null;
   const results = await api.nodesCheck(nodes.map((n) => ({ id: n.id, baseUrl: n.baseUrl, keyEnv: n.keyEnv }))).catch(() => []);
   const health = Object.fromEntries(results.map((r) => [r.id, r]));
-  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG], (m) => !vision || modelNameSees(m));
+  const pick = Nodes.pickHighPerf(nodes, health, currentModel, [...KNOWN_MODELS, ...Strata.CATALOG], (m) => !vision || !modelIsBlind(m));
   if (!pick) return null;
   return {
     nodeId: pick.node.id,
@@ -2593,7 +2598,8 @@ async function runConversationInner(c) {
   const localHeavyOverride = async () => {
     if (localHeavyDead) return null;
     // A conversation with pictures that its model can see is not handed to one that cannot.
-    const vision = modelSeesImages(c) && c.history.some((m) => m.images?.length);
+    // Not once the node drives the task: it would lose it to the paid planner over one screenshot.
+    const vision = !localTakeover && modelSeesImages(c) && c.history.some((m) => m.images?.length);
     if (Date.now() - lhCache.at > 30_000 || lhCache.vision !== vision) {
       lhCache = { at: Date.now(), vision, pick: await pickHighPerfTarget(conversationOverride(c)?.model || state.settings.model, { vision }) };
     }
@@ -2700,7 +2706,10 @@ async function runConversationInner(c) {
         } else if (localTakeover) {
           // The node vanished or lost its strong model mid-takeover; the planner inherits.
           localTakeover = false;
-          if (plannerReady()) heavyTakeover = true;
+          if (plannerReady()) {
+            heavyTakeover = true;
+            note(`The high-performance node has no suitable model any more — ${heavyLabel()} drives the rest of this task.`);
+          }
         }
       }
       if (!esc && !cloudDead && !capBlocked && (heavyTakeover || escalateNext)) {
@@ -2937,8 +2946,9 @@ async function runConversationInner(c) {
     Reminders.stamp(c.history, reminderParts(c));
     const stepModel = override?.model || state.settings.model;
     // Pictures go to a model that refused them never again, and not to a stand-in (a handed-off
-    // step, a plan) whose name says it cannot see: the request would fail as a whole.
-    const blind = !!c.noImages?.has(stepModel) || (stepModel !== (conversationOverride(c)?.model || state.settings.model) && !modelNameSees(stepModel));
+    // step, a plan) known not to see: the request would fail as a whole. With `node` it is the
+    // everyday model, maybe under that server's own name for it.
+    const blind = !!c.noImages?.has(stepModel) || (!node && stepModel !== (conversationOverride(c)?.model || state.settings.model) && modelIsBlind(stepModel));
     let reqMessages = requestMessages(c, { blind });
     const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), readRate: c.readRates?.[stepModel], model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
@@ -3049,7 +3059,7 @@ async function runConversationInner(c) {
             firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, ms: Date.now() - prog.startedAt
           })
       : { ok: false, error: String(res.error || '').slice(0, 400) });
-    if (res.ok && res.usage?.promptMs > 0) {
+    if (res.ok && res.usage?.promptMs > 0 && res.usage.cachedTokens != null) { // without that count the speed would be far too high
       const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
       if (read >= 300) (c.readRates ||= {})[stepModel] = read / (res.usage.promptMs / 1000);
     }
