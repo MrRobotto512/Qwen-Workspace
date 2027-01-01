@@ -58,3 +58,10 @@ test('black metal and a draw call for every part', () => {
   scene[1].info.render.calls = 300;
   assert.ok(!/metallic|draw calls:/.test(S.report(S.inspect(scene)).text));
 });
+
+test('colors that were painted over with white', () => {
+  const painted = (v, n) => Array.from({ length: n }, (_, i) => mesh({ name: `m${i}`, material: { vertexColors: true, color: { r: 1, g: 1, b: 1 } }, geometry: { ...geo(), attributes: { ...geo().attributes, color: { count: 3, itemSize: 3, array: Array.from({ length: 9 }, () => v) } } } }));
+  const tinted = mesh({ material: { vertexColors: true, color: { r: 0.3, g: 0.5, b: 0.2 } }, geometry: painted(0.97, 1)[0].geometry });
+  assert.match(S.report(S.inspect(page([{ isLight: true }, ...painted(0.97, 8), ...painted(0.4, 4), tinted]))).text, /8 of 12 meshes with vertexColors have only white[^]*it has to multiply/);
+  assert.ok(!/only white/.test(S.report(S.inspect(page([{ isLight: true }, ...painted(0.97, 3), ...painted(0.4, 20)]))).text));
+});

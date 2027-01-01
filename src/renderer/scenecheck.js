@@ -15,7 +15,7 @@ function inspect(seen) {
   const scenes = (seen || []).filter((x) => x && x.isScene);
   const renderer = (seen || []).filter((x) => x && x.info && x.domElement).pop();
   if (!scenes.length || !renderer) return null;
-  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0, metal: [], groups: 0, spare: 0 };
+  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0, metal: [], white: [], painted: 0, groups: 0, spare: 0 };
   const label = (o) => o.name || (o.geometry && o.geometry.name) || (o.parent && !o.parent.isScene && o.parent.name) || '';
   const add = (list, o) => { list.push(label(o)); };
   for (const scene of scenes) {
@@ -49,6 +49,16 @@ function inspect(seen) {
           if (share > out.lostShare) { out.lostShare = share; out.lostTop = Math.max(...gone.map((x) => x.materialIndex)); out.lostMats = o.material.length; }
         }
       }
+      // Colors painted on the vertices that all came out white: the page looks unpainted.
+      const col = g.attributes.color;
+      if (col && col.count && mats.some((m) => m && m.vertexColors && !m.map && !(m.color && Math.min(m.color.r, m.color.g, m.color.b) < 0.8))) {
+        out.painted++;
+        const size = col.itemSize || 3;
+        const skip = Math.max(1, Math.floor(col.count / 60)) * size;
+        let white = true;
+        for (let i = 0; i + 2 < col.array.length && white; i += skip) white = Math.min(col.array[i], col.array[i + 1], col.array[i + 2]) > (col.normalized ? 225 : 0.88);
+        if (white) add(out.white, o);
+      }
       const nor = g.attributes.normal;
       if (!o.isInstancedMesh && nor && nor.count > 2 && mats.every((m) => m && m.side === 0) && o.matrixWorld.elements[5] > 0) {
         let all = true;
@@ -65,7 +75,7 @@ function inspect(seen) {
     });
   }
   const pack = (l) => ({ n: l.length, names: [...new Set(l.filter(Boolean))].slice(0, 6) });
-  for (const k of ['metal', 'lost', 'down', 'noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
+  for (const k of ['white', 'metal', 'lost', 'down', 'noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
   return out;
 }
 const CHECK = `(${inspect.toString()})(window.__qwsSeen)`;
@@ -87,6 +97,7 @@ function report(s) {
   if (s.single.n >= 5) hints.push(`${num(s.single.n)} InstancedMesh have room for one copy only${list(s.single)}: the third argument of new THREE.InstancedMesh(geometry, material, count) is the most copies it can ever hold. Collect the placements first, then create each mesh with their number.`);
   if (s.empty.n) hints.push(`${p(s.empty.n, 'InstancedMesh has', 'InstancedMesh have')} count 0 and show${s.empty.n === 1 ? 's' : ''} nothing${list(s.empty)}${s.empty.n > 3 ? '. Fine for levels of detail that are not in use, else nothing was placed' : ''}.`);
   if (s.metal.n) hints.push(`${p(s.metal.n, 'mesh has', 'meshes have')} a metallic material (metalness 0.6 or more) and nothing to reflect${list(s.metal)}: metal shows only reflections, so it looks black. Set scene.environment, for example new THREE.PMREMGenerator(renderer).fromScene(skyScene).texture, or lower the metalness to about 0.2.`);
+  if (s.white.n >= 4 && s.white.n >= s.painted * 0.3) hints.push(`${num(s.white.n)} of ${num(s.painted)} meshes with vertexColors have only white in their color attribute${list(s.white)}, so they show white or grey. Something sets every color to white after the parts were colored, for example a paint(geometry, 0xffffff, jitter) that overwrites: it has to multiply the colors that are there.`);
   if (s.calls > 500 && s.spare > 200) hints.push(`${num(s.calls)} draw calls: the geometries have ${num(s.groups)} groups, and each is a draw call for every mesh. ${num(s.spare)} of them repeat a material of the same geometry. Merge the parts of one material first, so that each geometry has one group per material.`);
   if (s.lit && !s.lights) hints.push('There is no light in the scene, so lit materials are black.');
   const head = `three.js scene: ${p(s.meshes, 'mesh', 'meshes')}${s.instanced ? `, ${num(s.instanced)} of them instanced with ${num(s.copies)} copies in all` : ''}${s.calls > 1 || s.meshes < 3 ? `; the last frame took ${p(s.calls, 'draw call', 'draw calls')} and ${num(s.triangles)} triangles` : ''}.`; // one call for many meshes: the last of several passes
