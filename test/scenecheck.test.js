@@ -45,3 +45,16 @@ test('what is right in many scenes is no error', () => {
   const r = S.report(S.inspect(scene));
   assert.ok(r.bad === 0 && !/NEVER DRAWN|draw call/.test(r.text) && /scaled to zero[^]*Fine for a pool/.test(r.text), r.text);
 });
+
+test('black metal and a draw call for every part', () => {
+  const glass = { isMeshStandardMaterial: true, metalness: 0.9 };
+  const towers = Array.from({ length: 9 }, (_, i) => inst(2, 4, { name: `t${i}`, material: [glass, {}], geometry: geo(Array.from({ length: 60 }, (_, k) => ({ materialIndex: k % 2, count: 3 }))) }));
+  const scene = page([{ isLight: true }, ...towers]);
+  scene[1].info.render.calls = 2560;
+  const r = S.report(S.inspect(scene));
+  assert.ok(r.bad === 0);
+  assert.match(r.text, /9 meshes have a metallic material[^]*looks black[^]*2,560 draw calls: the geometries have 540 groups[^]*522 of them repeat/);
+  scene[0].environment = {};
+  scene[1].info.render.calls = 300;
+  assert.ok(!/metallic|draw calls:/.test(S.report(S.inspect(scene)).text));
+});

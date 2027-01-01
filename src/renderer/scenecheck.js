@@ -15,7 +15,7 @@ function inspect(seen) {
   const scenes = (seen || []).filter((x) => x && x.isScene);
   const renderer = (seen || []).filter((x) => x && x.info && x.domElement).pop();
   if (!scenes.length || !renderer) return null;
-  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0 };
+  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0, metal: [], groups: 0, spare: 0 };
   const label = (o) => o.name || (o.geometry && o.geometry.name) || (o.parent && !o.parent.isScene && o.parent.name) || '';
   const add = (list, o) => { list.push(label(o)); };
   for (const scene of scenes) {
@@ -27,6 +27,7 @@ function inspect(seen) {
       out.meshes++;
       if (mats.length && mats.every((m) => m && m.visible === false)) return; // hidden on purpose
       if (mats.some((m) => m && (m.isMeshStandardMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial || m.isMeshToonMaterial))) out.lit++;
+      if (!scene.environment && mats.some((m) => m && m.isMeshStandardMaterial && m.metalness >= 0.6 && !m.envMap)) add(out.metal, o);
       if (o.isInstancedMesh) {
         out.instanced++;
         out.copies += o.count;
@@ -37,6 +38,8 @@ function inspect(seen) {
       if (!pos || !pos.count) { add(out.noPosition, o); return; }
       if (Array.isArray(o.material) && !(g.groups && g.groups.length)) { add(out.noGroups, o); return; }
       if (Array.isArray(o.material)) {
+        out.groups += g.groups.length;
+        out.spare += Math.max(0, g.groups.length - new Set(g.groups.map((x) => x.materialIndex)).size);
         // A group whose materialIndex has no material is skipped in silence.
         const gone = g.groups.filter((x) => x.materialIndex >= o.material.length); // (null in the list: left out on purpose)
         if (gone.length) {
@@ -62,7 +65,7 @@ function inspect(seen) {
     });
   }
   const pack = (l) => ({ n: l.length, names: [...new Set(l.filter(Boolean))].slice(0, 6) });
-  for (const k of ['lost', 'down', 'noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
+  for (const k of ['metal', 'lost', 'down', 'noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
   return out;
 }
 const CHECK = `(${inspect.toString()})(window.__qwsSeen)`;
@@ -83,6 +86,8 @@ function report(s) {
   if (s.zero.n) hints.push(`${p(s.zero.n, 'mesh is', 'meshes are')} scaled to zero${list(s.zero)}. Fine for a pool or an animation that has not begun.`);
   if (s.single.n >= 5) hints.push(`${num(s.single.n)} InstancedMesh have room for one copy only${list(s.single)}: the third argument of new THREE.InstancedMesh(geometry, material, count) is the most copies it can ever hold. Collect the placements first, then create each mesh with their number.`);
   if (s.empty.n) hints.push(`${p(s.empty.n, 'InstancedMesh has', 'InstancedMesh have')} count 0 and show${s.empty.n === 1 ? 's' : ''} nothing${list(s.empty)}${s.empty.n > 3 ? '. Fine for levels of detail that are not in use, else nothing was placed' : ''}.`);
+  if (s.metal.n) hints.push(`${p(s.metal.n, 'mesh has', 'meshes have')} a metallic material (metalness 0.6 or more) and nothing to reflect${list(s.metal)}: metal shows only reflections, so it looks black. Set scene.environment, for example new THREE.PMREMGenerator(renderer).fromScene(skyScene).texture, or lower the metalness to about 0.2.`);
+  if (s.calls > 500 && s.spare > 200) hints.push(`${num(s.calls)} draw calls: the geometries have ${num(s.groups)} groups, and each is a draw call for every mesh. ${num(s.spare)} of them repeat a material of the same geometry. Merge the parts of one material first, so that each geometry has one group per material.`);
   if (s.lit && !s.lights) hints.push('There is no light in the scene, so lit materials are black.');
   const head = `three.js scene: ${p(s.meshes, 'mesh', 'meshes')}${s.instanced ? `, ${num(s.instanced)} of them instanced with ${num(s.copies)} copies in all` : ''}${s.calls > 1 || s.meshes < 3 ? `; the last frame took ${p(s.calls, 'draw call', 'draw calls')} and ${num(s.triangles)} triangles` : ''}.`; // one call for many meshes: the last of several passes
   const bad = s.lost.n + s.noGroups.n + s.nan.n;
