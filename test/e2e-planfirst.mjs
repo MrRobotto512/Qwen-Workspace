@@ -146,7 +146,8 @@ try {
     if (tools.join(',') !== 'ask_user,todo_write') fail(`planning turn ${i + 1} should only get planning tools, saw: ${tools.join(', ')}`);
   }
   if (!hpBodies[1].includes('not executable')) fail('the vague-plan corrective reminder never reached the rewrite turn');
-  if (localRequests !== 2) fail(`expected 2 everyday-model requests (execute + final), saw ${localRequests}`);
+  // It says it is done with both steps of the plan open: asked to go on once, and not again without new work.
+  if (localRequests !== 3 || !localBodies[2]?.includes('your plan has open steps')) fail(`expected 3 everyday-model requests (execute, final, asked about the open plan), saw ${localRequests}`);
   if (!localBodies[0]?.includes('written by the planning model')) fail('the back-to-everyday reminder is missing from the execution request');
   if (!fs.existsSync(madeFile)) fail('the everyday model never wrote the file the plan named');
   const todos = await win.evaluate(() => (state.conv?.todos || []).map((t) => t.content));
