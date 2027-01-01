@@ -974,6 +974,7 @@ async function executeTool(c, call, row) {
           let text = GuiTest.summarizePage(r, !!(r.shot && vision));
           const scene = SceneCheck.report(r.scene);
           if (scene) text += `\n${scene.text}`;
+          c.sceneHints = scene?.hints || []; // what was only mentioned, for the end of the task
           const px = r.shot && r.loaded ? await decodePicture(r.shot.png) : null;
           const flat = !!px && Likeness.isBlank(px.rgba, px.width, px.height);
           const blank = GuiTest.isBlankPage(r, flat);
@@ -2595,6 +2596,8 @@ async function runConversationInner(c) {
   c.circledNow = false;
   c.freerSteps = 0;
   c.runBefore = new Map(); // files changed this run as it found them: path -> text, null when new
+  let sceneNudged = false;
+  c.sceneHints = [];
   let guardNudged = false; // checks weakened by this run: sent back once (testguard.js)
   c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
   c.failingTest = null; // the last test of changed code, when it failed: { tool, target, summary }
@@ -3595,6 +3598,14 @@ async function runConversationInner(c) {
           c.history.push({ role: 'user', content: `<system-reminder>\n${StepBudget.openPlanText(c.todos)}\n</system-reminder>` });
           continue;
         }
+      }
+      // What the last test said about the 3D scene beside its result (a field test: streets that
+      // face down and black glass were named, the page's own test passed, and that was that).
+      if (useTools && c.sceneHints?.length && !sceneNudged && c.runBefore?.size && !c.failingTest && step < budget.limit - 1) {
+        sceneNudged = true;
+        note('The last page test still had remarks about the 3D scene — asking Qwen to look at them before finishing.');
+        c.history.push({ role: 'user', content: `<system-reminder>\nBefore you finish, look at what the last test_app said about the scene, and at its screenshot:\n${c.sceneHints.map((h) => `- ${h}`).join('\n')}\nFor each: fix it if it can be seen in the page or the task asks for it, or say in your answer why it is right as it is. Then run test_app once more if you changed something.\n</system-reminder>` });
+        continue;
       }
       // First, a file this run changed still fails its syntax check (JSON included, not only
       // code): running it would only fail, so it is fixed before any test (testgate.js, v0.58).

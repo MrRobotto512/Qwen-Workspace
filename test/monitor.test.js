@@ -241,3 +241,16 @@ test('average and highest speeds of a task', () => {
   assert.deepStrictEqual([Math.round(s.write.avg), s.write.max, Math.round(s.read.avg), s.read.max], [85, 100, 1091, 2000]);
   assert.deepStrictEqual(M.speedStats([]), { write: null, read: null });
 });
+
+test('disk speeds and the processor temperature, where someone shares it', () => {
+  const H = require('../src/hardware.js');
+  const fs = require('fs');
+  const dir = fs.mkdtempSync(require('path').join(require('os').tmpdir(), 'qw-hwmon-'));
+  assert.deepStrictEqual(H.parseSensors('1 2 3\r\n2200000 0 63\r\n'), { read: 2.2, write: 0, cpuTemp: 63 });
+  assert.deepStrictEqual(H.parseSensors('5000000 1000000 -'), { read: 5, write: 1, cpuTemp: null });
+  assert.strictEqual(H.parseSensors('error'), null);
+  for (const [i, name, temp] of [[0, 'nvme', '41000'], [1, 'k10temp', '62750']]) { fs.mkdirSync(`${dir}/hwmon${i}`); fs.writeFileSync(`${dir}/hwmon${i}/name`, `${name}\n`); fs.writeFileSync(`${dir}/hwmon${i}/temp1_input`, temp); }
+  assert.strictEqual(H.linuxCpuTemp(dir), 63);
+  assert.strictEqual(H.linuxCpuTemp('/nowhere'), null);
+  fs.rmSync(dir, { recursive: true });
+});

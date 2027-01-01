@@ -91,7 +91,7 @@ function report(s) {
   if (s.lit && !s.lights) hints.push('There is no light in the scene, so lit materials are black.');
   const head = `three.js scene: ${p(s.meshes, 'mesh', 'meshes')}${s.instanced ? `, ${num(s.instanced)} of them instanced with ${num(s.copies)} copies in all` : ''}${s.calls > 1 || s.meshes < 3 ? `; the last frame took ${p(s.calls, 'draw call', 'draw calls')} and ${num(s.triangles)} triangles` : ''}.`; // one call for many meshes: the last of several passes
   const bad = s.lost.n + s.noGroups.n + s.nan.n;
-  return { bad, text: [head, why.length ? `NEVER DRAWN, fix this first:\n${why.map((w) => `- ${w}`).join('\n')}` : '', hints.length ? `Look at this:\n${hints.map((w) => `- ${w}`).join('\n')}` : ''].filter(Boolean).join('\n') };
+  return { bad, hints, text: [head, why.length ? `NEVER DRAWN, fix this first:\n${why.map((w) => `- ${w}`).join('\n')}` : '', hints.length ? `Look at this:\n${hints.map((w) => `- ${w}`).join('\n')}` : ''].filter(Boolean).join('\n') };
 }
 
 const SceneCheckExports = { LISTEN, CHECK, inspect, report };

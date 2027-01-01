@@ -87,6 +87,10 @@ const server = http.createServer((req, res) => {
       if (seen.length < 26) return send(res, { role: 'assistant', content: said, tool_calls: [{ function: { name: 'read_file', arguments: { path: 'other.txt', start_line: seen.length, end_line: seen.length + 12 } } }] });
       call = null;
     }
+    if (mode === 'scene') {
+      const page = `<p>city</p><script>const o = { isMesh: true, name: 'road', material: { side: 0 }, geometry: { attributes: { position: { count: 3, array: [0, 0, 0] }, normal: { count: 3, array: [0, -1, 0, 0, -1, 0, 0, -1, 0] } } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1] } };for (const detail of [{ isScene: true, traverseVisible: (f) => f(o) }, { info: { render: { calls: 1, triangles: 1 } }, domElement: {} }]) __THREE_DEVTOOLS__.dispatchEvent(new CustomEvent('observe', { detail }));</script>`;
+      call = [['write_file', { path: 'city.html', content: page }], ['test_app', { command: 'city.html' }], null, null][seen.length - 1] || null;
+    }
     if (mode === 'undo') {
       const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
       call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
@@ -158,6 +162,10 @@ try {
   // A plan that was asked for, and nothing more, is an answer.
   const only = await run('plan only');
   if (seen.length !== 2 || only.status !== 'done') fail(`a plan only: ${seen.length} requests, ${JSON.stringify(only).slice(0, 200)}`);
+
+  // 9. remarks about a 3D scene are held up once before the end
+  const scene = await run('scene');
+  if (seen.length !== 4 || scene.status !== 'done' || !/Before you finish[^]*1 mesh faces straight down \(road\)/.test(seen[3]?.last || '')) fail(`remarks about the scene: ${seen.length} requests, ${seen.at(-1).last.slice(0, 300)}`);
 
   // 7. an edit that is done, again and again
   const again = await run('done already');

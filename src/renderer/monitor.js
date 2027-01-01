@@ -121,7 +121,7 @@ const MonitorExports = { speedStats, perRow, KEEP, steps, newTask, account, task
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
-const hist = { rate: [], cpu: [], diskR: [], diskW: [], cards: {} };
+const hist = { rate: [], cpu: [], cpuTemp: [], diskR: [], diskW: [], cards: {} };
 let tab = 'overview';
 let held = null; // frozen: the moment shown, while the task goes on
 let live = { conv: null, tokens: [] }; // token counts of the running step
@@ -170,7 +170,9 @@ function cardPanel(g, i) {
 const coreBars = (cores) => el('div', { class: 'mon-cores', style: `--wide:${perRow(cores.length, 24)};--narrow:${perRow(cores.length, 12)}` },
   ...cores.map((v, i) => el('div', { class: 'mon-core', title: `Thread ${i + 1}: ${v}%` }, el('div', { class: `mon-corefill${v >= 90 ? ' full' : ''}`, style: `height:${Math.max(3, v)}%` }), el('span', { text: String(v) }))));
 function cpuPanel(h) {
-  const p = panel('Processor', `${h.threads} threads`, reading('All', `${h.cpuPct}%`, chart(hist.cpu, 100)), coreBars(h.cores || []));
+  const p = panel('Processor', `${h.threads} threads`, el('div', { class: 'mon-lines' }, ...[reading('All', `${h.cpuPct}%`, chart(hist.cpu, 100)),
+    h.cpuTemp != null ? reading('Temperature', `${h.cpuTemp} °C`, chart(hist.cpuTemp, 100), h.cpuTemp >= 90 ? 'hot' : '')
+      : h.tempNote ? el('div', { class: 'mon-line mon-note', title: 'Windows does not share the processor\'s temperature. LibreHardwareMonitor does (Options: run it with WMI), and so does MSI Afterburner with "CPU temperature" switched on under Monitoring.' }, el('span', { class: 'mon-n', text: 'Temperature' }), el('span', { class: 'mon-s', text: 'not shared (point here)' })) : null].filter(Boolean)), coreBars(h.cores || []));
   return p;
 }
 
@@ -193,6 +195,7 @@ async function measure(at, busy) {
     noDisk = got?.disk ? 0 : noDisk + 1; // its reader takes a moment to start again after a pause
     hw = got && { ...got, cards: got.cards || hw?.cards || [], disk: got.disk || (noDisk < 6 ? hw?.disk : null) };
     if (hw) push(hist.cpu, hw.cpuPct);
+    if (hw?.cpuTemp != null) push(hist.cpuTemp, hw.cpuTemp);
     if (got?.disk) { push(hist.diskR, hw.disk.read); push(hist.diskW, hw.disk.write); }
     for (const [i, g] of (got?.cards || []).entries()) {
       const h = (hist.cards[i] ||= { util: [], temp: [], watts: [], link: [] });
