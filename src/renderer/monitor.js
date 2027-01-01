@@ -17,11 +17,13 @@ function steps(log, since = 0) {
   })).reverse();
 }
 // Running totals of a task, kept on the conversation: its log is cut in long tasks.
-const newTask = (at) => ({ at, steps: 0, load: 0, read: 0, write: 0 });
+const newTask = (at) => ({ at, steps: 0, all: 0, load: 0, read: 0, write: 0 });
 // Add a finished, stopped or failed step: `e` is its 'response' event. Without the server's own
 // times (cloud models, LM Studio) the wait for the first token counts as reading.
 function account(task, e) {
-  if (!task || !(e?.ms > 0)) return;
+  if (!task || !e) return;
+  task.all = num(task.all) + 1; // failed and stopped ones too
+  if (!(e.ms > 0)) return;
   const load = num(e.loadMs);
   const read = e.promptMs != null ? num(e.promptMs) : Math.max(0, (e.firstMs != null ? num(e.firstMs) : num(e.ms)) - load);
   task.load += load;
@@ -77,7 +79,8 @@ function progressOf(live, phase, now) {
   if (phase !== 'reading') return null;
   const total = live.newTokens != null && live.newTokens < live.promptTokens ? live.newTokens : live.promptTokens;
   if (!(total > 0)) return null;
-  if (!(live.readRate > 0)) return { text: `${kilo(total)} tokens to read`, share: null };
+  // Nothing read here yet: it may be waiting behind another conversation (progress.js).
+  if (!(live.readRate > 0) || live.mayGuess === false) return { text: `${kilo(total)} tokens to read`, share: null };
   const done = Math.min(total * 0.99, ((now - live.startedAt) / 1000) * live.readRate);
   return { text: `about ${kilo(done)} of ${kilo(total)} tokens`, share: done / total };
 }
@@ -106,7 +109,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorE
 // ---------- on screen ----------
 const hist = { rate: [], cpu: [], diskR: [], diskW: [], cards: {} };
 let tab = 'overview';
-let frozen = false; // the figures stand still; the task goes on
+let held = null; // frozen: the moment shown, while the task goes on
 let live = { conv: null, tokens: [] }; // token counts of the running step
 let hw = null;
 let models = [];
@@ -148,8 +151,13 @@ function cardPanel(g, i) {
     g.pcieGen && g.toCard != null ? reading('', `from card ${speed(g.fromCard)}`, null, 'small') : null);
 }
 // Every thread of the processor as a small upright bar.
-const coreBars = (cores) => el('div', { class: 'mon-cores', style: `grid-template-columns: repeat(${cores.length > 16 ? Math.ceil(cores.length / 2) : Math.max(1, cores.length)}, 1fr)` },
+const coreBars = (cores) => el('div', { class: 'mon-cores', },
   ...cores.map((v, i) => el('div', { class: 'mon-core', title: `Thread ${i + 1}: ${v}%` }, el('div', { class: `mon-corefill${v >= 90 ? ' full' : ''}`, style: `height:${Math.max(3, v)}%` }), el('span', { text: String(v) }))));
+function cpuPanel(h) {
+  const p = panel('Processor', `${h.threads} threads`, reading('All', `${h.cpuPct}%`, chart(hist.cpu, 100)), coreBars(h.cores || []));
+  if (h.threads > 16) p.classList.add('wide');
+  return p;
+}
 
 function sample() {
   const c = state.conv;
@@ -160,12 +168,17 @@ function sample() {
   push(hist.rate, p?.firstAt ? liveRate(live.tokens) : 0);
 }
 // While nothing runs the cards are looked at once in a while only: each look starts nvidia-smi.
-async function measure(busy) {
-  if (tick % (busy ? 2 : 60) === 0) {
-    hw = await api.monitorHardware().catch(() => null);
+// The processor, memory and disks cost next to nothing. True when there is something new.
+async function measure(at, busy) {
+  const look = at % 2 === 0;
+  if (look) {
+    const withCards = at % (busy ? 2 : 60) === 0;
+    const got = await api.monitorHardware(withCards).catch(() => null);
+    if (held) return false;
+    hw = got && { ...got, cards: got.cards || hw?.cards || [] };
     if (hw) push(hist.cpu, hw.cpuPct);
     if (hw?.disk) { push(hist.diskR, hw.disk.read); push(hist.diskW, hw.disk.write); }
-    for (const [i, g] of (hw?.cards || []).entries()) {
+    for (const [i, g] of (got?.cards || []).entries()) {
       const h = (hist.cards[i] ||= { util: [], temp: [], watts: [], link: [] });
       push(h.util, g.util);
       push(h.temp, g.temp);
@@ -173,20 +186,24 @@ async function measure(busy) {
       push(h.link, g.toCard ?? 0);
     }
   }
-  if (tick % (busy ? 8 : 60) === 0 && state.settings.provider === 'ollama') models = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
+  if (at % (busy ? 8 : 60) === 0 && state.settings.provider === 'ollama') {
+    const got = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
+    if (!held) models = got;
+  }
+  return look && !held;
 }
 
 function draw() {
-  const c = state.conv;
+  const c = held?.conv || state.conv;
   if (!body?.isConnected || !c) return;
-  const now = Date.now();
+  const now = held?.at || Date.now();
   const p = c.live;
   const phase = phaseOf({ busy: c.busy, waiting: !!c.pendingQuestion || convStatus(c) === 'waiting', live: p, silent: !!p && Progress.pastReading(p, now) });
   const task = c.task || taskFromLog(c.log) || newTask(now);
   const since = task.at;
   const list = steps(c.log, since);
   if (!ctx || (c.busy && tick % 5 === 0)) ctx = contextUse(c);
-  const known = state.speeds[c.lastSpeedKey] || {}; // of the model and computer the last step ran on
+  const known = (held?.speeds || state.speeds)[c.lastSpeedKey] || {}; // of the model and computer the last step ran on
   const rate = p?.firstAt ? liveRate(live.tokens) : 0;
   const end = c.busy ? now : Math.max(c.taskEndedAt || 0, list[0]?.at || since);
   const split = timeSplit(task, c.busy ? p : null, end);
@@ -201,7 +218,7 @@ function draw() {
   ];
   const panels = remote || !hw ? [] : [
     ...hw.cards.map(cardPanel),
-    panel('Processor', `${hw.threads} threads`, reading('All', `${hw.cpuPct}%`, chart(hist.cpu, 100)), coreBars(hw.cores || [])),
+    cpuPanel(hw),
     panel('Memory and disks', '',
       reading('Memory', `${hw.ramUsedGB.toFixed(1)} of ${hw.ramGB.toFixed(0)} GB`, bar(hw.ramUsedGB / hw.ramGB, true)),
       hw.disk ? reading('Disk read', speed(hw.disk.read), chart(hist.diskR)) : null,
@@ -226,7 +243,7 @@ function draw() {
         el('h3', { text: 'Where the time went' }),
         el('div', { class: 'mon-split' }, ...[seg('write', 'Writing'), seg('read', 'Reading'), seg('load', 'Loading the model'), seg('other', 'Tools and waiting')].filter(Boolean)),
         el('div', { class: 'mon-keys' }, ...[key('write', 'Writing'), key('read', 'Reading'), key('load', 'Loading'), key('other', 'Tools and waiting')].filter(Boolean)),
-        ...(list.length ? [el('h3', { text: `Last steps (of ${Math.max(task.steps, list.length)})` }), table(list.slice(0, 6))] : [])] : []),
+        ...(list.length ? [el('h3', { text: `Last steps (of ${Math.max(num(task.all), task.steps, list.length)})` }), table(list.slice(0, 6))] : [])] : []),
       ...(models.length ? [el('h3', { text: `Loaded models${remote ? ` on ${remote.name}` : ''}` }), ...models.map((m) => el('div', { class: 'mon-row' }, el('span', { text: m.name }), el('span', { class: 'mon-s', text: `window ${num(m.context_length).toLocaleString('en-US')}${m.size ? ` · ${(m.size / 1024 ** 3).toFixed(1)} GB${m.size_vram < m.size * 0.95 ? `, ${Math.round((m.size_vram / m.size) * 100)}% on the graphics card` : ''}` : ''}` })))] : [])
     ],
     steps: () => [list.length ? table(list.slice(0, 200)) : el('div', { class: 'hint', text: 'No finished step yet.' })],
@@ -244,11 +261,23 @@ function draw() {
   );
 }
 
+// Hold the moment on screen: what the conversation says now is copied, since the task goes on.
+function freeze(on) {
+  const c = state.conv;
+  held = on && c ? { at: Date.now(), speeds: { ...state.speeds }, conv: { ...c, live: c.live && { ...c.live }, task: c.task && { ...c.task }, log: [...(c.log || [])], todos: [...(c.todos || [])], subagents: (c.subagents || []).map((k) => ({ ...k })) } } : null;
+  const head = body?.parentElement?.querySelector('.mon-head');
+  if (!head) return;
+  head.querySelector('.mon-freeze').textContent = held ? 'Go on' : 'Freeze';
+  const l = head.querySelector('.mon-live');
+  l.textContent = held ? 'Frozen' : 'Live';
+  l.classList.toggle('off', !!held);
+}
 async function beat() {
   if (!body?.isConnected || $('#home').classList.contains('hidden')) return stop();
   if (!wanted()) { stop(); return renderCenter(); } // switched off in Settings meanwhile
-  if (document.hidden || frozen) return;
   const c = state.conv;
+  if (held && drawn !== c.id) freeze(false); // another conversation
+  if (document.hidden || held) return;
   const busy = c.busy || (c.subagents || []).some((k) => k.busy);
   if (drawn !== c.id) { drawn = c.id; ctx = null; hist.rate = []; }
   if (busy) sample();
@@ -256,8 +285,8 @@ async function beat() {
   if (wasBusy && !busy) ctx = null; // the last figure of a finished task
   wasBusy = busy;
   const mine = tick++;
-  await measure(busy).catch(() => {});
-  if (mine === 0) draw(); // the first figures at once
+  const fresh = await measure(mine, busy).catch(() => false);
+  if (mine === 0 || (fresh && !busy && tab === 'overview')) draw();
 }
 function stop() {
   clearInterval(timer);
@@ -270,12 +299,13 @@ function render(home) {
     if (drawn !== state.conv.id || state.conv.busy !== wasBusy) { tick = 0; beat().catch(() => {}); }
     return true;
   }
+  held = null; // opened anew
   body = el('div', { class: 'mon-body' });
   home.replaceChildren(el('div', { class: 'home-inner mon' },
     el('div', { class: 'mon-head' }, el('h1', { text: 'Monitor' }),
-      el('span', { class: `mon-live${frozen ? ' off' : ''}`, text: frozen ? 'Frozen' : 'Live' }),
+      el('span', { class: 'mon-live', text: 'Live' }),
       el('div', { class: 'mon-tabs' }, ...[['overview', 'Overview'], ['steps', 'Steps'], ['log', 'Log']].map(([k, label]) => el('button', { class: `ghost${tab === k ? ' on' : ''}`, text: label, onclick: (e) => { tab = k; for (const b of e.target.parentElement.children) b.classList.toggle('on', b === e.target); draw(); } }))),
-      el('button', { class: 'ghost mon-freeze', text: frozen ? 'Go on' : 'Freeze', title: 'Hold the figures still to read them. The task goes on.', onclick: (e) => { frozen = !frozen; e.target.textContent = frozen ? 'Go on' : 'Freeze'; const l = e.target.parentElement.querySelector('.mon-live'); l.textContent = frozen ? 'Frozen' : 'Live'; l.classList.toggle('off', frozen); if (!frozen) beat().catch(() => {}); } }),
+      el('button', { class: 'ghost mon-freeze', text: 'Freeze', title: 'Hold the figures still to read them. The task goes on.', onclick: () => { freeze(!held); if (held) draw(); else beat().catch(() => {}); } }),
       el('button', { class: 'ghost', text: 'Start page', title: 'Back to the start page. The Monitor button in the bar below opens this again.', onclick: () => { state.monitorPinned = false; if (state.conv) state.conv.monitorOn = false; stop(); renderCenter(); } })),
     body));
   tick = 0;

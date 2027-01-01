@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   logWrite: (where, text) => ipcRenderer.send('log:write', where, text),
   logOpen: () => ipcRenderer.invoke('log:open'),
   logShare: () => ipcRenderer.invoke('log:share'),
-  monitorHardware: () => ipcRenderer.invoke('monitor:hardware'),
+  monitorHardware: (withCards) => ipcRenderer.invoke('monitor:hardware', withCards),
   syntaxCheck: (rel, before) => ipcRenderer.invoke('syntax:check', rel, before),
   saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),
   restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),

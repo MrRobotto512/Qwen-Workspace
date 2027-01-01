@@ -1901,7 +1901,7 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 
 // ---------- hardware & local models ----------
 let loadAsked = null; // one look at a time
-ipcMain.handle('monitor:hardware', () => (loadAsked ||= liveLoad().finally(() => { loadAsked = null; })));
+ipcMain.handle('monitor:hardware', (_e, withCards) => (loadAsked ||= liveLoad({ withCards: withCards !== false }).finally(() => { loadAsked = null; })));
 ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 
 // Ollama's own address: the configured server when it is Ollama, otherwise the default local one.

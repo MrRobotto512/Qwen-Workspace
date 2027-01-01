@@ -757,7 +757,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .mon-line svg { display: block; width: 100%; height: 14px; }
 .mon-line polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .mon-line .mon-bar { margin-top: 0; }
-.mon-cores { display: grid; gap: 3px; margin-top: 6px; }
+.mon-panel.wide { grid-column: 1 / -1; }
+.mon-cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(21px, 1fr)); gap: 3px; margin-top: 6px; }
 .mon-core { position: relative; height: 34px; border-radius: 3px; background: var(--bg-0); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; }
 .mon-corefill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); opacity: .55; }
 .mon-corefill.full { background: var(--yellow); }

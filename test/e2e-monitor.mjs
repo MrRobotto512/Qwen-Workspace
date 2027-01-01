@@ -90,9 +90,13 @@ try {
   const at = await clock();
   await win.waitForTimeout(2300);
   if ((await clock()) !== at || !/Frozen/.test(await home())) fail('Freeze did not hold the figures');
+  await press('Steps');
+  await press('Overview');
+  if ((await clock()) !== at) fail('changing the page moved the frozen figures');
   await press('Go on');
   await win.waitForTimeout(1200);
   if ((await clock()) === at) fail('the figures did not go on');
+  await press('Freeze');
   await win.evaluate(() => [...document.querySelectorAll('#home button')].find((b) => b.textContent === 'Start page').click());
   await shows('Start from scratch', 'the start page on request');
   await win.evaluate(() => document.querySelector('#sb-monitor').click());

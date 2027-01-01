@@ -46,6 +46,7 @@ async function cardMemory() {
 // the last call, the memory and the disks. nvidia-smi that is missing is not tried for a minute.
 let smiMissingUntil = 0;
 let cpuBefore = null;
+let cpuAt = 0;
 let linkAt = 0;
 let link = []; // per card: MB/s to and from it
 const field = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0); // "[N/A]" on some cards
@@ -88,6 +89,7 @@ function threadLoad(before, now) {
 // on screen and prints a line every two seconds; it ends by itself when QWS does, or when nobody
 // has asked for ten seconds. Linux has them in /proc. Null elsewhere.
 let disk = { proc: null, askedAt: 0, last: null, before: null };
+let diskRetryAt = 0; // its PowerShell ended by itself or would not start: left alone for a minute
 function stopDisk() {
   disk.proc?.kill();
   disk = { proc: null, askedAt: 0, last: null, before: null };
@@ -96,11 +98,12 @@ const DISK_SCRIPT = (pid) => `while (Get-Process -Id ${pid} -ErrorAction Silentl
 function diskNow(platform = process.platform) {
   disk.askedAt = Date.now();
   if (platform === 'win32') {
-    if (!disk.proc) {
+    if (!disk.proc && Date.now() > diskRetryAt) {
       const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', DISK_SCRIPT(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
       disk.proc = p;
-      p.on('error', () => {});
-      p.on('exit', () => { if (disk.proc === p) { disk.proc = { kill() {} }; disk.last = null; } }); // not tried again until the monitor is opened anew
+      const gone = () => { if (disk.proc === p) { disk.proc = null; disk.last = null; diskRetryAt = Date.now() + 60_000; } };
+      p.on('error', gone);
+      p.on('exit', gone);
       p.stdout.on('data', (d) => {
         const m = /(\d+) (\d+)\s*$/.exec(String(d).trim());
         if (m) disk.last = { read: Number(m[1]) / 1e6, write: Number(m[2]) / 1e6 };
@@ -125,11 +128,17 @@ function diskNow(platform = process.platform) {
   }
 }
 
-async function liveLoad() {
-  const cards = await liveCards();
+// `withCards` false leaves the cards out (null): asking them starts a program, the rest is cheap.
+async function liveLoad({ withCards = true } = {}) {
+  const cards = withCards ? await liveCards() : null;
+  if (!cpuBefore || Date.now() - cpuAt > 15_000) { // nothing recent to compare with
+    cpuBefore = os.cpus();
+    await new Promise((r) => setTimeout(r, 500));
+  }
   const now = os.cpus();
   const cores = threadLoad(cpuBefore, now);
   cpuBefore = now;
+  cpuAt = Date.now();
   const ramGB = os.totalmem() / 1024 ** 3;
   return { cards, cores, cpuPct: cores.length ? Math.round(cores.reduce((a, b) => a + b, 0) / cores.length) : 0, threads: cores.length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3, disk: diskNow() };
 }

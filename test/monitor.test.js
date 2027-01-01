@@ -18,7 +18,7 @@ test('the time of a task is split into writing, reading, loading and the rest', 
   add({ ms: 30_000, firstMs: 4000, aborted: true }); // stopped: the time was spent all the same
   M.account(task, { ok: false, ms: 2000 });
   M.account(task, { ok: false });
-  assert.deepStrictEqual(task, { at: 1000, steps: 2, load: 5000, read: 24_000, write: 71_000 });
+  assert.deepStrictEqual(task, { at: 1000, steps: 2, all: 5, load: 5000, read: 24_000, write: 71_000 });
   assert.deepStrictEqual(M.timeSplit(task, null, 121_000), { load: 5000, read: 24_000, write: 71_000, other: 20_000 });
   // The running step counts while it runs.
   const fresh = M.newTask(0);
@@ -26,7 +26,7 @@ test('the time of a task is split into writing, reading, loading and the rest', 
   assert.deepStrictEqual(M.timeSplit(fresh, { startedAt: 0, loading: true }, 9000), { load: 9000, read: 0, write: 0, other: 0 });
   // An old conversation: its last task, not its whole age.
   const log = [{ kind: 'request', step: 0, at: 5 }, { kind: 'response', ok: true, ms: 9, at: 14 }, { kind: 'request', step: 0, at: 1000 }, { kind: 'response', ok: true, at: 5000, ms: 4000, promptMs: 1000 }, { kind: 'request', step: 1, at: 5001 }];
-  assert.deepStrictEqual(M.taskFromLog(log), { at: 1000, steps: 1, load: 0, read: 1000, write: 3000 });
+  assert.deepStrictEqual(M.taskFromLog(log), { at: 1000, steps: 1, all: 1, load: 0, read: 1000, write: 3000 });
   assert.strictEqual(M.taskFromLog([]), null);
   const s = M.steps([{ kind: 'response', ok: true, at: 2, cachedTokens: 6, genTokPerSec: 50 }, { kind: 'tool' }, { kind: 'response', ok: true, at: 3 }], 1);
   assert.deepStrictEqual(s.map((x) => [x.at, x.reused, x.rate]), [[3, null, 0], [2, 6, 50]]);
@@ -210,6 +210,10 @@ test('the running step says how far it is, as far as anyone can know', () => {
   assert.deepStrictEqual(M.progressOf({ ...live, readRate: 0, newTokens: null }, 'reading', 9), { text: '20K tokens to read', share: null });
   assert.deepStrictEqual(M.progressOf({ ...live, tokens: 3197 }, 'writing', 9), { text: 'about 3.2K tokens written', share: null });
   assert.strictEqual(M.progressOf(null, 'tool', 9), null);
+  assert.strictEqual(M.progressOf({ ...live, mayGuess: false }, 'reading', 60_000).share, null, 'it may be waiting behind another conversation');
+  const all = M.newTask(0);
+  for (const e of [{ ok: true, ms: 5 }, { ok: false, ms: 5 }, { ok: true, aborted: true, ms: 5 }]) M.account(all, e);
+  assert.deepStrictEqual([all.steps, all.all], [1, 3]);
   assert.deepStrictEqual([null, 0.4, 21.3, 3475].map(M.speed), ['–', '0.4 MB/s', '21 MB/s', '3.5 GB/s']);
 });
 

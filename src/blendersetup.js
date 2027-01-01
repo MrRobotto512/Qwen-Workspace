@@ -9,10 +9,11 @@
 //    files, programs or the network;
 //  - its usage reporting and update check are off;
 //  - only the tools listed here reach the model: the others cost money (cloud models, cloud
-//    rendering) or are about data collection.
+//    rendering), are about data collection, or can replace the add-on with a newer version
+//    nobody has reviewed (get_addon_status).
 
 const BLENDER_MCP = 'mcp-for-blender==2.7.1';
-const TOOLS = ['get_addon_status', 'get_scene_info', 'look', 'execute_blender_code', 'search_assets', 'import_asset'];
+const TOOLS = ['get_scene_info', 'look', 'execute_blender_code', 'search_assets', 'import_asset'];
 const ENV = { DISABLE_TELEMETRY: 'true', BLENDER_MCP_SAFE_MODE: '1', BLENDERMCP_NO_UPDATE_CHECK: '1' };
 const SCRIPT = "import json;from blender_mcp.setup_cli import setup_addon;r=setup_addon(False);print('QWSRESULT '+json.dumps({'installed':r.installed,'enabled':r.enabled,'lines':r.lines}))";
 
