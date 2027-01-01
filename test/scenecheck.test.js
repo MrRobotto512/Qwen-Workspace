@@ -65,3 +65,11 @@ test('colors that were painted over with white', () => {
   assert.match(S.report(S.inspect(page([{ isLight: true }, ...painted(0.97, 8), ...painted(0.4, 4), tinted]))).text, /8 of 12 meshes with vertexColors have only white[^]*it has to multiply/);
   assert.ok(!/only white/.test(S.report(S.inspect(page([{ isLight: true }, ...painted(0.97, 3), ...painted(0.4, 20)]))).text));
 });
+
+test('16-bit colors, tinted copies and textured metal are no mistakes', () => {
+  const withColor = (array, more) => mesh({ material: { vertexColors: true, isMeshStandardMaterial: true, metalness: 1, metalnessMap: {} }, geometry: { ...geo(), attributes: { ...geo().attributes, color: { count: 3, itemSize: 3, normalized: true, array } } }, ...more });
+  const dark = Array.from({ length: 6 }, () => withColor(new Uint16Array([20000, 3000, 1500, 20000, 3000, 1500, 20000, 3000, 1500])));
+  const tinted = Array.from({ length: 6 }, () => withColor(new Uint8Array(9).fill(255), { instanceColor: {} }));
+  assert.ok(!/only white|metallic/.test(S.report(S.inspect(page([{ isLight: true }, ...dark, ...tinted]))).text));
+  assert.match(S.report(S.inspect(page([{ isLight: true }, ...Array.from({ length: 6 }, () => withColor(new Uint16Array(9).fill(65000)))]))).text, /only white/);
+});

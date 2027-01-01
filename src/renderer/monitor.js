@@ -172,7 +172,7 @@ const coreBars = (cores) => el('div', { class: 'mon-cores', style: `--wide:${per
 function cpuPanel(h) {
   const p = panel('Processor', `${h.threads} threads`, el('div', { class: 'mon-lines' }, ...[reading('All', `${h.cpuPct}%`, chart(hist.cpu, 100)),
     h.cpuTemp != null ? reading('Temperature', `${h.cpuTemp} °C`, chart(hist.cpuTemp, 100), h.cpuTemp >= 90 ? 'hot' : '')
-      : h.tempNote ? el('div', { class: 'mon-line mon-note', title: 'Windows does not share the processor\'s temperature. LibreHardwareMonitor does (Options: run it with WMI), and so does MSI Afterburner with "CPU temperature" switched on under Monitoring.' }, el('span', { class: 'mon-n', text: 'Temperature' }), el('span', { class: 'mon-s', text: 'not shared (point here)' })) : null].filter(Boolean)), coreBars(h.cores || []));
+      : h.tempNote ? el('div', { class: 'mon-line mon-note', title: 'Windows does not share the processor\'s temperature. MSI Afterburner does, with "CPU temperature" switched on under Monitoring, and so does LibreHardwareMonitor with its web server on (Options, Remote Web Server, Run).' }, el('span', { class: 'mon-n', text: 'Temperature' }), el('span', { class: 'mon-s', text: 'not shared (point here)' })) : null].filter(Boolean)), coreBars(h.cores || []));
   return p;
 }
 

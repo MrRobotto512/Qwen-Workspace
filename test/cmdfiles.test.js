@@ -71,6 +71,8 @@ test('a script Qwen wrote in this task is one-off; splitting a file is no loss',
   const gen = await after({ 'page.html': big, 'gen.js': "fs.writeFileSync('page.html', make())" }, 'node gen.js', cut, { own: ['gen.js'] });
   assert.ok(!gen.by['page.html'].restored && gen.by['page.html'].left === 1, 'a generator: shown with a warning');
   assert.ok(!(await after({ 'data.json': big, 'app.js': fix.replace(/page\.html/g, 'data.json') }, 'node app.js', (p) => p.put('data.json', '[]'), { own: ['app.js'] })).by['data.json'].restored);
+  const talks = await after({ 'src/app.js': big, 'fix.js': "const s=fs.readFileSync('src/app.js','utf8');fs.writeFileSync('./src/app.js', '');console.log('app.js updated')" }, 'node fix.js', (p) => p.put('src/app.js', ''), { own: ['fix.js'] });
+  assert.ok(talks.by['src/app.js'].restored, 'its bare name in a message is the same file');
   const build = await after({ 'public/index.html': big, 'build.js': "const s=fs.readFileSync('src/index.html','utf8');fs.writeFileSync('public/index.html', min(s))" }, 'node build.js', (p) => p.put('public/index.html', 'x'), { own: ['build.js'] });
   assert.ok(!build.by['public/index.html'].restored, 'from one folder into another');
   for (const c of ["git checkout v1 -- page.html && node -e \"fs.writeFileSync('v.txt', '1')\"", 'powershell -Command "git show HEAD~1:page.html | Set-Content page.html"']) assert.ok(!(await after({ 'page.html': big }, c, cut)).by['page.html'].restored, c);

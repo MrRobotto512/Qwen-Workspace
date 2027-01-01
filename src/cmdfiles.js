@@ -98,8 +98,10 @@ const DATA = /\.(?:jsonl?|db|sqlite3?|xml|ya?ml|txt|ini|toml|html?\.gz)$/i;
 function editsIt(text, rel) {
   const name = rel.split('/').pop();
   // It reads src/index.html and writes public/index.html: a build.
-  const paths = new Set((text.replace(/\\+/g, '/').match(/[\w./-]+/g) || []).filter((p) => p === name || p.endsWith(`/${name}`)).map((p) => p.replace(/^\.?\//, '')));
-  return !DATA.test(rel) && paths.size === 1 && /readFile|\bopen\(|read_text|Get-Content|\bgc\b|ReadAll/i.test(text) && /writeFile|\bopen\([^)]*["'][wa]|write_text|Set-Content|Out-File|WriteAll/i.test(text);
+  const named = (text.replace(/\\+/g, '/').match(/[\w./:-]+/g) || []).map((p) => p.replace(/^\.?\//, '')).filter((p) => p === name || p.endsWith(`/${name}`));
+  // A bare name in a message, or a full path beside a relative one, is the same file.
+  const paths = [...new Set(named)].filter((p, _i, all) => !all.some((q) => q !== p && q.endsWith(`/${p}`)));
+  return !DATA.test(rel) && paths.length === 1 && /readFile|\bopen\(|read_text|Get-Content|\bgc\b|ReadAll/i.test(text) && /writeFile|\bopen\([^)]*["'][wa]|write_text|Set-Content|Out-File|WriteAll/i.test(text);
 }
 // Whether a command wiped a file rather than changed it.
 function wiped(rel, before, after, command, own) {

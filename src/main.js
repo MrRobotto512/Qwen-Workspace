@@ -972,7 +972,10 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
       const d = method === 'Runtime.exceptionThrown' && params.exceptionDetails;
       if (!d || traces.length >= 3) return;
       const frames = (d.stackTrace?.callFrames || []).filter((f) => /^(?:file|https?):/.test(f.url)).slice(0, 6);
-      if (frames.length > 1) traces.push({ message: String(d.exception?.description || d.text || '').split('\n')[0].slice(0, 200), frames: frames.map((f) => ({ name: f.functionName || '(top level)', url: f.url, line: f.lineNumber + 1 })) });
+      const message = String(d.exception?.description || d.text || '').split('\n')[0].slice(0, 200);
+      const at = frames[0] && `${frames[0].url}:${frames[0].lineNumber}`;
+      // An error in every frame of an animation is one error.
+      if (frames.length > 1 && !traces.some((t) => t.message === message && `${t.frames[0].url}:${t.frames[0].line - 1}` === at)) traces.push({ message, frames: frames.map((f) => ({ name: f.functionName || '(top level)', url: f.url, line: f.lineNumber + 1 })) });
     });
     await Promise.race([
       wc.debugger.sendCommand('Page.enable').then(() => wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: SceneCheck.LISTEN })).then(() => wc.debugger.sendCommand('Runtime.enable')),

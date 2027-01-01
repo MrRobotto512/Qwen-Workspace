@@ -27,7 +27,7 @@ function inspect(seen) {
       out.meshes++;
       if (mats.length && mats.every((m) => m && m.visible === false)) return; // hidden on purpose
       if (mats.some((m) => m && (m.isMeshStandardMaterial || m.isMeshLambertMaterial || m.isMeshPhongMaterial || m.isMeshToonMaterial))) out.lit++;
-      if (!scene.environment && mats.some((m) => m && m.isMeshStandardMaterial && m.metalness >= 0.6 && !m.envMap)) add(out.metal, o);
+      if (!scene.environment && mats.some((m) => m && m.isMeshStandardMaterial && m.metalness >= 0.6 && !m.envMap && !m.metalnessMap)) add(out.metal, o);
       if (o.isInstancedMesh) {
         out.instanced++;
         out.copies += o.count;
@@ -51,12 +51,12 @@ function inspect(seen) {
       }
       // Colors painted on the vertices that all came out white: the page looks unpainted.
       const col = g.attributes.color;
-      if (col && col.count && mats.some((m) => m && m.vertexColors && !m.map && !(m.color && Math.min(m.color.r, m.color.g, m.color.b) < 0.8))) {
+      if (col && col.count && !o.instanceColor && mats.some((m) => m && m.vertexColors && !m.map && !(m.color && Math.min(m.color.r, m.color.g, m.color.b) < 0.8))) {
         out.painted++;
         const size = col.itemSize || 3;
         const skip = Math.max(1, Math.floor(col.count / 60)) * size;
         let white = true;
-        for (let i = 0; i + 2 < col.array.length && white; i += skip) white = Math.min(col.array[i], col.array[i + 1], col.array[i + 2]) > (col.normalized ? 225 : 0.88);
+        for (let i = 0; i + 2 < col.array.length && white; i += skip) white = Math.min(col.array[i], col.array[i + 1], col.array[i + 2]) > 0.88 * (!col.normalized ? 1 : col.array.BYTES_PER_ELEMENT === 2 ? 65535 : 255);
         if (white) add(out.white, o);
       }
       const nor = g.attributes.normal;

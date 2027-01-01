@@ -238,12 +238,16 @@ Work from these notes: go on with the first point under NEXT. When a detail is m
 const LOOKUP_ROOM = 36_000;
 // Whether the user's words ask for something to be made or changed, rather than explained. In
 // doubt false: then lookups are not limited.
-const DO = /\b(?:add|finish|build|implement|replace|create|write|change|update|make|refactor|remove|delete|rename|move|fix|repair|convert|merge|port|integrate|set up|clean up|optimi[sz]e|improve)\b/i;
-const ONLY_ASKS = /\b(?:don'?t|do not|without)\s+(?:\w+\s+){0,2}(?:change|changing|edit|editing|modify|modifying|touch|touching|write|writing|start)\b|\bonly (?:explain|review|plan|tell|list|describe)|\bjust (?:explain|review|plan|tell|list|describe)/i;
+// Only where a request begins: "explain how the build works" holds such a word as well.
+const DO = /(?:^|[.!?:;\n]\s*|\n\s*(?:\d+[.)]|[-*•])\s*|\b(?:please|then|and|also|now|to|you|let's|lets|just|first)\s+)(?:add|finish|build|implement|replace|create|write|change|update|make|refactor|remove|delete|rename|move|fix|repair|convert|merge|port|integrate|set up|clean up|optimi[sz]e|improve)\b/i;
+const ONLY_ASKS = /\b(?:don'?t|do not|without)\s+(?:\w+\s+){0,2}(?:change|changing|edit|editing|modify|modifying|touch|touching|write|writing|start)\b|\bonly (?:explain|review|plan|tell|list|describe)|\bjust (?:explain|review|plan|tell|list|describe)|\bI(?:'ll| will| want to| can)? (?:fix|change|do|write|add|make)\b[^.]{0,30}\bmyself\b/i;
+const QUESTION = /^(?:(?:please|hi|hey|hello|ok|okay)[\s,]+|(?:can|could|would) you\s+(?:please\s+)?)*(?:explain|review|describe|summari[sz]e|list|compare|analy[sz]e|audit|tell me|give me|show me|find out|look (?:through|at|into|for)|go through|walk me|check|what|why|how|where|which|who|when|is|are|does|do)\b/i;
+// A question that also says "then fix it" asks for a change.
+const THEN_DO = /\b(?:and|then)\s+(?:please\s+)?(?:fix|change|repair|update|replace|remove|add|implement|correct)\s+(?:it|them|this|that|those|these|the|what|any|all|every)\b/i;
 function asksForChange(text) {
   const t = String(text || '').trim();
   if (!DO.test(t) || ONLY_ASKS.test(t)) return false;
-  return !/^(?:please\s+|can you\s+|could you\s+)?(?:explain|review|describe|summari[sz]e|list|compare|analy[sz]e|audit|what|why|how|where|which|who|when|is|are|does|do)\b/i.test(t);
+  return !QUESTION.test(t) || THEN_DO.test(t);
 }
 // For a task that may ask for no change at all: said once, nothing is refused.
 const lookupHint = `\n[QWS: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens. If that is enough, answer the user or make the first change now.]`;

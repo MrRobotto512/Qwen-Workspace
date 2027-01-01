@@ -173,6 +173,7 @@ test('notes cover the lines they were made from, and no others', () => {
 
 test('a task that asks for a change, and one that only asks', () => {
   const { asksForChange } = require('../src/renderer/toolbudget.js');
-  for (const t of ['Fix the login', 'NemoChunk.html is a city.\n\nFinish it:\n1. Add T', 'please add a dark mode', 'can you make the button blue?']) assert.ok(asksForChange(t), t);
-  for (const t of ['Review these modules and say what to fix', 'explain how the merge works', 'Can you explain what to change?', 'Plan how to add a login, do not change anything', 'just list what you would fix', 'hello', '']) assert.ok(!asksForChange(t), t);
+  for (const t of ['Fix the login', 'NemoChunk.html is a city.\n\nFinish it:\n1. Add T', 'please add a dark mode', 'can you make the button blue?', 'Check the code for bugs and fix them', 'The login is broken. Fix it.', 'I want you to add a menu']) assert.ok(asksForChange(t), t);
+  for (const t of ['Review these modules and say what to fix', 'explain how the merge works', 'Can you explain what to change?', 'Plan how to add a login, do not change anything', 'just list what you would fix', 'hello', '',
+    'Give me an overview of how the build works', 'Look through the project and tell me where the move logic lives', 'Find out how the update check works and tell me', 'Tell me how the write path works', 'Check the code for bugs and give me a list, I will fix them myself']) assert.ok(!asksForChange(t), t);
 });

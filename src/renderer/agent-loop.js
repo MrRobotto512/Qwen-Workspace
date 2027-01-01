@@ -618,9 +618,7 @@ async function executeTool(c, call, row) {
         const lineCount = all.length - (all[all.length - 1] === '' ? 1 : 0);
         // Long files come back a page at a time with a pointer to the next page.
         const start = Math.max(1, parseInt(args.start_line, 10) || 1);
-        // An end before the start is meant as a number of lines ("1490, 180").
-        const asked = parseInt(args.end_line, 10) || 0;
-        const end = Math.min(lineCount, asked >= start ? asked : start + (asked > 0 ? asked : READ_PAGE) - 1, start + READ_PAGE * 2 - 1);
+        const end = Math.min(lineCount, endLine(args) || start + READ_PAGE - 1, start + READ_PAGE * 2 - 1);
         const paged = start > 1 || end < lineCount;
         if (paged) text = all.slice(start - 1, end).join('\n');
         const header = `${p} (${lineCount} lines)${paged ? `, showing lines ${start}-${end}` : ''}`;
@@ -2589,7 +2587,7 @@ async function runConversationInner(c) {
   c.repeatSkips = 0;
   c.repeatSigs = null;
   c.callCycle = [];
-  c.circlingEdits = c.lookedEnough = c.editDone = false;
+  c.circlingEdits = c.lookedEnough = c.editDone = c.doneHere = false;
   c.doneEdits = [];
   c.lookedUp = c.lookRefused = 0;
   c.circling = 0;
@@ -2622,8 +2620,10 @@ async function runConversationInner(c) {
   let pickDead = false; // the model picked for this conversation itself failed: finish on the default one
   let planNudges = 0;
   let planNudgedAt = 0; // how much work there was then
-  const goesOn = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i.test((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
-  c.wantsChange = ToolBudget.asksForChange((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
+  const goesOn = GO_ON.test((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
+const said = Honesty.userWords(c.history, { clip: 4000 }).map((t) => t.split('\n\n---\nAttached context:')[0].trim());
+  const asked = said.filter((t) => !GO_ON.test(t)).at(-1) || ''; // what "Continue." goes on with
+  c.wantsChange = ToolBudget.asksForChange(asked);
   c.planNow = goesOn; // whether the plan is this run's: written in it, or gone on with
   let workDone = 0; // changes and commands, without lookups and plan updates
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
@@ -3890,6 +3890,7 @@ function editMissMessage(c, p, original, oldText) {
 
 // 'print' for a command that only prints text, 'plan' for a todo_write that changes nothing,
 // else null. Both are what a model does when it is "confirming" instead of working.
+const GO_ON = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i;
 // The open step to go on with, for a model that lost its way.
 const nextStep = (c) => { const t = (c.todos || []).find((x) => x.status === 'in_progress') || (c.todos || []).find((x) => x.status !== 'completed'); return t ? ` Go on with the plan: ${t.content}. If that is done, mark it completed with todo_write and begin the next step.` : ' Move on to the next step, or finish and reply to the user.'; };
 // The todos a todo_write call sends, with each step's `details` (how to do it, from the planner)
@@ -3981,7 +3982,7 @@ async function runOrSkip(c, call, row, seen, step) {
   // in small pieces (a field test: three rounds of it, and no change). A change gives new room.
   const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && isReadOnlyCommand(String(safeArgs(call).command || '')));
   // Only for a task that changes things: one that explains or reviews may read on.
-  const building = c.wantsChange || !!c.runBefore?.size || (c.planNow && (c.todos || []).some((t) => t.status !== 'completed'));
+  const building = c.wantsChange || !!c.runBefore?.size;
   if (looks && c.fileNotes && building && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
     seen.delete(sig);
     c.lookRefused = (c.lookRefused || 0) + 1;
@@ -4038,7 +4039,8 @@ async function runOrSkip(c, call, row, seen, step) {
     c.doneEdits = [...(c.doneEdits || []), { sig, path: callPath }].slice(-12);
     const same = c.doneEdits.filter((x) => x.sig === sig).length;
     const here = c.doneEdits.slice(-4).filter((x) => x.path === callPath).length;
-    if (same >= 2 || here >= 4) {
+    if (same >= 2 || (here >= 4 && !c.doneHere)) {
+      if (same < 2) c.doneHere = true; // different edits that are all in place: said once
       c.repeatSigs = new Set([...(c.repeatSigs || []), ...c.doneEdits.filter((x) => x.path === callPath).map((x) => x.sig)]);
       c.circledNow = c.editDone = true;
       c.circlingPath = c.circlingCmd = null;
@@ -4132,10 +4134,17 @@ async function watchRereads(c, out, read, write) {
   out.result += Rereads.notice({ ...read, times, window: windowOf(c) });
   DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || read.lines}, number ${times}, not changed` });
 }
+// The last line a read_file call asks for. An end before the start is meant as a number of lines
+// ("1490, 180"). Null: to the end of the page.
+function endLine(args) {
+  const start = Math.max(1, parseInt(args.start_line, 10) || 1);
+  const asked = parseInt(args.end_line, 10) || 0;
+  return asked >= start ? asked : asked > 0 ? start + asked - 1 : null;
+}
 // The file and lines a call would read, by read_file or a command that only reads; else null.
 const readOfCall = (call) => {
   const args = safeArgs(call);
-  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) >= (parseInt(args.start_line, 10) || 1) ? parseInt(args.end_line, 10) : null }
+  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: endLine(args) }
     : call.function.name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform }) ? Rereads.commandRead(args.command) : null;
   return read?.path ? { ...read, path: normPath(read.path) } : null;
 };
@@ -4365,6 +4374,7 @@ function recentStart(h, size, share = KEEP_TAIL) {
 // once (see ToolBudget.shouldPrune). True when anything changed. Remembers the size it left, so
 // the next prune waits for real growth instead of rewriting a little more every step.
 function prunePlan(c, size, tokens) {
+  const fixed = Math.min(size * 0.8, fixedPromptTokens(c, state.settings.agentMode && !!state.ws)); // instructions and tools: nothing to gain there
   // The newest turn always stays whole: a result the model has not read yet is never shortened,
   // however large it is (the deep cut alone could reach past it).
   let lastTurn = c.history.length;
@@ -4380,7 +4390,7 @@ function prunePlan(c, size, tokens) {
   // conversation just under it, with the whole prompt read again each time (a field test). When
   // old results don't give that much, summarizing does.
   const after = tokens - p.saved / 3.5;
-  return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT && after < size * 0.75 }) };
+  return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT && after - fixed < (size - fixed) * 0.65 }) };
 }
 // Several files Qwen read are about to go: first it writes working notes from their full text, in a
 // request of its own. Null when nothing goes, or no notes came.
@@ -4402,7 +4412,7 @@ async function notesBeforePrune(c, size, tokens) {
     const to = f.from === 1 && f.to >= f.total ? all.length : Math.min(f.to, all.length);
     const print = LoopGuard.fingerprint(now);
     if (prints[p]?.print !== print) prints[p] = { print, ranges: [] };
-    prints[p].ranges.push([f.from, to]);
+    prints[p] = { print, ranges: [...prints[p].ranges, [f.from, to]] }; // a copy: the notes may fail
     files.push({ path: p, head: `${p} (${all.length} lines), lines ${f.from}-${to}`, text: all.slice(f.from - 1, to).join('\n') });
   }
   if (!files.length) return null;
