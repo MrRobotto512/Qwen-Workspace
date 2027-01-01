@@ -74,3 +74,20 @@ test('editing by script is not kept as a lesson', () => {
   const got = L.parseLessons('- This project\'s page is edited via `node -e` read/replace/write one-liners\n- Build with npm run build before testing\n- Run node -e "require(\'./x\')" to check the module loads');
   assert.deepStrictEqual(got.map((x) => x.slice(0, 7)), ['- Build', '- Run n']);
 });
+
+test('a flood of output reaches the terminal in small pieces, the newest part of it', () => {
+  const { outflow, PER_SEND } = require('../src/outflow.js');
+  const sent = [];
+  let due = null;
+  const o = outflow((t) => sent.push(t), { later: (f) => { due = f; } });
+  o.add('a');
+  o.add('b');
+  due();
+  assert.deepStrictEqual(sent, ['ab']);
+  for (let i = 0; i < 2000; i++) o.add(`${'x'.repeat(99)}\n`);
+  o.add('end');
+  due();
+  assert.ok(sent.length === 2 && sent[1].length < PER_SEND * 2 + 100 && /characters not shown/.test(sent[1]) && sent[1].endsWith('end'));
+  o.flush();
+  assert.strictEqual(sent.length, 2, 'nothing left');
+});

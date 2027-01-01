@@ -507,6 +507,7 @@ ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == nul
 
 // A command of the agent: the project's text files before and after it (cmdfiles.js).
 const CmdFiles = require('./cmdfiles.js');
+const Outflow = require('./outflow.js');
 let filesKnown = { root: null, files: null };
 ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch } = {}) => {
   const cwd = resolveInWorkspace('.');
@@ -547,11 +548,21 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
     child.stdin?.end();
     let output = note;
     let done = false;
+    let printed = 0;
+    let flooded = false;
+    const shown = Outflow.outflow((t) => mainWindow?.webContents.send('cmd:output', t));
     let lastOutputAt = Date.now();
     let upAt = 0;
     const append = (d) => {
       const t = d.toString();
-      if (!quiet) mainWindow?.webContents.send('cmd:output', t); // quiet: the app's own look at git
+      if (!quiet) shown.add(t); // quiet: the app's own look at git
+      printed += t.length;
+      if (printed > Outflow.FLOOD && !flooded && !done) {
+        flooded = true;
+        killTree(child);
+        finish(-1, '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]');
+        return;
+      }
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
       lastOutputAt = Date.now();
@@ -567,6 +578,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
       clearInterval(watch);
       clearTimeout(grace);
       output += extra;
+      shown.flush(); // before the exit code shows
       if (output.length > MAX_CMD_OUTPUT) output = '[...output truncated...]\n' + output.slice(-MAX_CMD_OUTPUT);
       resolve({ code, output });
     };
@@ -3396,6 +3408,9 @@ function commandEnv() {
   const login = loginShellPath();
   if (login) parts.push(login);
   if (g.after.length) parts.push(g.after.join(path.delimiter));
+  // Started from a Git Bash window, the app inherits a PATH where Git's find comes before
+  // Windows' own: `find /c /v ""`, which counts lines, then walked the whole C: drive.
+  if (process.platform === 'win32') parts.unshift(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'));
   env[key] = parts.filter(Boolean).join(path.delimiter);
   return env;
 }

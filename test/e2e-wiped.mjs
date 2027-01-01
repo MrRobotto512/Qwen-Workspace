@@ -100,6 +100,14 @@ try {
   // 4. a big open page
   await run('open');
   if (!/File: page\.html/.test(seen[0].all) || !/lines 1-\d+ of 905; find the rest/.test(seen[0].all) || /line 700 of/.test(seen[0].all)) fail('the whole page went along');
+
+  // 5. a command that prints without end
+  fs.writeFileSync(path.join(ws, 'flood.js'), "const t='/c/some/long/path/of/a/file\\n'.repeat(400);const go=()=>{while(process.stdout.write(t));process.stdout.once('drain',go)};go();\n");
+  const t0 = Date.now();
+  const flood = await win.evaluate(() => api.runCommand('node flood.js', 60_000, 'x'));
+  if (!/printed more than 50 MB/.test(flood.output) || Date.now() - t0 > 30_000) fail(`the flood: ${Date.now() - t0} ms, ${flood.output.slice(-200)}`);
+  const shown = await win.evaluate(() => document.querySelector('#term-out').textContent.length);
+  if (shown > 450_000) fail(`the terminal holds ${shown} characters`);
 } catch (e) {
   fail(String(e).split('\n').slice(0, 3).join(' '));
 } finally {
@@ -113,4 +121,4 @@ try {
   fs.rmSync(ws, { recursive: true, force: true });
 }
 if (process.exitCode) process.exit(process.exitCode);
-console.log('wiped smoke ok: a wrecked page was put back and both were told, the repeats stopped, changes by commands show in Changes and the open tab, files are read from disk, and a big page sends its start only');
+console.log('wiped smoke ok: a wrecked page was put back and both were told, the repeats stopped, changes by commands show in Changes and the open tab, files are read from disk, a big page sends its start only, and a flood of output was stopped with the window alive');

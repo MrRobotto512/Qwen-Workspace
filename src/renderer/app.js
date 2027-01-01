@@ -207,6 +207,7 @@ async function openWorkspace(dir, silent) {
   }).catch(() => {});
   $('#term-shell').textContent = ws.platform === 'win32' ? '· cmd.exe' : '· sh';
   $('#term-out').innerHTML = '';
+  termSize = 0;
   await loadConversations();
   renderAll();
   startGitSyncTimer();
@@ -1953,9 +1954,17 @@ function showTerminal(show, focus = true) {
   if (show && focus) $('#term-in').focus();
   saveLayout();
 }
+const TERM_KEEP = 400_000; // characters
+let termSize = 0;
 function termWrite(text, cls) {
   const out = $('#term-out');
   out.append(el('span', { class: cls, text }));
+  // The oldest output goes once there is a lot: a window full of text gets slow.
+  termSize += text.length;
+  while ((termSize > TERM_KEEP || out.childElementCount > 3000) && out.childElementCount > 1) {
+    termSize -= out.firstElementChild.textContent.length;
+    out.firstElementChild.remove();
+  }
   out.scrollTop = out.scrollHeight;
 }
 api.onCommandOutput((t) => termWrite(t));
@@ -2633,7 +2642,7 @@ function bindUi() {
   };
 
   $('#btn-term-close').onclick = () => showTerminal(false);
-  $('#btn-term-clear').onclick = () => $('#term-out').replaceChildren();
+  $('#btn-term-clear').onclick = () => { $('#term-out').replaceChildren(); termSize = 0; };
   $('#btn-term-bg').onclick = async () => {
     const n = await api.stopBackground();
     termWrite(`[stopped ${n} program${n === 1 ? '' : 's'} left running in the background]\n`, 'term-exit');
