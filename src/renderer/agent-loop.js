@@ -3993,7 +3993,7 @@ async function runOrSkip(c, call, row, seen, step) {
   const read = await readNow(call);
   // With notes on the files there is room for looking up details, not for reading everything again
   // in small pieces (a field test: three rounds of it, and no change). A change gives new room.
-  const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && isReadOnlyCommand(String(safeArgs(call).command || '')));
+  const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && (isReadOnlyCommand(String(safeArgs(call).command || '')) || Rereads.scriptLooks(String(safeArgs(call).command || ''))));
   // Only for a task that changes things: one that explains or reviews may read on.
   const building = c.wantsChange || !!c.runBefore?.size;
   if (looks && c.fileNotes && building && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
@@ -4176,7 +4176,8 @@ function endLine(args) {
 // The file and lines a call would read, by read_file or a command that only reads; else null.
 const readOfCall = (call) => {
   const args = safeArgs(call);
-  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: endLine(args) }
+  const script = call.function.name === 'run_command' && Rereads.scriptRead(args.command);
+  const read = script ? script : call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: endLine(args) }
     : call.function.name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform }) ? Rereads.commandRead(args.command) : null;
   return read?.path ? { ...read, path: normPath(read.path) } : null;
 };

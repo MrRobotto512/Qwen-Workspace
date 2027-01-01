@@ -50,10 +50,10 @@ let cpuAt = 0;
 let linkAt = 0;
 let link = []; // per card: MB/s to and from it
 const field = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0); // "[N/A]" on some cards
-const CARD_FIELDS = ['name', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit', 'pcie.link.gen.current', 'pcie.link.width.current'];
+const CARD_FIELDS = ['name', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit', 'pcie.link.gen.current', 'pcie.link.width.current', 'pci.bus_id', 'display_active'];
 function parseCards(out) {
   return String(out || '').trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(',').map((x) => x.trim())).filter((x) => x.length >= 6)
-    .map(([name, util, used, total, temp, watts, limit, gen, width]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts), limitW: field(limit), pcieGen: field(gen), pcieWidth: field(width) }));
+    .map(([name, util, used, total, temp, watts, limit, gen, width, pci, screen]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts), limitW: field(limit), pcieGen: field(gen), pcieWidth: field(width), pci: pci || '', screen: /^enabled|^yes/i.test(screen || '') }));
 }
 // "Rx Throughput : 3475000 KB/s" in `nvidia-smi -q`, one pair per card in the same order. Rx is
 // what the card receives.

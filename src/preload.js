@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   logWrite: (where, text) => ipcRenderer.send('log:write', where, text),
   logOpen: () => ipcRenderer.invoke('log:open'),
   logShare: () => ipcRenderer.invoke('log:share'),
+  monitorGpuJobs: (pcis, loaded) => ipcRenderer.invoke('monitor:gpuJobs', pcis, loaded),
   monitorHardware: (withCards) => ipcRenderer.invoke('monitor:hardware', withCards),
   syntaxCheck: (rel, before) => ipcRenderer.invoke('syntax:check', rel, before),
   saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),

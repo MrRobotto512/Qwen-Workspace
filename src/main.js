@@ -1996,6 +1996,11 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 
 // ---------- hardware & local models ----------
 let loadAsked = null; // one look at a time
+// What each card holds of the loaded models: [[{ name, layers, modelMB, ... }], ...], a list per card.
+ipcMain.handle('monitor:gpuJobs', async (_e, pcis, loaded) => {
+  const g = require('./gpujobs');
+  return g.jobs(await g.loadsNow(), (Array.isArray(pcis) ? pcis : []).slice(0, 16).map((pci) => ({ pci: String(pci) })), Math.min(8, Number(loaded) || 0));
+});
 ipcMain.handle('monitor:hardware', (_e, withCards) => (loadAsked ||= liveLoad({ withCards: withCards !== false }).finally(() => { loadAsked = null; })));
 ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 

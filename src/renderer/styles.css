@@ -754,6 +754,8 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .mon-panel { padding: 8px 10px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .mon-pt { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 12.5px; }
 .mon-line { display: grid; grid-template-columns: 74px minmax(84px, auto) 1fr; align-items: center; gap: 6px; min-height: 20px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mon-line.mon-wide { grid-template-columns: 76px 1fr; }
+.mon-line.mon-wide .mon-x { white-space: normal; }
 .mon-line .mon-n { color: var(--text-2); }
 .mon-line.small .mon-x { color: var(--text-3); white-space: nowrap; }
 .mon-line.hot .mon-x { color: var(--yellow); }

@@ -117,7 +117,27 @@ function points(list, max) {
   return list.map((v, i) => `${(100 - (list.length - 1 - i) * (100 / (KEEP - 1))).toFixed(1)},${(23 - Math.min(1, Math.max(0, v / top)) * 22).toFixed(1)}`).join(' ');
 }
 
-const MonitorExports = { speedStats, perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
+// What a card is doing, in a few words, and what it holds. `job`: its part of the model (from
+// src/gpujobs.js). Only said when there is more than one card: one alone does everything.
+function cardDoing(g, list, phase) {
+  const names = [...new Set(list.map((j) => j.name).filter(Boolean))].join(' + ');
+  if (!list.length) return g.util >= 10 ? 'Busy with another program' : 'Not used by the model';
+  if (phase === 'loading') return 'Loading the model';
+  if (g.util < 3) return 'Waiting, model ready';
+  const act = { reading: 'Reading the prompt', thinking: 'Thinking', writing: 'Writing', silent: 'Writing' }[phase];
+  return act ? `${act}${names ? ` · ${names}` : ''}` : 'Busy with another program';
+}
+function cardHolds(j) {
+  const g = (mb) => `${(mb / 1024).toFixed(1)} GB`;
+  return {
+    part: j.layers ? `${j.layers} of ${j.layersAll} layers` : `${Math.round(j.share * 100)}% of the model`,
+    mem: [`${g(j.modelMB)} ${j.cacheMB ? 'fixed' : 'model'}`, j.cacheMB ? `${g(j.cacheMB)} cache` : '', `${g(j.contextMB + j.computeMB)} context`].filter(Boolean).join(' · '),
+    tip: j.cacheMB ? `The model is too big for the cards, so ${g(j.hostMB)} of it is in normal memory. This card keeps its fixed part and a cache with room for ${Math.round((100 * j.cacheMB) / j.cacheOf)}% of the experts of its layers; the others are fetched when they are needed (PCIe, to card).`
+      : j.hostMB > 200 ? `${g(j.hostMB)} of the model did not fit on the cards and runs on the processor.` : 'The whole model is on the cards.'
+  };
+}
+
+const MonitorExports = { cardDoing, cardHolds, speedStats, perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
@@ -127,6 +147,8 @@ let held = null; // frozen: the moment shown, while the task goes on
 let live = { conv: null, tokens: [] }; // token counts of the running step
 let hw = null;
 let models = [];
+let jobs = []; // per card: what it holds of the loaded models
+let phaseNow = 'idle';
 let ctx = null;
 let timer = null;
 let tick = 0;
@@ -157,7 +179,14 @@ const reading = (name, value, more, cls = '') => el('div', { class: `mon-line ${
 const panel = (title, sub, ...lines) => el('div', { class: 'mon-panel' }, el('div', { class: 'mon-pt' }, el('b', { text: title }), el('span', { class: 'mon-s', text: sub || '' })), ...lines.filter(Boolean));
 function cardPanel(g, i) {
   const h = hist.cards[i] || { util: [], temp: [], watts: [], link: [] };
-  return panel(shortCard(g.name), '',
+  const many = hw.cards.length > 1;
+  const list = (many && jobs[i]) || [];
+  const held1 = list.length === 1 ? cardHolds(list[0]) : null;
+  const line = (name, value, tip) => el('div', { class: 'mon-line mon-wide', title: tip || '' }, el('span', { class: 'mon-n', text: name }), el('span', { class: 'mon-x', text: value }));
+  return panel(shortCard(g.name), many && g.screen ? 'also runs the screen' : '',
+    many && jobs.length ? line('Doing', cardDoing(g, list, phaseNow)) : null,
+    held1 ? line('Its part', held1.part, held1.tip) : list.length ? line('Its part', `parts of ${list.length} models`) : null,
+    held1 ? line('Holds', held1.mem, held1.tip) : null,
     reading('Load', `${g.util}%`, chart(h.util, 100)),
     reading('Memory', `${gb(g.usedMB)} of ${gb(g.totalMB)} GB`, bar(g.usedMB / Math.max(1, g.totalMB))),
     g.temp ? reading('Temperature', `${Math.round(g.temp)} °C`, chart(h.temp, 100), g.temp >= 85 ? 'hot' : '') : null,
@@ -208,6 +237,11 @@ async function measure(at, busy) {
   if (at % (busy ? 8 : 60) === 0 && state.settings.provider === 'ollama') {
     const got = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
     if (!held) models = got;
+    if (hw?.cards.length > 1 && !workingNode()) {
+      const on = got.filter((m) => m.size_vram > 0).length;
+      const is = await api.monitorGpuJobs(hw.cards.map((g) => g.pci), on).catch(() => []);
+      if (!held) jobs = on && !is.some((x) => x.length) ? [] : is; // not in the log: nothing is claimed
+    }
   }
   return look && !held;
 }
@@ -218,6 +252,7 @@ function draw() {
   const now = held?.at || Date.now();
   const p = c.live;
   const phase = phaseOf({ busy: c.busy, waiting: !!c.pendingQuestion || convStatus(c) === 'waiting', live: p, silent: !!p && Progress.pastReading(p, now) });
+  phaseNow = phase;
   const task = c.task || taskFromLog(c.log) || newTask(now);
   const since = task.at;
   const list = steps(c.log, since);
