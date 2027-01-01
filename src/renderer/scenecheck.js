@@ -15,7 +15,7 @@ function inspect(seen) {
   const scenes = (seen || []).filter((x) => x && x.isScene);
   const renderer = (seen || []).filter((x) => x && x.info && x.domElement).pop();
   if (!scenes.length || !renderer) return null;
-  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0 };
+  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0 };
   const label = (o) => o.name || (o.geometry && o.geometry.name) || (o.parent && !o.parent.isScene && o.parent.name) || '';
   const add = (list, o) => { list.push(label(o)); };
   for (const scene of scenes) {
@@ -35,6 +35,23 @@ function inspect(seen) {
       const pos = g && g.attributes && g.attributes.position;
       if (!pos || !pos.count) { add(out.noPosition, o); return; }
       if (Array.isArray(o.material) && !(g.groups && g.groups.length)) { add(out.noGroups, o); return; }
+      if (Array.isArray(o.material)) {
+        // A group whose materialIndex has no material is skipped in silence.
+        const gone = g.groups.filter((x) => !o.material[x.materialIndex]);
+        if (gone.length) {
+          const sum = (l) => l.reduce((n, x) => n + (Number.isFinite(x.count) ? x.count : 0), 0);
+          const share = sum(gone) / Math.max(1, sum(g.groups));
+          add(out.lost, o);
+          if (share > out.lostShare) { out.lostShare = share; out.lostTop = Math.max(...gone.map((x) => x.materialIndex)); out.lostMats = o.material.length; }
+        }
+      }
+      const nor = g.attributes.normal;
+      if (!o.isInstancedMesh && nor && nor.count > 2 && mats.every((m) => m && m.side === 0) && o.matrixWorld.elements[5] > 0) {
+        let all = true;
+        const every = Math.max(1, Math.floor(nor.count / 40)) * 3;
+        for (let i = 1; i < nor.array.length && all; i += every) all = nor.array[i] < -0.5;
+        if (all) add(out.down, o);
+      }
       const a = pos.array;
       const step = Math.max(1, Math.floor(a.length / 60));
       for (let i = 0; i < a.length; i += step) if (Number.isNaN(a[i])) { add(out.nan, o); return; }
@@ -44,7 +61,7 @@ function inspect(seen) {
     });
   }
   const pack = (l) => ({ n: l.length, names: [...new Set(l.filter(Boolean))].slice(0, 6) });
-  for (const k of ['noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
+  for (const k of ['lost', 'down', 'noGroups', 'empty', 'single', 'nan', 'noPosition', 'zero']) out[k] = pack(out[k]);
   return out;
 }
 const CHECK = `(${inspect.toString()})(window.__qwsSeen)`;
@@ -56,7 +73,9 @@ function report(s) {
   const num = (n) => Number(n || 0).toLocaleString('en-US');
   const p = (n, one, many) => `${num(n)} ${n === 1 ? one : many}`;
   const why = [];
-  if (s.noGroups.n) why.push(`${p(s.noGroups.n, 'mesh has', 'meshes have')} an array of materials but a geometry without groups${list(s.noGroups)}: three.js draws nothing of them. Where the parts are merged, call geometry.addGroup(firstIndex, indexCount, materialIndex) for each part (mergeGeometries(list, true) does it), or pass one material.`);
+  if (s.noGroups.n) why.push(`${p(s.noGroups.n, 'mesh has', 'meshes have')} an array of materials but a geometry without groups${list(s.noGroups)}: three.js draws nothing of them. Where the parts are merged, call geometry.clearGroups() and geometry.addGroup(first, count, materialIndex) with an index into that array, or pass one material.`);
+  if (s.lost.n) why.push(`${p(s.lost.n, 'mesh has', 'meshes have')} groups that point to materials that do not exist${list(s.lost)}, for example materialIndex ${s.lostTop} with ${p(s.lostMats, 'material', 'materials')}: those parts, up to ${Math.round(s.lostShare * 100)}% of a mesh, are not drawn. mergeGeometries(list, true) numbers the groups by part, not by material. Give each group the materialIndex of its part's material, or cover everything with one group: clearGroups(); addGroup(0, vertexOrIndexCount, 0).`);
+  if (s.down.n) why.push(`${p(s.down.n, 'mesh faces', 'meshes face')} straight down${list(s.down)} and can't be seen from above (a road or floor with its triangles wound the wrong way): swap two indices of each triangle, or set side: THREE.DoubleSide.`);
   if (s.noPosition.n) why.push(`${p(s.noPosition.n, 'mesh has', 'meshes have')} a geometry without vertices${list(s.noPosition)}.`);
   if (s.nan.n) why.push(`${p(s.nan.n, 'mesh has', 'meshes have')} NaN in the positions or the matrix${list(s.nan)}: look for a division by zero or a missing argument.`);
   if (s.zero.n) why.push(`${p(s.zero.n, 'mesh is', 'meshes are')} scaled to zero${list(s.zero)}.`);
@@ -65,7 +84,7 @@ function report(s) {
   if (s.empty.n) hints.push(`${p(s.empty.n, 'InstancedMesh has', 'InstancedMesh have')} count 0 and show${s.empty.n === 1 ? 's' : ''} nothing${list(s.empty)}${s.empty.n > 3 ? '. Fine for levels of detail that are not in use, else nothing was placed' : ''}.`);
   if (s.lit && !s.lights) hints.push('There is no light in the scene, so lit materials are black.');
   const head = `three.js scene: ${p(s.meshes, 'mesh', 'meshes')}${s.instanced ? `, ${num(s.instanced)} of them instanced with ${num(s.copies)} copies in all` : ''}; the last frame took ${p(s.calls, 'draw call', 'draw calls')} and ${num(s.triangles)} triangles.`;
-  const bad = s.noGroups.n + s.noPosition.n + s.nan.n + s.zero.n;
+  const bad = s.lost.n + s.down.n + s.noGroups.n + s.noPosition.n + s.nan.n + s.zero.n;
   return { bad, text: [head, why.length ? `NEVER DRAWN, fix this first:\n${why.map((w) => `- ${w}`).join('\n')}` : '', hints.length ? `Look at this:\n${hints.map((w) => `- ${w}`).join('\n')}` : ''].filter(Boolean).join('\n') };
 }
 

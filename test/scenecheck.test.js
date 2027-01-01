@@ -18,9 +18,20 @@ test('a city that is placed but never drawn: what and why', () => {
 });
 
 test('a scene in order gets one line, a page without three.js none', () => {
-  const r = S.report(S.inspect(page([{ isLight: true }, mesh(), inst(40, 50), mesh({ material: [{}, {}], geometry: geo([{}, {}]) })])));
+  const r = S.report(S.inspect(page([{ isLight: true }, mesh(), inst(40, 50), mesh({ material: [{}, {}], geometry: geo([{ materialIndex: 0, count: 3 }, { materialIndex: 1, count: 3 }]) })])));
   assert.ok(r.bad === 0 && r.text.split('\n').length === 1);
   assert.strictEqual(S.report(S.inspect([])), null);
   assert.strictEqual(S.inspect(undefined), null);
   assert.match(S.report(S.inspect(page([mesh()]))).text, /no light/);
+});
+
+test('parts without a material and a road that faces down', () => {
+  const groups = Array.from({ length: 60 }, (_, i) => ({ start: i * 36, count: 36, materialIndex: i }));
+  const tower = inst(3, 9, { name: 'glass-tower', material: [{}, {}, {}], geometry: geo(groups) });
+  const facing = (y, side = 0) => mesh({ name: `road${y}${side}`, material: { side }, geometry: { ...geo(), attributes: { ...geo().attributes, normal: { count: 3, array: [0, y, 0, 0, y, 0, 0, y, 0] } } } });
+  const r = S.report(S.inspect(page([{ isLight: true }, tower, facing(-1), facing(1), facing(-1, 2)])));
+  assert.strictEqual(r.bad, 2);
+  assert.match(r.text, /1 mesh has groups that point to materials that do not exist \(glass-tower\), for example materialIndex 59 with 3 materials: those parts, up to 95%/);
+  assert.match(r.text, /1 mesh faces straight down \(road-10\)/);
+  assert.ok(!/mergeGeometries\(list, true\) does it/.test(r.text));
 });
