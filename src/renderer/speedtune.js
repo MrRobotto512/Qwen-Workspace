@@ -87,11 +87,67 @@ function rounds(facts = {}) {
   return out;
 }
 
-function describeOptions(o) {
+// Which card is main_gpu 0, 1, ...? Ollama counts the fastest first and nvidia-smi goes by slot,
+// so the number alone can name the wrong card. Each try reports the memory in use per card: the
+// one that filled up while the model ran on card i, against its emptiest moment, is card i.
+// -> { 0: 'RTX 4070' }, without the cards that stay unclear.
+function nameCards(rows) {
+  const seen = (rows || []).filter((r) => r.cards?.length);
+  if (!seen.length) return {};
+  const all = seen[0].cards;
+  if (seen.some((r) => r.cards.length !== all.length)) return {};
+  const least = all.map((_, j) => Math.min(...seen.map((r) => r.cards[j].usedMB)));
+  const short = (j) => {
+    const name = all[j].name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
+    return all.filter((x) => x.name === all[j].name).length > 1 ? `${name} (card ${j + 1})` : name;
+  };
+  const found = {};
+  for (const r of seen) {
+    const i = r.options?.main_gpu;
+    if (i == null || r.error) continue;
+    const grown = r.cards.map((x, j) => ({ j, mb: x.usedMB - least[j] })).sort((a, b) => b.mb - a.mb);
+    if (grown[0].mb > 500 && !(grown[1]?.mb > grown[0].mb / 2)) found[i] = grown[0].j;
+  }
+  const js = Object.values(found);
+  return Object.fromEntries(Object.entries(found).filter(([, j]) => js.filter((x) => x === j).length === 1).map(([i, j]) => [i, short(j)]));
+}
+
+const sameOptions = (a, b) => {
+  const [x, y] = [cleanOptions(a), cleanOptions(b)];
+  return Object.keys(KEYS).every((k) => x[k] === y[k]);
+};
+// Every setting that was timed, once, as saved with the tuning: the user can pick another one.
+// Ollama's own settings were timed twice when something won: the faster run counts.
+function triesOf(rows) {
+  const out = [];
+  for (const r of rows || []) {
+    const options = cleanOptions(r.options);
+    const t = r.error ? { options, error: errorText(r.error) } : { options, promptTps: r.promptTps, genTps: r.genTps };
+    const at = out.findIndex((x) => sameOptions(x.options, options));
+    if (at < 0) out.push(t);
+    else if (stepSeconds(t) < stepSeconds(out[at])) out[at] = t;
+  }
+  return out;
+}
+// Why one card, or what it costs: the same settings with the cards left to Ollama, when timed.
+// (It spreads a model that does not fit one card, and may use a single card for one that does.)
+function whyOneCard(tries, options, names) {
+  const o = cleanOptions(options);
+  if (o.main_gpu == null) return '';
+  const { main_gpu: i, ...rest } = o;
+  const one = (tries || []).find((t) => !t.error && sameOptions(t.options, o));
+  const all = (tries || []).find((t) => !t.error && sameOptions(t.options, rest));
+  const c = one && all ? compare(all, one) : null;
+  if (!c) return '';
+  return `${c.verdict === 'slower' ? `Why only ${names?.[i] ? `the ${names[i]}` : `card #${i}`}: with Ollama's own choice of cards` : 'With Ollama\'s own choice of cards'}, ${c.text}.`;
+}
+
+// `names`: nameCards()'s answer, where the cards could be told apart.
+function describeOptions(o, names) {
   const c = cleanOptions(o);
   const parts = [];
   if (c.draft_num_predict) parts.push(`drafts ${c.draft_num_predict} tokens ahead`);
-  if (c.main_gpu != null) parts.push(`one card only (#${c.main_gpu})`);
+  if (c.main_gpu != null) parts.push(names?.[c.main_gpu] ? `${names[c.main_gpu]} only` : `one card only (#${c.main_gpu})`);
   if (c.num_batch) parts.push(`reads ${c.num_batch} tokens at a time`);
   return parts.length ? parts.join(' + ') : 'Ollama\'s own settings';
 }
@@ -117,6 +173,17 @@ async function search({ facts, first, measure, onRow = () => {}, stopped = () =>
       if (!m.error && better(m, best) && stepSeconds(m) < stepSeconds(top)) top = { options, ...m };
     }
     best = top;
+  }
+  // One card won before the bigger batches were added: time Ollama's choice with them too, which is
+  // both the fair comparison and a setting the user may prefer.
+  if (best.options.main_gpu != null && best.options.num_batch) {
+    if (stopped()) return { stopped: true, rows };
+    const { main_gpu, ...options } = best.options;
+    const m = await measure(options, limitMs);
+    if (stopped()) return { stopped: true, rows };
+    if (m.fatal) return { error: m.error, rows };
+    note({ options, ...m });
+    if (!m.error && better(m, best)) best = { options, ...m };
   }
   let base = first;
   if (Object.keys(best.options).length) {
@@ -170,12 +237,13 @@ const rate = (x) => (x >= 100 ? String(Math.round(x)) : x >= 10 ? x.toFixed(0) :
 const speedText = (m) => `writes ${rate(m.genTps)} tok/s · reads ${rate(m.promptTps)} tok/s`;
 
 // `kept`: the options an earlier run had left in use, which a run without a winner takes away.
-function resultText(r, kept) {
+// `names`, `keptNames`: nameCards() of this run and of that one.
+function resultText(r, kept, names, keptNames) {
   if (!Object.keys(r.best.options).length) {
     const had = Object.keys(cleanOptions(kept)).length > 0;
-    return `Ollama's own settings are already the fastest of those tried (${speedText(r.base)}). ${had ? `The settings kept before (${describeOptions(kept)}) no longer win, so they were removed.` : 'Nothing was changed.'}`;
+    return `No setting was clearly faster than Ollama's own (at least ${Math.round(MIN_GAIN * 100)}% is needed, less is noise): ${speedText(r.base)}. ${had ? `The settings kept before (${describeOptions(kept, keptNames)}) no longer win, so they were removed.` : 'Nothing was changed.'}`;
   }
-  return `Kept: ${describeOptions(r.best.options)}. A typical agent step takes ${stepSeconds(r.best).toFixed(1)} s instead of ${stepSeconds(r.base).toFixed(1)} s (${r.faster.toFixed(2)}× as fast): ${speedText(r.best)}, before: ${speedText(r.base)}.`;
+  return `Kept: ${describeOptions(r.best.options, names)}. A typical agent step takes ${stepSeconds(r.best).toFixed(1)} s instead of ${stepSeconds(r.base).toFixed(1)} s (${r.faster.toFixed(2)}× as fast): ${speedText(r.best)}, before: ${speedText(r.base)}.`;
 }
 
 // ---------- the expert cache ----------
@@ -256,7 +324,7 @@ function errorText(error) {
   return LOAD_FAILED.test(t) ? `did not load (${why})` : why;
 }
 
-const SpeedTuneExports = { errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, compare, cacheState, remember, platformOf, moeCacheAdvice, testPrompt, speeds };
+const SpeedTuneExports = { nameCards, sameOptions, triesOf, whyOneCard, errorText, MIN_GAIN, MOE_CACHE_VERSION, LOAD_FAILED, tuneKey, cleanOptions, entryFor, settlesFit, optionsFor, hasDraftLayer, stepSeconds, better, rounds, describeOptions, search, speedText, resultText, compare, cacheState, remember, platformOf, moeCacheAdvice, testPrompt, speeds };
 if (typeof module !== 'undefined' && module.exports) module.exports = SpeedTuneExports;
 if (typeof window !== 'undefined') window.SpeedTune = SpeedTuneExports;
 })();

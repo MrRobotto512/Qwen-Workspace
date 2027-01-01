@@ -405,8 +405,12 @@ const DELEGATE_TOOL = {
 function parallelSubagents() {
   return state.settings.provider === 'ollama' && Nodes.multiNode(state.settings);
 }
+// The helper model for light subtasks (helper.js), when it is on.
+function activeHelper() {
+  return state.settings.provider === 'ollama' ? Helper.active(state.settings, Nodes.normalizeNodes(state.settings)) : null;
+}
 function subagentsAvailable(c) {
-  return !c?.isSubagent && state.settings.subagents !== false && (parallelSubagents() || highPerfConfigured() || !!heavyOverride());
+  return !c?.isSubagent && state.settings.subagents !== false && (parallelSubagents() || !!activeHelper() || highPerfConfigured() || !!heavyOverride());
 }
 
 function toolsFor(c) {
@@ -597,8 +601,9 @@ function normPath(p) {
 }
 
 // A long result keeps its start and its end (toolbudget.js): errors and test failures are at the end.
-function truncate(s) {
-  const max = Math.min(MAX_TOOL_RESULT, ToolBudget.budgetFor(state.settings?.contextLength));
+// Sized for the window of the conversation it goes to: the helper model's is smaller.
+function truncate(s, c) {
+  const max = Math.min(MAX_TOOL_RESULT, ToolBudget.budgetFor(c ? windowOf(c) : state.settings?.contextLength));
   return ToolBudget.headTail(String(s ?? ''), max).text;
 }
 

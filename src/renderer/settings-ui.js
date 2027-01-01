@@ -376,6 +376,7 @@ async function renderStrataGuide() {
 }
 
 function renderNodesSettings() {
+  helperState();
   const list = $('#nodes-list');
   renderTailnet();
   list.replaceChildren(...settingsNodes.map((n) => {
@@ -603,8 +604,8 @@ async function pickSpeedTune(n, sub, anchor) {
     return {
       label: model,
       icon: e && !e.off ? 'check' : 'zap',
-      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options),
-      onClick: () => runSpeedTune(n, url, model, h.version)
+      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options, e.cards),
+      onClick: () => (e ? openSpeedTune(n, url, model, h.version) : runSpeedTune(n, url, model, h.version))
     };
   }));
 }
@@ -612,6 +613,51 @@ async function pickSpeedTune(n, sub, anchor) {
 async function saveSpeedTune(key, entry) {
   const all = { ...((await api.getSettings()).speedTune || {}), [key]: entry };
   state.settings = await api.setSettings({ speedTune: all });
+}
+
+// Measured with a smaller window than the one set now: such a tuning is not applied.
+const windowGrew = (e) => e.numCtx < (Number(state.settings.contextLength) || 0);
+// Every setting that was timed, with a button to use another one than the fastest.
+function drawTries(box, { n, model, key, status }) {
+  const entry = state.settings.speedTune?.[key];
+  if (!entry) return box.replaceChildren();
+  const tooSmall = windowGrew(entry);
+  const use = async (t) => {
+    await saveSpeedTune(key, { ...state.settings.speedTune[key], options: t.options, picked: true, off: undefined }); // `after` stays the best of the run: the next one is compared with it
+    forgetFitChecks(model);
+    status.textContent = `${model} on ${n.name} now uses: ${SpeedTune.describeOptions(t.options, entry.cards)}. ${tooSmall ? `That applies up to a window of ${entry.numCtx}; yours is larger now, so tune again to use it` : 'It takes effect with the next message, which loads the model again'}.`;
+    drawTries(box, { n, model, key, status });
+    renderNodesSettings();
+  };
+  const why = entry.off ? '' : SpeedTune.whyOneCard(entry.tries, entry.options, entry.cards);
+  // Only when it is clearly so: the same margin the tuner needs to prefer a setting.
+  const timed = (entry.tries || []).filter((t) => !t.error);
+  const fastest = timed.find((t) => timed.every((x) => x === t || SpeedTune.better(t, x)));
+  box.replaceChildren(...(entry.tries || []).map((t) => {
+    const inUse = !entry.off && SpeedTune.sameOptions(t.options, entry.options);
+    return el('div', { class: `tune-row${inUse ? ' best' : ''}` },
+      el('span', { text: SpeedTune.describeOptions(t.options, entry.cards) }),
+      el('span', { text: t.error || `${SpeedTune.speedText(t)} · ${SpeedTune.stepSeconds(t).toFixed(1)} s a step${t === fastest ? ' (fastest)' : ''}` }),
+      t.error ? el('span', { class: 'tune-use' }) : inUse ? el('span', { class: 'tune-use', text: tooSmall ? 'Chosen' : 'In use' }) : el('button', { class: 'ghost tune-use', text: 'Use this', onclick: () => (tuning ? flash('Wait until the speed test is done') : use(t)) }));
+  }), ...(why ? [el('div', { class: 'hint tune-why', text: why })] : []));
+}
+
+// A model that was tuned before: what was measured, to choose from, before timing it all again.
+function openSpeedTune(n, url, model, version) {
+  if (tuning) return flash('A speed test is already running');
+  const key = SpeedTune.tuneKey(url, model);
+  const e = state.settings.speedTune[key];
+  const status = $('#speed-tune-status');
+  const tries = el('div');
+  $('#speed-tune').classList.remove('hidden');
+  $('#speed-tune-title').textContent = `Tune for speed: ${model} on ${n.name}`;
+  status.textContent = `${e.off ? 'Turned off, because these settings no longer loaded' : windowGrew(e) ? 'Not in use, because your context window is larger now (tune again)' : 'In use'}: ${SpeedTune.describeOptions(e.options, e.cards)}. Measured ${new Date(e.at).toLocaleDateString()} with a window of ${e.numCtx}.${e.tries ? '' : ' That version did not keep the other results: tune again to compare them and choose.'}`;
+  $('#speed-tune-rows').replaceChildren(tries);
+  drawTries(tries, { n, model, key, status });
+  $('#speed-tune-actions').replaceChildren(
+    el('button', { class: 'ghost', text: 'Tune again', onclick: () => runSpeedTune(n, url, model, version) }),
+    el('button', { class: 'ghost', text: 'Close', onclick: () => $('#speed-tune').classList.add('hidden') }));
+  $('#speed-tune').scrollIntoView({ block: 'nearest' });
 }
 
 async function runSpeedTune(n, url, model, version) {
@@ -674,10 +720,15 @@ async function runSpeedTune(n, url, model, version) {
     const versionOk = CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION);
     const cache = SpeedTune.cacheState({ ...facts, spilledBefore: !!prev?.spilled, size: first.size, fileSize: info.fileSize, versionOk });
     const runs = SpeedTune.remember(prev, { cache, after: speed(r.best), numCtx });
-    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), tries: SpeedTune.triesOf(r.rows), cards: SpeedTune.nameCards(r.rows), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
     await saveSpeedTune(key, entry);
     forgetFitChecks(model);
-    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
+    const replaced = prev?.picked && !prev.off && !SpeedTune.sameOptions(prev.options, entry.options);
+    status.textContent = SpeedTune.resultText(r, prev && !prev.off && !replaced ? prev.options : null, entry.cards, prev?.cards)
+      + (replaced ? ` Your own choice (${SpeedTune.describeOptions(prev.options, prev.cards)}) was replaced; pick it again below if you prefer it.` : '');
+    const tries = el('div');
+    list.replaceChildren(tries);
+    drawTries(tries, { n, model, key, status });
     if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) {
       line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
       const c = SpeedTune.compare(r.best, prev.after);
@@ -701,9 +752,6 @@ async function runSpeedTune(n, url, model, version) {
         copy(advice.command);
       }
     }
-    if (Object.keys(entry.options).length) {
-      actions.append(el('button', { class: 'ghost', text: 'Use Ollama\'s own settings instead', onclick: async () => { await saveSpeedTune(key, { ...entry, options: {} }); forgetFitChecks(model); status.textContent = `${model} on ${n.name} is back on Ollama's own settings.`; renderNodesSettings(); } }));
-    }
   } catch (e) {
     status.textContent = `The speed test failed: ${cleanError(e)}. Nothing was changed.`;
   } finally {
@@ -714,14 +762,156 @@ async function runSpeedTune(n, url, model, version) {
   }
 }
 
+// ---------- The helper model (v0.76, helper.js) ----------
+const helperNodes = () => Nodes.normalizeNodes(state.settings).filter((n) => n.enabled && !n.kind);
+// What the everyday model is loaded with on a computer, and which card that holds it to.
+const everydayOptions = (url) => SpeedTune.optionsFor(state.settings.speedTune, url, state.settings.model, state.settings.contextLength);
+function helperState() {
+  const h = state.settings.helper;
+  $('#helper-state').textContent = Helper.describe(h, state.settings);
+  $('#helper-off').classList.toggle('hidden', !(h?.on && !h.off));
+  $('#helper-test').textContent = h?.on && !h.off ? 'Test and use this one' : 'Test and turn on';
+}
+async function fillHelper() {
+  const nodes = helperNodes();
+  const h = state.settings.helper;
+  const pickNode = $('#helper-node');
+  const status = $('#helper-status');
+  const was = pickNode.value || h?.nodeId;
+  pickNode.replaceChildren(...nodes.map((n) => el('option', { value: n.id, text: n.name })));
+  if (nodes.some((n) => n.id === was)) pickNode.value = was;
+  const node = nodes.find((n) => n.id === pickNode.value);
+  if (state.settings.provider !== 'ollama' || !node) {
+    status.textContent = 'This needs Ollama as the everyday provider.';
+    $('#helper-test').disabled = true;
+    return;
+  }
+  const [info] = await api.nodesCheck([{ id: node.id, baseUrl: node.baseUrl }]).catch(() => []);
+  if (pickNode.value !== node.id) return; // another computer was chosen meanwhile
+  // One copy per model: the everyday one cannot be its own helper.
+  const models = (info?.models || []).filter((m) => !Nodes.sameModel(m, state.settings.model));
+  $('#helper-model').replaceChildren(...models.map((m) => el('option', { value: m, text: m })));
+  if (models.includes(h?.model)) $('#helper-model').value = h.model;
+  $('#helper-test').disabled = !models.length;
+  const tunes = Object.entries(state.settings.speedTune || {}).filter(([k]) => k.startsWith(SpeedTune.tuneKey(node.baseUrl, 'x').replace(/x:latest$/, '')));
+  const names = Object.assign({}, ...tunes.map(([, e]) => e.cards || {}), h?.nodeId === node.id && h.cardName ? { [h.options.main_gpu]: h.cardName } : {});
+  const busyCard = everydayOptions(node.baseUrl).main_gpu;
+  const count = node.id === Nodes.THIS_PC_ID && state.specs?.gpus?.length ? state.specs.gpus.filter((g) => g.vendor === state.specs.gpu?.vendor && !g.unified && g.vramGB >= 2).length : 2;
+  const cards = Array.from({ length: Math.max(2, count) }, (_, i) => i);
+  $('#helper-card').replaceChildren(...cards.map((i) => el('option', { value: String(i), text: `${names[i] || `Card #${i}`}${i === busyCard ? ` (used by ${state.settings.model})` : ''}` })));
+  $('#helper-card').value = String(h?.nodeId === node.id ? h.options?.main_gpu ?? 1 : cards.find((i) => i !== busyCard) ?? 1);
+  if (!models.length) status.textContent = info?.up ? `${node.name} has no other model. Get a small one in the model menu first, for example qwen3:8b.` : `${node.name} is not answering.`;
+  else if (h?.on && !h.off && Helper.paused(state.settings)) status.textContent = `Paused: ${Helper.paused(state.settings)}.`;
+  else if (h?.on && !h.off && h.nodeId === node.id) status.textContent = `On: ${h.model} ${SpeedTune.speedText(h)} with a window of ${h.numCtx}.`;
+  else status.textContent = busyCard == null ? `${state.settings.model} may use all cards here. If the test says so, tune it for speed first and choose a result with one card.` : '';
+}
+
+async function testHelper() {
+  if (tuning) return flash('A speed test is already running');
+  const node = helperNodes().find((n) => n.id === $('#helper-node').value);
+  const model = $('#helper-model').value;
+  const card = Number($('#helper-card').value);
+  const status = $('#helper-status');
+  if (!node || !model) return;
+  const url = node.baseUrl;
+  const everyday = state.settings.model;
+  const mine = everydayOptions(url);
+  if (Nodes.sameModel(model, everyday)) {
+    await fillHelper();
+    status.textContent = 'The helper must be another model than the everyday one: Ollama runs one copy of each.';
+    return;
+  }
+  if (mine.main_gpu === card) {
+    status.textContent = `${everyday} already uses that card. Pick the other one.`;
+    return;
+  }
+  const run = { stop: false };
+  tuning = run;
+  $('#helper-test').disabled = true;
+  try {
+    const [info] = await api.nodesCheck([{ id: node.id, baseUrl: url }]).catch(() => []);
+    const shares = Nodes.nodeHasModel(info, everyday); // does the everyday model run on that computer too?
+    const facts = (await api.ollamaFitInfo(url, model).catch(() => null)) || {};
+    const specs = node.id === Nodes.THIS_PC_ID ? state.specs : null;
+    // The card's size, where its name is known and says which it is.
+    const label = $('#helper-card').selectedOptions[0]?.textContent || '';
+    const short = (g) => g.name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '');
+    const cardGB = (specs?.gpus || []).filter((g) => label.startsWith(short(g))).sort((a, b) => short(b).length - short(a).length)[0]?.vramGB || 0; // not the 4060 for a 4060 Ti
+    const tries = Helper.windows({ fileSize: facts.fileSize, info: facts.modelInfo, cardGB, want: state.settings.contextLength });
+    if (!tries.length) {
+      status.textContent = `${model} is too big for that card with a window an agent can use. Pick a smaller one. Nothing was changed.`;
+      return;
+    }
+    // The helper used so far would stand in the way, and Ollama could unload the everyday model first.
+    const old = state.settings.helper;
+    if (old?.on && !old.off && SpeedTune.tuneKey(old.baseUrl, 'x') === SpeedTune.tuneKey(url, 'x') && !Nodes.sameModel(old.model, model)) {
+      status.textContent = `Unloading ${old.model}…`;
+      await api.ollamaKeepAlive(url, old.model, '0', old.numCtx, true).catch(() => {});
+      for (let i = 0; i < 20 && (await api.ollamaPs(url).catch(() => [])).some((x) => Nodes.sameModel(x.name, old.model)); i++) await new Promise((r) => setTimeout(r, 500));
+    }
+    const busy = (r) => r.busy && (status.textContent = 'A chat is running. Test the helper when nothing is running. Nothing was changed.');
+    let text = '';
+    const seen = []; // the memory in use per card, try by try: names the card
+    for (const numCtx of tries) {
+      let before = null;
+      if (shares) {
+        status.textContent = `Loading ${everyday} first, to see that both stay loaded…`;
+        before = await api.ollamaMeasure(url, everyday, { numCtx: state.settings.contextLength, options: mine, loadOnly: true }).catch((e) => ({ error: cleanError(e), fatal: true }));
+        if (busy(before)) return;
+        if (before.error) {
+          status.textContent = `${everyday} could not be loaded: ${SpeedTune.errorText(before.error)}. Nothing was changed.`;
+          return;
+        }
+      }
+      status.textContent = `Testing ${model} next to it with a window of ${numCtx}…`;
+      if (before) seen.push({ options: {}, cards: before.cards });
+      const options = { ...SpeedTune.optionsFor(state.settings.speedTune, url, model, numCtx), main_gpu: card };
+      const result = await api.ollamaMeasure(url, model, { numCtx, options }).catch((e) => ({ error: cleanError(e), fatal: true }));
+      if (busy(result)) return;
+      const v = Helper.verdict({ result, everyday, wasLoaded: shares, everydayCard: mine.main_gpu, sameModel: Nodes.sameModel });
+      if (v.ok) {
+        // Named by the memory that filled up, as in the speed tuner.
+        const cardName = SpeedTune.nameCards([...seen, { options, cards: result.cards }])[card];
+        state.settings = await api.setSettings({ helper: { on: true, nodeId: node.id, baseUrl: url, model, numCtx, options: SpeedTune.cleanOptions(options), everyday: { model: everyday, shared: shares, card: mine.main_gpu ?? null, numCtx: Number(state.settings.contextLength) || 0 }, ...(cardName ? { cardName } : {}), promptTps: result.promptTps, genTps: result.genTps, at: Date.now() } });
+        await fillHelper();
+        status.textContent = `On: ${Helper.describe(state.settings.helper)}${shares ? `, next to ${everyday}: both stayed loaded` : ''}. ${SpeedTune.speedText(result)}, with a window of ${numCtx}.`;
+        return;
+      }
+      text = v.text;
+      if (!v.retry) break;
+    }
+    status.textContent = `${model}: ${text}. Nothing was changed.`;
+  } finally {
+    tuning = null;
+    $('#helper-test').disabled = false;
+    helperState();
+  }
+}
+
+// Projects where PowerShell runs without a card (psread.js), each with a way back.
+function renderPsProjects() {
+  const roots = Object.keys(state.settings.powershellProjects || {});
+  $('#ps-projects').replaceChildren(...(roots.length ? [el('div', { class: 'hint', text: 'PowerShell runs without asking in these projects while Full auto is on:' })] : []),
+    ...roots.map((root) => el('div', { class: 'mcp-item' },
+      el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-sub', text: root })),
+      el('button', { class: 'ghost', text: 'Ask again', onclick: async () => {
+        const { [root]: _gone, ...rest } = state.settings.powershellProjects;
+        state.settings = await api.setSettings({ powershellProjects: rest });
+        renderPsProjects();
+      } }))));
+}
+
 async function runModelCheck(n, url, model, sub) {
   sub.classList.remove('bad');
   sub.textContent = `Checking ${model} (loads the model; can take a minute)…`;
   const isThis = n.id === Nodes.THIS_PC_ID;
   // The agent's own model keeps the node's keep-alive (no reload, no change); any other model
   // checked is held only 5 minutes, as before.
+  // The helper model is checked as it runs: with its own window and card.
+  const help = Helper.active(state.settings, Nodes.normalizeNodes(state.settings));
+  const asHelper = help?.node.id === n.id && Nodes.sameModel(help.model, model);
   const keep = isThis ? (Nodes.sameModel(model, state.settings.model) ? state.settings.keepAlive : '5m') : n.keepAlive;
-  const v = await api.modelProbe(url, model, { numCtx: Number(state.settings.contextLength) || 32768, keepAlive: keep });
+  const v = await api.modelProbe(url, model, { numCtx: asHelper ? help.numCtx : Number(state.settings.contextLength) || 32768, keepAlive: asHelper ? help.node.keepAlive : keep, helper: asHelper });
   const line = v.error ? `${model}: check failed — ${v.error}` : `${model}: ${v.ok ? 'tool calls OK' : 'NOT reliable for agent work'} · ${v.prompt.detail} ${v.tool.detail} (${v.seconds}s)`;
   sub.textContent = line;
   sub.classList.toggle('bad', !v.ok);
@@ -909,6 +1099,7 @@ function openSettings() {
   // (still empty) box over it (a headless benchmark saved the form at once and emptied USER.md).
   $('#s-userMemory').dataset.loaded = '';
   api.userMemoryGet().then((text) => { state.userMemory = text; $('#s-userMemory').value = text; $('#s-userMemory').dataset.loaded = '1'; }).catch(() => {});
+  if ($('#helper-box').open) fillHelper(); // its model list may be old
   $('#node-diag-box').classList.add('hidden'); // a stale doctor report never greets a fresh visit
   for (const k of ['provider', 'baseUrl', 'apiKey', 'model', 'temperature', 'fontSize', 'contextLength', 'maxResponseTokens', 'keepAlive', 'searchProvider', 'searchApiKey', 'searxngUrl']) $(`#s-${k}`).value = s[k] ?? '';
   $('#s-webResearch').checked = s.webResearch !== false;
@@ -939,6 +1130,7 @@ function openSettings() {
   $('#skill-install-result').textContent = '';
   $('#s-approvalMode').value = approvalMode();
   $('#s-allowedCommands').value = (s.allowedCommands || []).join(', ');
+  renderPsProjects();
   $('#s-maxSteps').value = s.maxSteps || DEFAULT_MAX_STEPS;
   const h = s.heavy || {};
   $('#s-heavy-enabled').checked = !!h.enabled;
@@ -1163,7 +1355,7 @@ async function pickDefaultModel() {
     /* hardware probe failed */
   }
   model = model || 'qwen2.5-coder:7b';
-  state.settings = await api.setSettings({ model, modelPicked: true });
+  state.settings = await api.setSettings({ model, modelPicked: true }, { ifNoModel: true });
   applySettingsToUi();
 }
 

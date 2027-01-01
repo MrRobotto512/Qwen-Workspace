@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 const { fileURLToPath } = require('node:url');
 const net = require('node:net');
 const updater = require('./updater');
-const { detectSpecs, withGpuPlan } = require('./hardware');
+const { cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
 // Model requests never time out on their own. Node's fetch gives up after 5 minutes without a
 // byte (undici's headers/body timeouts), and a local model spilling onto the CPU can read a long
 // prompt that long before streaming anything — a field report lost two steps to
@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   lessonsEnabled: true,
   subagents: true, // with 2+ Ollama nodes, the agent may run independent subtasks in parallel on them
   checksGate: true, // run the project's approved .qwen/checks.json before and after agent tasks
+  powershellProjects: {}, // project root -> true: PowerShell runs there without a card in Full auto, except what psread.js lists (v0.76)
   checksApproved: {}, // project root -> the exact checks.json text the user allowed to run
   skillWriter: true, // after a long task that worked, propose a reusable skill (approval card)
   reviewPass: false, // planner reviews each task's diff and hands fixes back (2 rounds max) // after a task that ran commands, propose lessons for QWEN.md (always behind the diff card)
@@ -85,6 +86,7 @@ const DEFAULT_SETTINGS = {
   mcpServers: [], // [{ name, command, args, env, url, type, cwd, enabled }]
   mcpProjectOff: {}, // project folder -> MCP server ids switched off there (tools hidden in that project)
   modelChecks: {},
+  helper: null, // the helper model for light subtasks: { on, nodeId, baseUrl, model, numCtx, options, cardName, off } (v0.76)
   speedTune: {}, // 'server|model' -> the load settings "Tune for speed" measured as fastest: { options, numCtx, before, after, at, off } (v0.68)
   nodeKvType: {}, // Ollama base URL -> 'f16' | 'q8_0' | 'q4_0', read from a loaded model's size (v0.64)
   kvAdviceDismissed: {}, // Ollama base URL -> true: the half-size KV cache advice is not shown again
@@ -238,8 +240,12 @@ app.on('window-all-closed', () => {
 
 // ---------- IPC: settings ----------
 ipcMain.handle('settings:get', () => loadSettings());
-ipcMain.handle('settings:set', (_e, patch) => {
-  const s = { ...loadSettings(), ...patch };
+ipcMain.handle('settings:set', (_e, patch, { ifNoModel } = {}) => {
+  const was = loadSettings();
+  // The first-run recommendation must not replace a model the user picked while the hardware was
+  // being read. Checked here, with the save: two messages from the window leave a gap.
+  if (ifNoModel && (was.modelPicked || was.model)) return was;
+  const s = { ...was, ...patch };
   // First enable of remote sessions mints the pairing code; it never changes on its own.
   if (s.remoteAccess?.enabled && !s.remoteAccess.token) {
     s.remoteAccess = { ...s.remoteAccess, token: remoteSessions.makeToken() };
@@ -474,6 +480,9 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
       note += '[QWS waited with ping instead of "timeout /t", which quits at once when there is no keyboard]\n';
     }
   }
+  // A command that ran without a card because it only reads must be the system's: cmd.exe would
+  // otherwise take a findstr.bat or powershell.cmd in the project folder first.
+  const onlyReads = process.platform === 'win32' && !Approvals.commandNeedsApproval('ask', String(rawCommand || ''), [], { platform: 'win32' });
   const posix = process.platform !== 'win32';
   const server = CmdRun.foregroundServer(command, process.platform);
   return new Promise((resolve) => {
@@ -482,7 +491,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
     // credential helper and pagers are told not to prompt or page (from Craft Anything's
     // pitfalls: commands that waited for a terminal cost 10 minutes each). On macOS and Linux
     // the shell leads its own process group, so whatever it starts can be stopped together.
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: posix, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV } });
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: posix, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV, ...(onlyReads ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}) } });
     child.stdin?.on('error', () => {});
     child.stdin?.end();
     let output = note;
@@ -684,6 +693,8 @@ ipcMain.handle('output:save', async (_e, label, text) => {
 const GuiTest = require('./renderer/guitest.js');
 const Progress = require('./renderer/progress.js');
 const SpeedTune = require('./renderer/speedtune.js');
+const Helper = require('./renderer/helper.js');
+const Approvals = require('./renderer/approvals.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function runQuiet(cmd, args, timeoutMs = 20_000) {
@@ -1509,13 +1520,25 @@ function toOllamaMessages(messages) {
 // model and window (speedtune.js). When they no longer load (another program took GPU memory, a
 // card was removed) but Ollama's own do, they are turned off and the renderer is told: the
 // request goes on instead of failing.
-async function postTuned(root, model, numCtx, post) {
-  const tuned = SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx);
+// `helper`: a request for the helper model, with its own load settings (helper.js).
+async function postTuned(root, model, numCtx, post, { helper } = {}) {
+  const now = loadSettings();
+  const help = helper ? Helper.optionsFor(now.helper, root, model, numCtx) : null;
+  if (helper && !help) return new Response(HELPER_GONE, { status: 409 });
+  const tuned = help || SpeedTune.optionsFor(now.speedTune, root, model, numCtx);
   const res = await post(tuned);
   if (res.ok || res.status < 500 || !Object.keys(tuned).length) return res;
   const text = await res.text();
   const original = new Response(text, { status: res.status });
   if (!SpeedTune.LOAD_FAILED.test(text)) return original;
+  if (help) {
+    // Without its card it would push the everyday model out: the helper is turned off instead,
+    // and the subtask fails, so the agent does it itself.
+    const s = loadSettings();
+    saveSettings({ ...s, helper: { ...s.helper, off: text.slice(0, 200) } });
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speedtune:off', { model, reason: text.slice(0, 200), helper: true });
+    return original;
+  }
   const plain = await post({});
   if (!plain.ok) return plain; // not the tuning's fault: keep it
   const reason = text.slice(0, 200);
@@ -1527,6 +1550,9 @@ async function postTuned(root, model, numCtx, post) {
   }
   return plain;
 }
+
+// Without its card and window the helper would push the everyday model out of memory.
+const HELPER_GONE = 'The helper model was turned off or changed, so this was not run.';
 
 async function streamOllama(s, payload, signal, send) {
   const root = ollamaRoot(s);
@@ -1546,7 +1572,7 @@ async function streamOllama(s, payload, signal, send) {
     body: JSON.stringify({ ...body, options: { ...body.options, ...tuned } }),
     signal,
     dispatcher: modelDispatcher
-  }));
+  }), { helper: !!payload.override?.helper });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${root}: ${(await res.text()).slice(0, 600)}`);
 
   let content = '';
@@ -2038,16 +2064,18 @@ const NodeRules = require('./renderer/nodes.js');
 // generate request only loads or keeps the model). Used at the end of a task to give a node its
 // own keep-alive back after the task kept the model loaded longer.
 // It carries the window and tuned load settings the task used: other ones would reload the model.
-ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx) => {
+ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx, helper) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return false;
+  const help = helper ? Helper.optionsFor(loadSettings().helper, root, model, numCtx) : null;
+  if (helper && !help) return false;
   try {
     // Only a model that is still loaded: an empty generate would load an evicted one again (and
     // could push out the model in use). If the check fails, skip rather than risk a load.
     const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
     if (!(ps?.models || []).some((m) => norm(m.name) === norm(model) || norm(m.model) === norm(model))) return false;
-    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx) } } : {}) }), signal: AbortSignal.timeout(15_000) });
+    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...(help || SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx)) } } : {}) }), signal: AbortSignal.timeout(15_000) });
     return r.ok;
   } catch {
     return false;
@@ -2066,7 +2094,7 @@ ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
       // model and drop its prompt cache, and the next agent step reloads it again at the real size.
       body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: parseKeepAlive(opts.keepAlive ?? '5m'), options: { num_ctx: probeCtx, temperature: 0, ...tuned } }),
       signal: AbortSignal.timeout(240_000)
-    }));
+    }), { helper: !!opts.helper });
     if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
     return (await r.json()).message || {};
   };
@@ -2084,11 +2112,11 @@ ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
 // twice (the first run after a load also warms the caches; the faster one counts). Nothing is
 // saved here. Refused while a chat runs: both would slow each other down and mean nothing.
 let tuneRun = null; // the AbortController of the measurement under way
-ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, limitMs } = {}) => {
+ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, limitMs, loadOnly } = {}) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return { error: 'Not an http(s) node URL or no model.', fatal: true };
   if (tuneRun) return { error: 'Another speed test is running.', fatal: true };
-  const busy = { error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
+  const busy = { busy: true, error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
   if (chatControllers.size) return busy;
   const run = new AbortController();
   tuneRun = run;
@@ -2105,8 +2133,12 @@ ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, l
   };
   try {
     await post({}); // load only; a load is not part of the time limit (a big file takes minutes)
-    const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    const loaded = (ps?.models || []).find((m) => NodeRules.sameModel(m.name || m.model, model));
+    const listed = () => fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((r) => (r.ok ? r.json() : null)).then((j) => j?.models || []).catch(() => []);
+    const names = (ps) => ps.map((m) => m.name || m.model);
+    const ps = await listed();
+    const loaded = ps.find((m) => NodeRules.sameModel(m.name || m.model, model));
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(root);
+    if (loadOnly) return { loaded: names(ps), cards: local ? await cardMemory() : [] };
     const t0 = Date.now();
     timer = setTimeout(() => { timedOut = true; run.abort(); }, cap);
     let best = null;
@@ -2116,7 +2148,9 @@ ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, l
       if (s.error) return s;
       if (!best || SpeedTune.stepSeconds(s) < SpeedTune.stepSeconds(best)) best = s;
     }
-    return { ...best, tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
+    // Which card the model went to (on this PC only): the card numbers of Ollama and nvidia-smi differ.
+    const cards = local ? await cardMemory() : [];
+    return { ...best, cards, loaded: names(await listed()), tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
   } catch (err) {
     if (timedOut) return { error: Number(limitMs) > 0 ? 'far slower: stopped early' : 'one answer took more than 15 minutes' };
     if (run.signal.aborted) return { error: 'Stopped.', fatal: true };

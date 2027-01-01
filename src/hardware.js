@@ -33,6 +33,14 @@ const WINDOWS_GPU_SCRIPT = [
   '} | ConvertTo-Json -Compress'
 ].join('\n');
 
+// Memory in use on each NVIDIA card right now: [{ name, usedMB }], empty without nvidia-smi.
+async function cardMemory() {
+  const smi = await run('nvidia-smi', ['--query-gpu=name,memory.used', '--format=csv,noheader,nounits']);
+  return String(smi || '').trim().split(/\r?\n/).map((l) => l.split(',').map((x) => x.trim()))
+    .filter(([name, used]) => name && used !== '' && Number.isFinite(Number(used)))
+    .map(([name, used]) => ({ name, usedMB: Number(used) }));
+}
+
 async function detectGpus(ramGB) {
   const gpus = [];
   const smi = await run('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits']);
@@ -123,4 +131,4 @@ function withGpuPlan(specs, settings = {}) {
   return { ...specs, gpu: plannedGpu(specs.gpus, { use: settings.gpuUse || 'all', customGB: settings.gpuCustomGB }), gpuLargest: specs.gpu };
 }
 
-module.exports = { detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };
+module.exports = { cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };

@@ -5,7 +5,9 @@
 //     the expert-cache command;
 //  2. a chat, the model check and the keep-alive call then all carry the same settings;
 //  3. when the tuned settings stop loading, the chat still answers and the tuning is turned off;
-//  4. Stop ends a run and saves nothing.
+//  4. when one card wins it is named by the memory that filled up, with the reason, and another
+//     result can be put to use, which the next chat carries;
+//  5. Stop ends a run and saves nothing.
 // Run under a display: xvfb-run -a npm run test:e2e:speedtune
 import { electron } from './launch.mjs';
 import http from 'node:http';
@@ -23,6 +25,13 @@ const MODEL = 'qwen-moe:35b';
 const log = []; // { url, options, prompt }
 let refuseTuned = false;
 let hang = false;
+let oneWins = false; // the first card alone is the fastest, the second loads too
+const memFile = path.join(ws, 'cards.csv');
+// nvidia-smi as on a PC where the slots are the other way round than Ollama's numbers.
+const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-smi-'));
+fs.writeFileSync(path.join(bin, 'nvidia-smi'), `#!/bin/sh\ncase "$1" in *memory.used*) cat '${memFile}';; *) echo 'NVIDIA GeForce RTX 3060, 12288'; echo 'NVIDIA GeForce RTX 4070, 12282';; esac\n`, { mode: 0o755 });
+const cardsUse = (a, b) => fs.writeFileSync(memFile, `NVIDIA GeForce RTX 3060, ${a}\nNVIDIA GeForce RTX 4070, ${b}\n`);
+cardsUse(0, 0);
 let cacheOn = false; // llama.cpp's expert cache: everything reads as on the cards
 const json = (res, o, code = 200) => { res.writeHead(code, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
 const server = http.createServer((req, res) => {
@@ -39,10 +48,11 @@ const server = http.createServer((req, res) => {
     const tuned = o.num_batch || o.main_gpu != null || o.draft_num_predict;
     if (refuseTuned && tuned) return json(res, { error: 'llama-server process has terminated: exit status 1: out of memory' }, 500);
     if (req.url === '/api/generate') {
-      if (o.main_gpu === 1) return json(res, { error: 'llama-server process has terminated: invalid value for main_gpu: 1' }, 500);
+      if (o.main_gpu === 1 && !oneWins) return json(res, { error: 'llama-server process has terminated: invalid value for main_gpu: 1' }, 500);
       if (!b.prompt) return json(res, { done: true, done_reason: 'load' });
       if (hang) return undefined;
-      const gen = 12 * ({ 2: 1.5, 3: 1.4, 4: 1.3 }[o.draft_num_predict] || 1) * (o.main_gpu === 0 ? 0.6 : 1) * (cacheOn ? 1.2 : 1);
+      cardsUse(o.main_gpu === 0 ? 0 : 11300, o.main_gpu === 1 ? 400 : 11800);
+      const gen = 12 * ({ 2: 1.5, 3: 1.4, 4: 1.3 }[o.draft_num_predict] || 1) * (o.main_gpu === 0 ? (oneWins ? 1.2 : 0.6) : o.main_gpu === 1 ? 0.5 : 1) * (cacheOn ? 1.2 : 1);
       const read = 250 * ({ 1024: 1.4, 2048: 1.9 }[o.num_batch] || 1);
       return json(res, { done: true, prompt_eval_count: 3000, prompt_eval_duration: (3000 / read) * 1e9, eval_count: 200, eval_duration: (200 / gen) * 1e9 });
     }
@@ -54,7 +64,7 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const root = `http://127.0.0.1:${server.address().port}`;
 
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1' } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(String(e)));
@@ -68,6 +78,7 @@ const startTune = async () => {
   if (!first.includes(MODEL)) fail(`the everyday model should lead the menu: ${first}`);
   await win.evaluate(() => document.querySelector('#ctx-menu .mi').click());
 };
+const press = (label) => win.evaluate((t) => [...document.querySelectorAll('#speed-tune button')].find((b) => b.textContent === t).click(), label);
 const ended = () => win.waitForFunction(() => [...document.querySelectorAll('#speed-tune-actions button')].some((b) => b.textContent === 'Close'), null, { timeout: 60_000 });
 const same = (a, b) => ['num_batch', 'main_gpu', 'draft_num_predict'].every((k) => a?.[k] === b[k]);
 const WIN = { draft_num_predict: 2, num_batch: 2048 };
@@ -143,13 +154,42 @@ try {
   cacheOn = true;
   await win.evaluate(() => openSettings());
   await startTune();
+  if (!/^In use: drafts 2 tokens ahead|^Turned off/.test(await text('#speed-tune-status'))) fail(`a tuned model should show its results first: ${await text('#speed-tune-status')}`);
+  await press('Tune again');
   await ended();
   const second = await text('#speed-tune-rows');
   if (!/pays off here/.test(second) || !/Leave it on/.test(second) || !/Compared with last time, a typical agent step takes/.test(second)) fail(`second run: ${second}`);
   if (!(await win.evaluate(() => [...document.querySelectorAll('#speed-tune-actions button')].some((b) => b.textContent === 'Copy command')))) fail('no copy button for a known system');
   cacheOn = false;
 
-  // 4. stop
+  // 4. one card wins
+  oneWins = true;
+  await win.evaluate(async () => { state.settings = await api.setSettings({ speedTune: {} }); openSettings(); });
+  await startTune();
+  await ended();
+  const won = await text('#speed-tune-status');
+  if (!/^Kept: drafts 2 tokens ahead \+ RTX 4070 only \+ reads 2048/.test(won)) fail(`one card: ${won}`);
+  const listed = await text('#speed-tune-rows');
+  if (!/Why only the RTX 4070: with Ollama's own choice of cards, a typical agent step takes .* slower/.test(listed) || !/RTX 3060 only/.test(listed)) fail(`reason: ${listed}`);
+  if (process.env.SHOT) {
+    await win.evaluate(() => { document.querySelector('#speed-tune').scrollIntoView(); });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: process.env.SHOT.replace(/\.png$/, '-one.png') });
+  }
+  const pickedRow = await win.evaluate(() => {
+    const row = [...document.querySelectorAll('#speed-tune-rows .tune-row')].find((r) => r.firstChild.textContent === 'drafts 2 tokens ahead + reads 2048 tokens at a time');
+    row?.querySelector('button')?.click();
+    return !!row;
+  });
+  if (!pickedRow) fail(`all cards with the same settings are not offered: ${listed}`);
+  await win.waitForFunction(() => /now uses: drafts 2 tokens ahead \+ reads 2048/.test(document.querySelector('#speed-tune-status').textContent), null, { timeout: 5000 }).catch(() => fail('the choice was not confirmed'));
+  log.length = 0;
+  await win.evaluate(() => { document.querySelector('#prompt').value = 'once more'; document.querySelector('#btn-send').onclick(); });
+  await answered(3);
+  if (!log.length || !log.every((l) => same(l.options, WIN))) fail(`the chat does not carry the choice: ${JSON.stringify(log.map((l) => l.options))}`);
+  oneWins = false;
+
+  // 5. stop
   await win.evaluate(async () => { state.settings = await api.setSettings({ speedTune: {} }); openSettings(); });
   hang = true;
   await startTune();
@@ -171,6 +211,7 @@ try {
   server.closeAllConnections?.();
   server.close();
   fs.rmSync(ws, { recursive: true, force: true });
+  fs.rmSync(bin, { recursive: true, force: true });
 }
 if (process.exitCode) process.exit(process.exitCode);
 console.log('speedtune smoke ok: the fastest mix was found and kept, chat, check and keep-alive carry it, settings that stop loading are dropped without failing the chat, and Stop saves nothing');

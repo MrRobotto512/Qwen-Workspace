@@ -62,6 +62,7 @@ const state = {
   discover: {}, // DISCOVER_CATALOG id -> what the library check found ({ status, id, sizeGB, source })
   modelInfo: null, // { contextLength, rope } of the model in use, from Ollama
   mcp: [], // connected MCP servers and their tools
+  speeds: {}, // 'server|model' -> { read, write }: tokens a second on the last step there, for the progress line
   nodeHealth: { at: 0, byId: {} }, // Ollama node health: id -> { up, models, error }
   warned: new Set() // one-time notices already shown this session
 };
@@ -1263,7 +1264,7 @@ function setBusy(c, b) {
 }
 
 function setActivity(c, text) {
-  c.activity = text;
+  c.activity = text?.length > 300 ? `${text.slice(0, 300)}…` : text; // the line wraps: a long command must not fill the chat
   if (c === state.conv) renderRunControls();
 }
 
@@ -1279,7 +1280,8 @@ function renderRunControls() {
     : c?.busy ? 'Steer Qwen — it reads your message at its next step…' : 'Ask Qwen to build, fix or explain something…';
   const text = c?.busy ? c.activity : '';
   $('#activity').classList.toggle('hidden', !text);
-  $('#activity-text').textContent = text ? `${text}…` : '';
+  // The dots only where the line says nothing more: after figures they looked like a cut-off line.
+  $('#activity-text').textContent = text ? (text.includes(' · ') ? text : `${text}…`) : '';
 }
 
 function updateCtxMeter() {
@@ -1869,10 +1871,11 @@ function makeStepRow(c, container, call, rec) {
           const plain = shell ? `${describeCommand(opts.command)}?` : opts.question;
           const raw = el('div', { class: 'cmd', text: opts.command });
           bar.append(
-            el('div', { class: 'q' }, el('span', { text: opts.dangerous ? `${plain} This could delete or overwrite things.` : plain })),
+            el('div', { class: 'q' }, el('span', { text: opts.psOffer ? `${plain} QWS can't tell whether this script changes anything.` : opts.dangerous ? `${plain} This could delete or overwrite things.` : plain })),
             shell ? el('details', { class: 'cmd-details', open: !!opts.dangerous }, el('summary', { text: 'Command' }), raw) : raw,
             el('div', { class: 'btns' },
               el('button', { class: 'ghost danger-text', onclick: () => finish(false) }, 'Reject'),
+              opts.psOffer ? el('button', { class: 'ghost', title: 'Only in Full auto and only in this project. Deleting, downloading, starting programs, system changes, git push and places outside the project still ask. A script can hide what it does, so no check catches everything.', onclick: async () => { await allowPowerShellHere(); finish(true); } }, "Don't ask again for PowerShell in this project") : null,
               opts.dangerous ? null : el('button', { class: 'ghost', title: `Run this, and run future "${prefix}" commands without asking`, onclick: async () => { await allowCommandPrefix(prefix); finish(true); } }, `Always allow “${prefix}”`),
               el('button', { class: 'primary', onclick: () => finish(true) }, iconEl('play'), 'Run'))
           );
@@ -2217,7 +2220,7 @@ function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key }) {
     actions.length
       ? el('div', { class: 't-actions' }, ...actions.map((a) =>
         el('button', { class: a.primary ? 'primary' : 'ghost', onclick: () => { if (!a.keep) close(); a.onClick?.(); } }, a.label)))
-      : null
+      : ''
   );
   $('#toasts').append(node);
   if (timeout) setTimeout(close, timeout);
@@ -2504,6 +2507,14 @@ function bindUi() {
     e.preventDefault();
     addImageFiles(files);
   });
+  $('#helper-box').ontoggle = () => { if ($('#helper-box').open) fillHelper(); };
+  $('#helper-node').onchange = fillHelper;
+  $('#helper-test').onclick = testHelper;
+  $('#helper-off').onclick = async () => {
+    state.settings = await api.setSettings({ helper: { ...state.settings.helper, on: false } });
+    helperState();
+    $('#helper-status').textContent = 'Off. Simple subtasks run as before.';
+  };
   $('#node-diag-copy').onclick = () => {
     navigator.clipboard.writeText($('#node-diag').textContent).then(() => flash('Report copied'), () => flash('Copy failed — select the text instead'));
   };

@@ -306,7 +306,7 @@ kbd { font: 11px var(--sans); color: var(--text-3); background: var(--bg-3); bor
 .step-approval { margin: 2px 0 8px 27px; padding: 9px 10px; border: 1px solid rgba(227, 179, 65, .35); background: var(--yellow-bg); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
 .step-approval .q { font-weight: 500; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .step-approval .cmd { font: 12px var(--mono); background: var(--bg-1); border: 1px solid var(--border); border-radius: 5px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
-.step-approval .btns { justify-content: flex-end; }
+.step-approval .btns { justify-content: flex-end; flex-wrap: wrap; }
 .step-approval button { padding: 3px 10px; font-size: 12px; }
 .step-approval .i { width: 14px; height: 14px; }
 .diff-line { min-height: 1.45em; padding: 0 4px; }
@@ -318,7 +318,7 @@ kbd { font: 11px var(--sans); color: var(--text-3); background: var(--bg-3); bor
 @keyframes spin { to { transform: rotate(360deg); } }
 
 #activity { display: flex; align-items: center; gap: 8px; padding: 4px 18px 2px; font-size: 12px; color: var(--text-2); }
-#activity-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#activity-text { min-width: 0; overflow-wrap: anywhere; } /* wraps: nothing on this line is cut off */
 
 #composer { padding: 6px 12px 12px; }
 .composer-box { background: var(--bg-1); border: 1px solid var(--border-2); border-radius: 12px; padding: 8px 8px 6px 10px; display: flex; flex-direction: column; gap: 4px; transition: border-color .12s; }
@@ -663,7 +663,9 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 #speed-tune-rows { margin: 6px 0; font-size: 12px; }
 #speed-tune-rows .tune-row { display: flex; gap: 10px; padding: 3px 0; }
 #speed-tune-rows .tune-row span:first-child { flex: 1; min-width: 0; }
-#speed-tune-rows .tune-row span:last-child { color: var(--text-3); text-align: right; }
+#speed-tune-rows .tune-row span:nth-child(2) { color: var(--text-3); text-align: right; }
+#speed-tune-rows .tune-row { align-items: center; }
+#speed-tune-rows .tune-use { flex: none; width: 74px; text-align: center; justify-content: center; }
 #speed-tune-rows .tune-row.best { font-weight: 600; }
 #speed-tune-rows code { display: block; margin: 4px 0; white-space: pre-wrap; user-select: text; }
 #node-diag { font-size: 11.5px; background: var(--bg-3); border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; max-height: 260px; overflow: auto; }

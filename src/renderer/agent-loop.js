@@ -66,7 +66,7 @@ function systemPrompt(c) {
       '- For tasks with 3 or more steps, keep a plan with todo_write and update it as you finish each step.',
       '- When a task looks like earlier work (a recurring error, a toolchain or app type you set up before), search_history finds how it was done. When the user states a lasting fact about themselves or their setup (their machines, OS, preferred stacks), save it with remember.',
       '- When you need several independent lookups (reads, searches, listings), request them all in the same reply; they run in parallel. Edits and commands run one at a time, in the order you give them.',
-      subagentsAvailable(c) ? `- delegate_tasks hands subtasks to fresh agents${parallelSubagents() ? ' (at the same time, on your other machines)' : ''}. Give each its own files and all the context it needs; do dependent steps yourself. Pick each one's tier: "strong" for work that needs the best model or fresh eyes (writing or reviewing a spec, design, a bug you could not fix, verifying finished work), "light" for simple mechanical work, else "mid".` : null,
+      subagentsAvailable(c) ? `- delegate_tasks hands subtasks to fresh agents${parallelSubagents() ? ' (at the same time, on your other machines)' : activeHelper() ? ' (a "light" one runs on a second, smaller model at the same time as the others)' : ''}. Give each its own files and all the context it needs; do dependent steps yourself. Pick each one's tier: "strong" for work that needs the best model or fresh eyes (writing or reviewing a spec, design, a bug you could not fix, verifying finished work), "light" for simple mechanical work, else "mid".` : null,
       '- Install what the task needs instead of asking the user to do it by hand: when a command fails because a program is "not found" or "not recognized" (a compiler, SDK, CLI or build tool), install the missing tool with install_app (a winget id like "OpenJS.NodeJS" or "Rustlang.Rustup", or a plain name) — or install_git for Git — then retry.',
       '- A build or install that takes long is normal: pass timeout_seconds (up to 3600) to run_command instead of splitting the build or giving up when the 2-minute default cuts it off.',
       '- Windows "permission" errors usually are not about rights: "Filename too long" means long paths — run `git config --global core.longpaths true` (the app enables this when git is available) and retry, or clone to a short path like D:/dev. "Access is denied" during a build usually means the folder is protected (never work in Program Files or C:/Windows — use the project folder), synced by OneDrive, or a file is locked by a previous build (retry, or kill leftover MSBuild/cmake processes with taskkill). You already run with the user\'s full rights and cannot elevate a command; if something genuinely needs administrator rights, say so and ask the user to run that one step.',
@@ -190,7 +190,16 @@ function needsApproval(kind, command) {
   const mode = approvalMode();
   if (kind === 'edit') return mode === 'ask';
   // commandNeedsApproval, DANGEROUS_COMMAND: globals from approvals.js.
-  return commandNeedsApproval(mode, command, state.settings.allowedCommands);
+  return commandNeedsApproval(mode, command, state.settings.allowedCommands, { platform: state.appInfo?.platform, psRoot: psAllowedHere() ? state.ws.root : null });
+}
+
+// "Don't ask again for PowerShell in this project" (psread.js).
+const psAllowedHere = () => !!(state.ws?.root && state.settings.powershellProjects?.[state.ws.root]);
+// Whether a card for this command may offer that: only where it would have made a difference.
+const psOffer = (cmd) => approvalMode() === 'auto' && state.appInfo?.platform === 'win32' && !!state.ws?.root && !psAllowedHere() && PsRead.isPowerShell(cmd) && !PsRead.asksWhy(cmd, state.ws.root);
+async function allowPowerShellHere() {
+  state.settings = await api.setSettings({ powershellProjects: { ...(state.settings.powershellProjects || {}), [state.ws.root]: true } });
+  flash('PowerShell runs without asking in this project while Full auto is on. Undo it in Settings → Agent.');
 }
 
 async function allowCommandPrefix(prefix) {
@@ -489,9 +498,11 @@ async function afterWrite(c, p, before, out, { edit = false, after = null } = {}
 
 // A long tool output, fitted to the result budget (toolbudget.js): its start and its end, and
 // the whole of it saved to .qwen/output/ for read_file when anything was cut.
+// The window a conversation's requests ask for: the helper model has one of its own.
+const windowOf = (c) => Number(c?.fixedOverride?.contextLength) || Number(state.settings.contextLength) || 0;
 async function fitResult(c, text, label) {
   const s = String(text ?? '');
-  const max = ToolBudget.budgetFor(state.settings.contextLength);
+  const max = ToolBudget.budgetFor(windowOf(c));
   if (s.length <= max) return s;
   let file = null;
   if (state.ws) file = await api.saveOutput(label, s).catch(() => null);
@@ -571,8 +582,8 @@ async function executeTool(c, call, row) {
       if (browser) {
         const url = BrowserCtl.pageUrlFrom(r.text);
         if (url) c.browserUrl[label] = url;
-        r.text = BrowserCtl.wrapUntrusted(truncate(r.text), c.browserUrl[label]);
-      } else if (untrusted) r.text = BrowserCtl.wrapUntrusted(truncate(r.text), null, label);
+        r.text = BrowserCtl.wrapUntrusted(truncate(r.text, c), c.browserUrl[label]);
+      } else if (untrusted) r.text = BrowserCtl.wrapUntrusted(truncate(r.text, c), null, label);
       const imgs = r.images || [];
       for (const img of imgs) row.setImage?.(`data:${img.mime};base64,${img.data}`);
       // Images go to the model the way test_app screenshots do; a model that can't see them is told so.
@@ -614,7 +625,7 @@ async function executeTool(c, call, row) {
         FileState.noteRead((c.files ||= {}), p, whole, start, end);
         row.setBody(text);
         if (follow) openFile(p, { preview: true, focus: false, line: start > 1 ? start : null });
-        return { result: `${header}:\n${truncate(text)}${more}`, meta: paged ? `lines ${start}–${end} of ${lineCount}` : `${lineCount} lines` };
+        return { result: `${header}:\n${truncate(text, c)}${more}`, meta: paged ? `lines ${start}–${end} of ${lineCount}` : `${lineCount} lines` };
       }
       case 'search_code': {
         const hits = await api.search(args.query, { regex: !!args.regex, limit: 80 });
@@ -767,12 +778,12 @@ async function executeTool(c, call, row) {
         const where = !args.file && r.folder ? `\n\n${SkillRun.folderNote(r.folder)}` : '';
         const heavy = SkillPicks.loadNote(String(r.content || '').length, contextUse(c).window);
         if (heavy) DebugLog.add(c, 'notice', { text: `skill ${skill.name}: ${SkillPicks.sizeLabel(String(r.content || '').length, contextUse(c).window)}` });
-        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content), r.folder, args.file)}${more}${where}${heavy}`, meta: args.file || `${skill.scope} skill` };
+        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content, c), r.folder, args.file)}${more}${where}${heavy}`, meta: args.file || `${skill.scope} skill` };
       }
       case 'semantic_search': {
         const r = await api.semSearch(String(args.query || ''));
         row.setBody(r.text);
-        return { result: truncate(r.text), meta: r.hits ? `${r.hits} hits` : 'no hits', failed: !!r.failed };
+        return { result: truncate(r.text, c), meta: r.hits ? `${r.hits} hits` : 'no hits', failed: !!r.failed };
       }
       case 'delegate_tasks': {
         if (c.isSubagent) return { result: 'Error: a subagent cannot delegate further. Do the subtask yourself.', failed: true };
@@ -781,7 +792,7 @@ async function executeTool(c, call, row) {
         if (parsed.error) return { result: `Error: ${parsed.error}`, failed: true };
         const r = await runSubagents(c, parsed.tasks);
         row.setBody(r.text);
-        return { result: truncate(r.text), meta: r.meta, failed: r.failed };
+        return { result: truncate(r.text, c), meta: r.meta, failed: r.failed };
       }
       case 'consult_planner': {
         c.consultedDuringStreak = true;
@@ -806,7 +817,7 @@ async function executeTool(c, call, row) {
         if (res.usage && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider)) recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
         if (!answer) return { result: `The planner model did not answer${res.error ? `: ${res.error}` : '.'}`, failed: true };
         row.setBody(answer);
-        return { result: `<planner_advice model="${res.model || override.model}">\n${truncate(answer)}\n</planner_advice>\nUse this advice to continue the work yourself.`, meta: res.model || override.model };
+        return { result: `<planner_advice model="${res.model || override.model}">\n${truncate(answer, c)}\n</planner_advice>\nUse this advice to continue the work yourself.`, meta: res.model || override.model };
       }
       case 'tool_search': {
         // Loads only the best few matches (v0.64): each load changes the tool list at the top
@@ -914,7 +925,7 @@ async function executeTool(c, call, row) {
         if (!cmd) return { result: 'Error: empty command.' };
         if (streakBlocked(c, 'cmd', cmd)) return { result: FailStreak.REFUSAL, meta: 'stop rule', failed: true };
         if (needsApproval('command', cmd)) {
-          const ok = await row.requestApproval({ kind: 'command', question: 'Run this command?', command: cmd, dangerous: DANGEROUS_COMMAND.test(cmd) });
+          const ok = await row.requestApproval({ kind: 'command', question: 'Run this command?', command: cmd, dangerous: DANGEROUS_COMMAND.test(cmd), psOffer: psOffer(cmd) });
           if (!ok) return { result: 'The user declined to run this command. Do not retry it; ask the user how they would like to proceed.', rejected: true };
         }
         const timeoutMs = Math.min(3600, Math.max(10, Number(args.timeout_seconds) || 120)) * 1000;
@@ -934,7 +945,7 @@ async function executeTool(c, call, row) {
         const r = await api.checkApi(args.names, args.language);
         row.setBody(r.text);
         const bad = (r.results || []).filter((x) => !x.ok).length;
-        return { result: truncate(r.text), meta: r.results?.length ? (bad ? `${bad} not found` : 'all exist') : 'failed', failed: /^Error/.test(r.text) };
+        return { result: truncate(r.text, c), meta: r.results?.length ? (bad ? `${bad} not found` : 'all exist') : 'failed', failed: /^Error/.test(r.text) };
       }
       case 'test_app': {
         const cmd = String(args.command || '').trim();
@@ -968,7 +979,7 @@ async function executeTool(c, call, row) {
           if (r.shot) row.setImage?.(`data:image/png;base64,${r.shot.png}`);
           const errs = (r.errors || []).length;
           return {
-            result: truncate(text),
+            result: truncate(text, c),
             meta: r.error ? 'error' : !r.loaded ? 'not loaded' : errs ? `${errs} console error${errs === 1 ? '' : 's'}` : blank ? 'blank screen' : st?.failed ? 'self-test failed' : st && r.selfTest ? 'self-test passed' : 'no errors',
             failed: !!r.error || !r.loaded || !!r.crashed || errs > 0 || blank || !!st?.failed,
             images: r.shot && vision ? [{ mime: 'image/png', data: r.shot.png, note: `Screenshot of the page "${r.title || web.file || web.url}" (${r.shot.width}×${r.shot.height} px).` }] : null
@@ -1012,7 +1023,7 @@ async function executeTool(c, call, row) {
         const failed = !!r.error || !r.windowFound || !r.alive || !!r.actionError || blank || stFailed;
         const streak = streakAfter(c, 'app', cmd, !failed, text);
         return {
-          result: truncate(text) + (streak ? `\n${streak}` : ''),
+          result: truncate(text, c) + (streak ? `\n${streak}` : ''),
           meta: r.error ? 'error' : !r.windowFound ? (r.exitCode != null ? 'crashed' : 'no window') : !r.alive ? 'exited' : 'ran',
           failed,
           images: r.shot && vision ? [{ mime: 'image/png', data: r.shot.png, note: `Screenshot from test_app: the "${r.windowTitle}" window (${r.shot.width}×${r.shot.height} px).` }] : null
@@ -1057,8 +1068,8 @@ async function executeTool(c, call, row) {
           paint();
           const result = [
             r.ok ? `Program finished (${r.calls || 0} tool calls).` : `Program failed after ${r.calls || 0} tool calls: ${r.error}`,
-            r.logs?.length ? `console output:\n${truncate(r.logs.join('\n'))}` : '',
-            r.value ? `Returned: ${truncate(r.value)}` : ''
+            r.logs?.length ? `console output:\n${truncate(r.logs.join('\n'), c)}` : '',
+            r.value ? `Returned: ${truncate(r.value, c)}` : ''
           ].filter(Boolean).join('\n');
           return { result, meta: `${r.calls || 0} calls`, failed: !r.ok };
         } finally {
@@ -1121,15 +1132,15 @@ async function executeTool(c, call, row) {
           return { result: "winget isn't available on this PC. Install \"App Installer\" from the Microsoft Store (or update Windows) to enable app installs. For Git specifically, use the install_git tool instead, which doesn't need winget.", failed: true };
         }
         if (mac && /No available formula|No casks found|Did you mean/i.test(r.output)) {
-          return { result: `Homebrew couldn't match "${target}".\n${truncate(r.output)}\nRetry with the exact formula or cask name (set cask: true for GUI apps), or search with run_command: brew search ${q(target)}.`, failed: true };
+          return { result: `Homebrew couldn't match "${target}".\n${truncate(r.output, c)}\nRetry with the exact formula or cask name (set cask: true for GUI apps), or search with run_command: brew search ${q(target)}.`, failed: true };
         }
         if (!mac && /No package found|Multiple packages found/i.test(r.output)) {
-          return { result: `winget couldn't uniquely match "${target}".\n${truncate(r.output)}\nRetry install_app with an exact winget id (e.g. "Kitware.CMake").`, failed: true };
+          return { result: `winget couldn't uniquely match "${target}".\n${truncate(r.output, c)}\nRetry install_app with an exact winget id (e.g. "Kitware.CMake").`, failed: true };
         }
         if (r.code === 0) {
-          return { result: `Exit code: 0\n${truncate(r.output || '(no output)')}\nThe install succeeded. PATH is refreshed automatically, so the installed command works in your next run_command. If it still is not found, use its full install path instead of reinstalling.`, meta: 'installed' };
+          return { result: `Exit code: 0\n${truncate(r.output || '(no output)', c)}\nThe install succeeded. PATH is refreshed automatically, so the installed command works in your next run_command. If it still is not found, use its full install path instead of reinstalling.`, meta: 'installed' };
         }
-        return { result: `Exit code: ${r.code}\n${truncate(r.output || '(no output)')}`, meta: `exit ${r.code}`, failed: true };
+        return { result: `Exit code: ${r.code}\n${truncate(r.output || '(no output)', c)}`, meta: `exit ${r.code}`, failed: true };
       }
       default:
         return { result: `Error: unknown tool "${name}". Available tools: ${toolsFor(c).map((t) => t.function.name).join(', ')}.` };
@@ -1415,8 +1426,14 @@ async function subagentTargets(parent, tasks) {
   let health = {};
   let mids = null;
   if (ollama) {
-    await refreshNodeHealth();
-    health = state.nodeHealth.byId;
+    if (Nodes.multiNode(state.settings)) {
+      await refreshNodeHealth();
+      health = state.nodeHealth.byId;
+    } else {
+      // This PC alone is not watched: ask it now, or every subtask would seem to have no computer.
+      const only = Nodes.normalizeNodes(state.settings).filter((n) => n.enabled);
+      health = Object.fromEntries((await api.nodesCheck(only.map((n) => ({ id: n.id, baseUrl: n.baseUrl }))).catch(() => [])).map((r) => [r.id, r]));
+    }
     mids = Subagents.assignNodes(Nodes.normalizeNodes(state.settings), health, state.settings.model, tasks.length, Nodes.sameModel);
   }
   const midTarget = (i, note = '') => {
@@ -1445,14 +1462,25 @@ async function subagentTargets(parent, tasks) {
       targets.push(midTarget(i, 'asked for "strong", but no ⚡ node or planner model is set up — it ran on the everyday model'));
       continue;
     }
+    const helper = tier === 'light' && ollama ? activeHelper() : null;
+    if (helper && health[helper.node.id]?.up && Nodes.nodeHasModel(health[helper.node.id], helper.model)) {
+      targets.push({
+        tier, key: `helper:${helper.node.id}`, pinNodeId: helper.node.id, label: `${helper.model} (helper)`,
+        override: { ...(Nodes.nodeOverride(helper.node, health[helper.node.id], helper.model) || {}), provider: 'ollama', baseUrl: helper.node.baseUrl, apiKey: '', model: helper.model, contextLength: helper.numCtx, helper: true },
+        note: 'done by the smaller helper model: check its work before you rely on it'
+      });
+      continue;
+    }
     if (tier === 'light' && ollama && mids) {
       const node = mids[i];
       const lm = Subagents.lighterModel(state.settings.model, health[node.id]?.models || []);
-      if (lm) {
+      // A helper that is paused or stopped loading must not come back this way, without its card.
+      const wasHelper = state.settings.helper?.on && state.settings.helper.nodeId === node.id && lm && Nodes.sameModel(lm, state.settings.helper.model);
+      if (lm && !wasHelper) {
         targets.push({ tier, key: `node:${node.id}`, pinNodeId: node.id, override: Nodes.nodeOverride(node, health[node.id], lm) || { provider: 'ollama', baseUrl: node.baseUrl, apiKey: '', model: lm, keepAlive: node.keepAlive }, label: `${lm} on ${node.name}` });
         continue;
       }
-      targets.push(midTarget(i, `asked for "light", but ${node.name} has no smaller ${String(state.settings.model).split(':')[0]} installed — it ran on ${state.settings.model}`));
+      targets.push(midTarget(i, wasHelper ? `asked for "light", but the helper model is not available now — it ran on ${state.settings.model}` : `asked for "light", but ${node.name} has no smaller ${String(state.settings.model).split(':')[0]} installed — it ran on ${state.settings.model}`));
       continue;
     }
     targets.push(midTarget(i));
@@ -2308,10 +2336,10 @@ function forgetFitChecks(model) {
 }
 // The main process found that tuned settings no longer load and went on without them, for
 // whichever request it was (a chat, a model check, a summary).
-api.onSpeedTuneOff?.(async ({ model, reason }) => {
+api.onSpeedTuneOff?.(async ({ model, reason, helper }) => {
   state.settings = await api.getSettings();
   forgetFitChecks(model);
-  const text = `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
+  const text = helper ? `The helper model ${model} no longer loads on its card, so it was turned off: the everyday model does those subtasks. Test it again in Settings → Ollama nodes → Helper model.` : `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
   if (state.conv) DebugLog.add(state.conv, 'notice', { text: `${text} (${reason})` });
   toast({ key: `tune-off-${model}`, icon: 'alert', timeout: 30000, text });
 });
@@ -2506,7 +2534,7 @@ async function runConversation(c) {
         continue;
       }
       keptAliveUsers.delete(key);
-      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, Number(state.settings.contextLength) || 0).catch(() => {});
+      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, k.numCtx || Number(state.settings.contextLength) || 0, k.helper).catch(() => {});
     }
   }
 }
@@ -2950,7 +2978,11 @@ async function runConversationInner(c) {
     // everyday model, maybe under that server's own name for it.
     const blind = !!c.noImages?.has(stepModel) || (!node && stepModel !== (conversationOverride(c)?.model || state.settings.model) && modelIsBlind(stepModel));
     let reqMessages = requestMessages(c, { blind });
-    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), readRate: c.readRates?.[stepModel], model: stepModel, spill: spillSeen.get(stepModel) };
+    const speedKey = `${CacheKeep.serverKey(override?.baseUrl || state.settings.baseUrl)}|${stepModel}`;
+    const stepTools = () => (!useTools ? undefined : planTurn ? Escalation.planningTools(toolsFor(c)) : architectTurn ? Escalation.architectTools(toolsFor(c)) : toolsFor(c));
+    // Another window loads the model anew, and the tools come first in the prompt: all of it is new then.
+    const sentKey = `${speedKey}|${Number(override?.contextLength) || Number(state.settings.contextLength) || 0}|${CacheKeep.fingerprint(JSON.stringify((stepTools() || []).map((t) => t.function.name)))}`;
+    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), newTokens: c.sentTo?.key === sentKey ? Progress.newTokens(c.sentTo.messages, reqMessages) : null, mayGuess: !!c.readKeys?.[speedKey], readRate: state.speeds[speedKey]?.read, writeRate: state.speeds[speedKey]?.write, model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
     // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
     // calling it reading. (Asked before the request goes out, and never waited for long.)
@@ -2970,7 +3002,8 @@ async function runConversationInner(c) {
     };
     paintProgress();
     const progTimer = setInterval(paintProgress, 1000);
-    if ((override?.provider || state.settings.provider) === 'ollama') {
+    // (The helper's window was tested on its card: nothing to predict, and no window to lower.)
+    if ((override?.provider || state.settings.provider) === 'ollama' && !override?.helper) {
       const fitBase = override?.baseUrl || state.settings.baseUrl;
       const everyday = !esc && !escLocal && Nodes.sameModel(stepModel, state.settings.model);
       const fitted = await predictGpuFit(c, fitBase, stepModel, !override?.baseUrl || fitBase === state.settings.baseUrl, { auto: everyday }).catch(() => false);
@@ -2985,6 +3018,7 @@ async function runConversationInner(c) {
         Reminders.stamp(c.history, reminderParts(c));
         reqMessages = requestMessages(c, { blind });
         prog.promptTokens = Progress.estimateTokens(reqMessages);
+        prog.newTokens = null; // the smaller window loads the model anew
       }
     }
     const sawToken = (phase) => {
@@ -3020,7 +3054,7 @@ async function runConversationInner(c) {
         if (longer !== override.keepAlive) {
           const kaKey = `${CacheKeep.serverKey(override.baseUrl)}|${stepModel}`;
           if (!c.keptAlive.has(kaKey)) keptAliveUsers.set(kaKey, (keptAliveUsers.get(kaKey) || 0) + 1);
-          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive });
+          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive, numCtx: override.contextLength, helper: !!override.helper });
           override = { ...override, keepAlive: longer };
         }
       }
@@ -3031,7 +3065,7 @@ async function runConversationInner(c) {
       c.lastStartPrint = startPrint;
       const send = () => api.chatStream(id, {
         messages: reqMessages,
-        tools: useTools ? (planTurn ? Escalation.planningTools(toolsFor(c)) : architectTurn ? Escalation.architectTools(toolsFor(c)) : toolsFor(c)) : undefined,
+        tools: stepTools(),
         override: override || undefined
       });
       res = await send();
@@ -3061,7 +3095,15 @@ async function runConversationInner(c) {
       : { ok: false, error: String(res.error || '').slice(0, 400) });
     if (res.ok && res.usage?.promptMs > 0 && res.usage.cachedTokens != null) { // without that count the speed would be far too high
       const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
-      if (read >= 300) (c.readRates ||= {})[stepModel] = read / (res.usage.promptMs / 1000);
+      // A short read says little about the speed: then the figure before it stays.
+      if (read >= 300) {
+        (state.speeds[speedKey] ||= {}).read = read / (res.usage.promptMs / 1000);
+        (c.readKeys ||= {})[speedKey] = true;
+      }
+    }
+    if (res.ok && !res.aborted) {
+      if (res.usage?.genTokPerSec > 0) (state.speeds[speedKey] ||= {}).write = res.usage.genTokPerSec;
+      c.sentTo = { key: sentKey, messages: reqMessages.map((m) => JSON.stringify(m)) };
     }
     if (res.redacted) DebugLog.add(c, 'notice', { text: `hid ${res.redacted} secret${res.redacted === 1 ? '' : 's'} (API keys, tokens, passwords) from the cloud model` });
     if (loopCaught) {
@@ -3076,7 +3118,7 @@ async function runConversationInner(c) {
       continue;
     }
     if (res.ok && !res.aborted) view.setFinal(res.content || '', res.reasoning || '');
-    if (res.ok && !res.aborted && (override?.provider || state.settings.provider) === 'ollama') {
+    if (res.ok && !res.aborted && (override?.provider || state.settings.provider) === 'ollama' && !override?.helper) {
       checkGpuSpill(c, override?.baseUrl || state.settings.baseUrl, override?.model || state.settings.model);
     }
     // Cloud responses report prompt/completion tokens; feed the cost meter. Local providers
@@ -3754,6 +3796,13 @@ function noopCall(c, call) {
 async function runOrSkip(c, call, row, seen, step) {
   const sig = callSignature(call);
   const name = call.function.name;
+  // Old results were shortened or summarized: what they said is gone from the conversation, so a
+  // second look is no repeat. (Refusing it sent a model to PowerShell for the same lines.)
+  if (c.resultsGone) {
+    c.resultsGone = false;
+    seen.clear();
+    seen.readsByPath = null;
+  }
   // Calls that do nothing are answered without running and never count as progress.
   const noop = noopCall(c, call);
   if (noop === 'print') {
@@ -3983,6 +4032,7 @@ function pruneOldResults(c, size) {
     return false;
   }
   c.history.splice(0, c.history.length, ...p.messages);
+  c.resultsGone = true; // read-only calls may run again (runOrSkip)
   Reminders.dropBefore(c.history, from);
   c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
   c.pruneMark = { tokens: contextUse(c).tokens, window: size };
@@ -4004,7 +4054,7 @@ function estimateTokens(messages) {
 // prompt was larger than the window) — when the estimate of the whole prompt exceeds the
 // window, the estimate wins, so compaction and the overflow warning still fire.
 function contextUse(c) {
-  const size = Number(c.usage?.contextLength) || Number(state.settings.contextLength) || 32768;
+  const size = Number(c.usage?.contextLength) || windowOf(c) || 32768;
   const estimate = estimateTokens([{ content: systemPrompt(c) }, ...c.history]);
   if (c.usage?.promptTokens && c.usageAt <= c.history.length) {
     const measured = c.usage.promptTokens + estimateTokens(c.history.slice(c.usageAt));
@@ -4093,6 +4143,7 @@ async function compactConversation(c, { manual } = {}) {
         : m
     );
   }
+  c.resultsGone = true;
   c.history = tail[0].role === 'user' ? [{ ...tail[0], content: `${block}\n\n${tail[0].content}` }, ...tail.slice(1)] : [{ role: 'user', content: block }, ...tail];
   c.pruneMark = 0; // a new, short history: prune by the normal rule again
   c.usage = null;

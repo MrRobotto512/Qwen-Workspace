@@ -94,6 +94,8 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:rmmodel
       - run: xvfb-run -a npm run test:e2e:stepbudget
       - run: xvfb-run -a npm run test:e2e:speedtune
+      - run: xvfb-run -a npm run test:e2e:helper
+      - run: xvfb-run -a npm run test:e2e:powershell
       - run: xvfb-run -a npm run test:e2e:plannerdown
       - run: xvfb-run -a npm run test:e2e:tailnet
       - run: xvfb-run -a npm run test:e2e:usualollama
