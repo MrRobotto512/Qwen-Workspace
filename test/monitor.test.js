@@ -55,7 +55,7 @@ test('which lines a command reads', () => {
   assert.deepStrictEqual(c('type src\\a.js'), { path: 'src/a.js', start: 1, end: null });
   assert.deepStrictEqual(c("sed -n '5,9p' a.py"), { path: 'a.py', start: 5, end: 9 });
   assert.deepStrictEqual(c("powershell -Command \"$l=[IO.File]::ReadAllLines('C:\\proj\\page.html'); for($i=62;$i -lt 175;$i++){$l[$i]}\""), { path: 'C:/proj/page.html', start: 63, end: 175 });
-  for (const x of ['type page.html | findstr /n foo', 'powershell -Command "Get-Content page.html | Select-String foo"', 'powershell -Command "(Get-Content page.html | Measure-Object -Line).Lines"', 'powershell -Command "Get-Content page.html -Tail 50"', 'powershell -Command "(Get-Content page.html -Raw).Length"',
+  for (const x of ['cat app.js | head -50', 'cat app.js | tail -n +200 | head -50', 'powershell -Command "Get-Content app.js | Select-Object -Index (100..150)"', 'type page.html | findstr /n foo', 'powershell -Command "Get-Content page.html | Select-String foo"', 'powershell -Command "(Get-Content page.html | Measure-Object -Line).Lines"', 'powershell -Command "Get-Content page.html -Tail 50"', 'powershell -Command "(Get-Content page.html -Raw).Length"',
     'dir', 'git status', 'powershell -Command "Get-ChildItem modules"', '']) assert.strictEqual(c(x), null, x);
 });
 
@@ -181,6 +181,18 @@ test('the fifth read of the same lines is refused, and the row of copies leaves 
   assert.deepStrictEqual(kept.filter((m) => m.role === 'tool').map((m) => m.tool_call_id), ['1', '3', '5'], 'one real copy of each, and turns that say something');
   for (const m of kept) for (const tc of m.tool_calls || []) assert.ok(kept.some((x) => x.tool_call_id === tc.id));
   assert.strictEqual(kept.filter((m) => m.role === 'user').length, 2);
+  // The copy that stays is one with the text, not a later stub.
+  for (const stub of ['You already ran this exact call at step 3; the result has not changed.', '[Earlier result of read_file a.html: 9 lines — shortened to save room.]', 'Error: gone']) {
+    const two = R.collapse([h[0], call('1', 'A'), res('1', 'text A'), call('2', 'A'), res('2', stub)], () => 'a.html');
+    assert.deepStrictEqual(two.filter((m) => m.role === 'tool').map((m) => m.content), ['text A'], stub);
+  }
+  // Shortened results, a missed edit: the text may be needed once more.
+  R.ease(w, 'other.html');
+  assert.strictEqual(R.next(w, read), R.REFUSE);
+  R.ease(w);
+  assert.strictEqual(R.next(w, read), R.WARN);
+  R.ease(w, 'a.html', 0);
+  assert.strictEqual(R.next(w, read), 1);
   assert.strictEqual(R.collapse(h.slice(0, 5), () => 'a.html'), null);
   assert.strictEqual(R.collapse(h, () => null), null, 'other calls stay');
 });

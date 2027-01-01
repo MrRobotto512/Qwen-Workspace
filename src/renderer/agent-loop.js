@@ -2575,8 +2575,8 @@ async function runConversationInner(c) {
   c.untested = {}; // code files changed this run and not run since: path -> true
   c.rereads = { files: {} };
   c.circling = 0;
+  c.circledNow = false;
   c.freerSteps = 0;
-  c.unstuckAt = null;
   c.runBefore = new Map(); // files changed this run as it found them: path -> text, null when new
   let guardNudged = false; // checks weakened by this run: sent back once (testguard.js)
   c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
@@ -2713,6 +2713,9 @@ async function runConversationInner(c) {
     }
     if (drainSteer(c)) {
       stall = 0; // the user just changed direction; earlier no-progress rounds don't count
+      c.circling = 0; // nor do its circles: the user may ask for the very lines it was refused
+      c.freerSteps = 0;
+      c.rereads = { files: {} };
       note('Your message reached Qwen.');
     }
     const cu = contextUse(c);
@@ -3770,16 +3773,20 @@ async function runConversationInner(c) {
     stepRecorded = true;
     // Nudge the model back on track before it burns through the whole budget.
     // Reading in circles: helped once, then a stronger model if there is one, then stopped. (A
-    // field report: told 43 times over eight minutes, it went on to the step limit.)
-    if (c.circling === 1 && c.unstuckAt !== step) {
-      c.unstuckAt = step;
-      unstick(c, c.circlingPath);
-    } else if (c.circling === 2) escalate('Qwen keeps reading the same lines');
-    if (c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4) || stall >= STALL_LIMIT * 3) {
-      const text = c.circling >= 4
+    // field report: told 43 times over eight minutes, it went on to the step limit.) Only a step
+    // that was refused a read counts, and work that went on ends the matter.
+    if (c.circledNow) {
+      c.circledNow = false;
+      c.circling = (c.circling || 0) + 1;
+      if (c.circling === 1) unstick(c, c.circlingPath);
+      else if (c.circling === 2) escalate('Qwen keeps reading the same lines');
+    } else if (stepChange) c.circling = 0;
+    const circles = c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4);
+    if (circles || stall >= STALL_LIMIT * 3) {
+      const text = circles
         ? `Qwen kept reading the same part of ${c.circlingPath} without changing anything, so the task was stopped to save your time. Tell it the exact next change, for example which script to fix or what to insert where.`
         : 'Qwen took many steps without getting anywhere, so the task was stopped. Tell it the exact next change.';
-      DebugLog.add(c, 'notice', { text: `stopped: ${c.circling >= 4 ? 'reading in circles' : `${stall} steps without progress`}` });
+      DebugLog.add(c, 'notice', { text: `stopped: ${circles ? 'reading in circles' : `${stall} steps without progress`}` });
       c.circling = 0;
       addStopNotice(c, budget, text);
       return true;
@@ -3855,6 +3862,7 @@ async function runOrSkip(c, call, row, seen, step) {
     c.resultsGone = false;
     seen.clear();
     seen.readsByPath = null;
+    Rereads.ease((c.rereads ||= { files: {} })); // and not refused for earlier reads of it
   }
   // Calls that do nothing are answered without running and never count as progress.
   const noop = noopCall(c, call);
@@ -3892,8 +3900,9 @@ async function runOrSkip(c, call, row, seen, step) {
     const times = Rereads.next(watch, read);
     if (times >= Rereads.REFUSE) {
       Rereads.note(watch, read);
-      c.circling = (c.circling || 0) + 1;
+      c.circledNow = true; // counted once a step, whatever was asked for in parallel
       c.circlingPath = read.path;
+      seen.delete(sig); // it did not run
       row.setBody(`(not run — read ${times - 1} times already, and the file has not changed)`);
       DebugLog.add(c, 'tool', { name, meta: `refused: read number ${times}`, failed: true });
       return { result: Rereads.refusal({ ...read, times }), meta: 'read too often', failed: true, progress: false };
@@ -3902,6 +3911,8 @@ async function runOrSkip(c, call, row, seen, step) {
   c.lastWrite = null;
   const out = await executeTool(c, call, row);
   const write = c.lastWrite;
+  // An edit that missed, or a write that wants the file read first, asks for a read.
+  if (callPath && !write && ['edit_file', 'write_file'].includes(name)) Rereads.ease((c.rereads ||= { files: {} }), callPath, out.meta === 'read it first' ? 0 : undefined);
   if (callPath && ['edit_file', 'write_file', 'delete_file', 'move_file'].includes(name)) {
     for (const s of seen.readsByPath?.get(callPath) || []) seen.delete(s);
     seen.readsByPath?.delete(callPath);
@@ -3936,10 +3947,7 @@ async function runOrSkip(c, call, row, seen, step) {
 // named to the model, and no longer counted as progress.
 async function watchRereads(c, out, read, write) {
   const watch = (c.rereads ||= { files: {} });
-  if (write) {
-    c.circling = 0;
-    return Rereads.worked(watch, write.path);
-  }
+  if (write) return Rereads.worked(watch, write.path);
   if (!read || out.failed || out.rejected) return;
   const times = Rereads.note(watch, read);
   if (times < Rereads.WARN) return;

@@ -41,12 +41,21 @@ const server = http.createServer((req, res) => {
     let call = look;
     if (mode === 'learns' && seen.some((s) => /reading page\.html in circles/.test(s.last))) call = seen.some((s) => s.edited) ? null : edit;
     if (call === edit) seen.at(-1).edited = true;
+    // Refused once, then work that is no edit: no second lecture, no escalation, no stop.
+    if (mode === 'moves on' && seen.length > 5) call = [['run_command', { command: 'node -e "1"' }], ['read_file', { path: 'other.txt' }], ['run_command', { command: 'node -e "2"' }], null][seen.length - 6];
+    // Four parallel reads of lines already read four times: helped first, not stopped at once.
+    if (mode === 'parallel' && seen.length === 5) return answer(res, [look, look, look, look].map((c, i) => [c[0], { command: c[1].command.replace('255', String(252 + i)) }]));
+    if (mode === 'parallel' && seen.length > 5) call = seen.length === 6 ? edit : null;
     if (mode === 'long') call = seen.length <= 6 ? ['read_file', { path: 'page.html', start_line: seen.length * 50, end_line: seen.length * 50 + 45 }] : null;
     const m = call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'The marker is in.' };
-    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-    res.end(`${JSON.stringify({ message: m, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: prompts, eval_count: 5 })}\n`);
+    send(res, m);
   });
 });
+const answer = (res, calls) => send(res, { role: 'assistant', content: '', tool_calls: calls.map(([name, args]) => ({ function: { name, arguments: args } })) });
+const send = (res, m) => {
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    res.end(`${JSON.stringify({ message: m, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: prompts, eval_count: 5 })}\n`);
+};
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
@@ -81,6 +90,12 @@ try {
   const bad = await run('never stops');
   if (seen.length > 9) fail(`it took ${seen.length} steps to stop it`);
   if (!/kept reading the same part of page\.html without changing anything.*exact next change/.test(bad.errors.join())) fail(`the message: ${JSON.stringify(bad)}`);
+
+  fs.writeFileSync(path.join(ws, 'other.txt'), 'hello');
+  const on = await run('moves on');
+  if (on.status !== 'done' || seen.filter((s) => /in circles/.test(s.last)).length !== 1 || seen.at(-1).temperature !== 0.2) fail(`after the matter was over: ${JSON.stringify(on)} ${seen.map((s) => s.temperature)}`);
+  const side = await run('parallel');
+  if (side.status !== 'done' || !seen.some((s) => /in circles/.test(s.last))) fail(`parallel reads: ${JSON.stringify(side)}`);
 
   // 3. 70% full, little to gain: nothing is shortened
   prompts = 22_500;
