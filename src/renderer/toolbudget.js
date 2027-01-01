@@ -138,7 +138,8 @@ function shrinkCallArgs(call) {
 // Prune messages before `keepFrom` (the recent part stays whole). Returns { messages, pruned,
 // saved } — `saved` in characters. The first message and every user message stay; ids, roles and
 // the order of tool calls and results never change.
-function pruneHistory(messages, keepFrom) {
+// `reads`: what was read of files goes after `keepFrom` too (there are notes on it).
+function pruneHistory(messages, keepFrom, { reads = false } = {}) {
   const out = messages.slice();
   const calls = new Map(); // tool_call_id -> call
   for (const m of out) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
@@ -153,8 +154,9 @@ function pruneHistory(messages, keepFrom) {
   }
   let pruned = 0;
   let saved = 0;
-  for (let i = 1; i < Math.min(keepFrom, out.length); i++) {
+  for (let i = 1; i < (reads ? out.length : Math.min(keepFrom, out.length)); i++) {
     const m = out[i];
+    if (i >= keepFrom && !(m.role === 'tool' && calls.get(m.tool_call_id)?.function?.name === 'read_file')) continue;
     if (m.role === 'tool' && String(m.content || '').length > KEEP_RESULT && !/^\[Earlier result of /.test(m.content)) {
       const call = calls.get(m.tool_call_id);
       const text = laterSame.has(i) ? `[Same as a later result of ${callLabel(call)} — see below.]` : summarizeResult(call, m.content);
@@ -196,21 +198,46 @@ const filesGoing = (messages, keepFrom) => {
   });
   return [...out];
 };
-const NOTES_PROMPT = (files) => `<system-reminder>
-The conversation is nearly full, so the text of older files (${files.slice(0, 12).join(', ')}) is about to leave it. You can't keep all files in view at once, and reading them all again would only repeat this. Write notes for yourself now, in plain text, with no tool call, in at most 500 words:
-1. For each file you read: what it provides and every exact name, signature, parameter order, unit or marker that the remaining work depends on. Collect what several files need from the same helper in one list.
-2. What you decided, and what is done.
-3. The next changes in order, each with its file, the function or line it goes to, and what it does.
-</system-reminder>`;
+// The files still in the conversation as text: the newest read of each part, { path, head, text }.
+function filesInView(messages) {
+  const calls = new Map();
+  for (const m of messages) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
+  const out = new Map();
+  for (const m of messages) {
+    const call = m.role === 'tool' && calls.get(m.tool_call_id);
+    const t = String(m.content || '');
+    if (call?.function?.name !== 'read_file' || !/^.{1,300} \(\d+ lines\)(?:, showing lines \d+-\d+)?:\n/.test(t)) continue;
+    const head = t.slice(0, t.indexOf('\n') - 1);
+    out.delete(head);
+    out.set(head, { path: argsOf(call).path || '', head, text: t.slice(t.indexOf('\n') + 1) });
+  }
+  return [...out.values()];
+}
+// A request of its own, without tools: asked within the conversation, the model called a tool
+// or thought for minutes instead. `room`: characters for all files together.
+function notesRequest({ task, before, files, room }) {
+  const share = Math.max(2000, Math.floor(room / Math.max(1, files.length)));
+  const spare = files.reduce((n, f) => n + Math.max(0, share - f.text.length), 0);
+  const big = files.filter((f) => f.text.length > share).length;
+  const max = share + (big ? Math.floor(spare / big) : 0);
+  const text = files.map((f) => `<file name="${f.head}">\n${headTail(f.text, max, 0.6).text}\n</file>`).join('\n');
+  return [
+    { role: 'system', content: 'You write working notes for a coding agent whose memory is too small to keep these files in view. The agent will have only your notes and can look up single lines. Be exact: copy names, signatures, parameter order, units and marker texts as they stand in the files. Write no code except signatures. No introduction.' },
+    { role: 'user', content: `${text}\n\n<task>\n${String(task || '').slice(0, 8000)}\n</task>${before ? `\n\n<earlier_notes>\n${before}\n</earlier_notes>` : ''}\n\nWrite the notes the agent needs to finish the task, in at most 900 words:\n1. INTERFACES: what the files expect from each other: every helper they call that is missing or shared, with its exact signature and what the callers pass and use of the result; the shape of what the modules return; how they are registered, with all registered names.\n2. WHERE: in the files to change, the functions and markers that matter, with line numbers.\n3. NEXT: the changes in order, one per line: file, place, what to do. Begin with the first one that is not done yet.` }
+  ];
+}
 const notesMessage = (notes) => `<system-reminder>
-Older file contents were shortened to make room. These are the notes you took from them:
+The text of the files you read was taken out to make room. These are working notes on them, made from their full text:
 
 ${notes}
 
-Work from these notes: make the first change on your list now. When a detail is missing, find it with search_code or read only those lines (start_line, end_line), not whole files again.
+Work from these notes: make the first change under NEXT now. When a detail is missing, find it with search_code, or read only those lines with start_line and end_line. Whole files are not read again until they change.
 </system-reminder>`;
+// Reading a whole file again that the notes cover: this many lines or fewer are fine.
+const NOTED_LINES = 130;
+const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
 
-const ToolBudgetExports = { NOTES_FROM, filesGoing, NOTES_PROMPT, notesMessage, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

@@ -51,9 +51,10 @@ const server = http.createServer((req, res) => {
       prompts = Math.round(body.length / 3.5);
       seen.at(-1).tools = (b.tools || []).length;
       seen.at(-1).brief = b.think === false && b.options.num_predict > 0;
-      if (/Write notes for yourself now/.test(last)) return send(res, { role: 'assistant', content: `f1.js provides helperOne(a, b). ${'It matters for the page. '.repeat(12)}Next: change line 256 of page.html.` });
-      const took = b.messages.some((m) => /These are the notes you took/.test(String(m.content)));
-      call = took ? (seen.some((s) => s.edited) ? null : edit) : ['read_file', { path: `f${seen.length}.js` }];
+      seen.at(-1).roles = b.messages.length;
+      if (/Write the notes the agent needs/.test(last)) return send(res, { role: 'assistant', content: `f1.js provides helperOne(a, b). ${'It matters for the page. '.repeat(14)}Next: change line 256 of page.html.` });
+      const took = b.messages.some((m) => /These are working notes on them/.test(String(m.content)));
+      call = took ? (seen.some((s) => s.edited) ? null : seen.some((s) => /your notes cover f1\.js/.test(s.last)) ? edit : ['read_file', { path: 'f1.js' }]) : ['read_file', { path: `f${seen.length}.js` }];
       if (call === edit) seen.at(-1).edited = true;
       seen.at(-1).all = JSON.stringify(b.messages);
     }
@@ -117,12 +118,12 @@ try {
   for (let i = 1; i <= 12; i++) fs.writeFileSync(path.join(ws, `f${i}.js`), `function helper${i}(a, b) {}\n${`// some text of file ${i} that fills it\n`.repeat(330)}`);
   fs.writeFileSync(path.join(ws, 'page.html'), 'x');
   const notes = await run('notes');
-  const asked = seen.findIndex((s) => /Write notes for yourself now[^]*f1\.js|f1\.js[^]*Write notes for yourself now/.test(s.last));
+  const asked = seen.findIndex((s) => /Write the notes the agent needs/.test(s.last));
   const next = seen[asked + 1];
-  if (asked < 3 || seen.filter((s) => /Write notes/.test(s.last)).length !== 1) fail(`notes asked at request ${asked + 1}`);
-  else if (!/helperOne\(a, b\)[^]*Work from these notes/.test(next.last) || !/It has \(name and line\): helper1 1/.test(next.all) || /some text of file 1 that/.test(next.all)) fail(`the request after the notes: ${next.last.slice(0, 300)}`);
-  else if (!seen[asked].brief || seen[asked - 1].brief || next.brief) fail('thinking is not off for the notes alone');
-  else if (seen[asked].tools !== seen[asked - 1].tools) fail('the question for notes went without the tools: the server reads everything anew');
+  if (asked < 3 || seen.filter((s) => /Write the notes the agent needs/.test(s.last)).length !== 1) fail(`notes asked at request ${asked + 1}`);
+  else if (!/some text of file 1 that/.test(seen[asked].last) || !/some text of file 3 that/.test(seen[asked].last) || !/<task>\nput the marker in/.test(seen[asked].last) || seen[asked].tools || seen[asked].roles !== 2 || !seen[asked].brief) fail(`the question for notes: ${seen[asked].last.slice(0, 300)} ${seen[asked].tools} tools`);
+  else if (!/helperOne\(a, b\)[^]*Work from these notes/.test(next.last) || !/It has \(name and line\): helper1 1/.test(next.all) || /some text of file \d that/.test(next.all) || next.brief) fail(`the request after the notes: ${next.last.slice(0, 300)}`);
+  else if (!/your notes cover f1\.js \(332 lines\)[^]*helper1 1/.test(seen[asked + 2].last)) fail(`a whole file again: ${seen[asked + 2].last.slice(0, 300)}`);
   if (notes.status !== 'done' || !/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`after the notes: ${JSON.stringify(notes).slice(0, 400)}`);
 } catch (e) {
   fail(String(e).split('\n').slice(0, 3).join(' '));

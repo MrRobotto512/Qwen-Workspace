@@ -2579,7 +2579,7 @@ async function runConversationInner(c) {
   c.untested = {}; // code files changed this run and not run since: path -> true
   c.rereads = { files: {} };
   c.cmdRuns = {};
-  c.notesTaken = false;
+  c.fileNotes = null;
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2742,12 +2742,11 @@ async function runConversationInner(c) {
     // part become one line each, with no model call; only if that is not enough, summarize.
     let cuNow = cu;
     if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT)) {
-      const notes = await notesBeforePrune(c, cu.window, cu.tokens, useTools);
+      const notes = await notesBeforePrune(c, cu.window, cu.tokens);
       if (c.stopRequested) return false;
-      if (pruneOldResults(c, cu.window, cu.tokens)) {
+      if (pruneOldResults(c, cu.window, cu.tokens, { reads: !!notes })) {
         if (notes) {
           c.history.push({ role: 'user', content: ToolBudget.notesMessage(notes) });
-          c.notesTaken = true;
         }
         cuNow = contextUse(c);
       }
@@ -3881,8 +3880,7 @@ async function runOrSkip(c, call, row, seen, step) {
     c.resultsGone = false;
     seen.clear();
     seen.readsByPath = null;
-    // And not refused for earlier reads of it; after taking notes, one more look at each.
-    Rereads.ease((c.rereads ||= { files: {} }), undefined, c.notesTaken ? Rereads.WARN : undefined);
+    Rereads.ease((c.rereads ||= { files: {} })); // and not refused for earlier reads of it
     c.cmdRuns = {};
   }
   // Calls that do nothing are answered without running and never count as progress.
@@ -3916,6 +3914,13 @@ async function runOrSkip(c, call, row, seen, step) {
   const t0 = Date.now();
   // The same lines of an unchanged file once too often: not run (rereads.js).
   const read = await readNow(call);
+  // The notes cover this file: single parts of it, not all of it again.
+  if (read && c.fileNotes?.prints[read.path] === read.print && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
+    seen.delete(sig);
+    row.setBody('(not run — the notes cover this file)');
+    DebugLog.add(c, 'tool', { name, what: read.path, meta: 'refused: in the notes', failed: true });
+    return { result: ToolBudget.notedRefusal(read, await api.read(read.path).catch(() => '')), meta: 'in the notes', failed: true, progress: false };
+  }
   if (read) {
     const watch = (c.rereads ||= { files: {} });
     const times = Rereads.next(watch, read);
@@ -4268,34 +4273,38 @@ function prunePlan(c, size, tokens) {
   const p = ToolBudget.pruneHistory(c.history, from);
   return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT }) };
 }
-// Several files Qwen read are about to go: it writes down what it needs from them first, with
-// the same prompt start as its steps, so the server reads only the question anew. Null when
-// nothing goes, or no notes came.
-async function notesBeforePrune(c, size, tokens, useTools) {
+// Several files Qwen read are about to go: first it writes working notes from their full text, in a
+// request of its own. Null when nothing goes, or no notes came.
+async function notesBeforePrune(c, size, tokens) {
   const { from, worth } = prunePlan(c, size, tokens);
-  const files = worth ? ToolBudget.filesGoing(c.history, from) : [];
-  if (files.length < ToolBudget.NOTES_FROM || tokens > size * 0.94) return null;
+  if (!worth || ToolBudget.filesGoing(c.history, from).length < ToolBudget.NOTES_FROM) return null;
+  const files = ToolBudget.filesInView(c.history);
   setActivity(c, `Writing notes on ${files.length} files before they leave the window`);
   const id = `n${Date.now()}`;
   c.chatId = id;
   const t0 = Date.now();
-  const base = await everydayOverride();
+  const task = c.history.filter((m) => m.role === 'user').map((m) => String(m.content).replace(/<system-reminder>[^]*?<\/system-reminder>/g, '').trim()).filter(Boolean).slice(-3).join('\n\n');
   const res = await api.chatStream(id, {
-    messages: [...requestMessages(c, {}), { role: 'user', content: ToolBudget.NOTES_PROMPT(files) }],
-    tools: useTools ? toolsFor(c) : undefined,
-    brief: 1500,
-    override: { ...(base || {}), maxResponseTokens: 3000 }
+    messages: ToolBudget.notesRequest({ task, before: c.fileNotes?.text, files, room: Math.floor(size * 3.2 * 0.78) - task.length - (c.fileNotes?.text.length || 0) }),
+    brief: 2500,
+    override: { ...((await everydayOverride()) || {}), maxResponseTokens: 3000 }
   }).catch((e) => ({ ok: false, error: cleanError(e) }));
   c.chatId = null;
-  // What a model only thought is better than nothing: the end of it holds what it decided.
-  const text = res.ok && !res.aborted ? stripThink(res.content || '').trim() || String(res.reasoning || '').trim().slice(-5000) : '';
-  const good = text.length >= 200;
-  DebugLog.add(c, 'notice', { text: good ? `notes on ${files.length} files before they leave the window: ${text.length.toLocaleString('en-US')} characters in ${Math.round((Date.now() - t0) / 1000)} s` : `no notes came (${res.ok ? `${text.length} characters, ${res.toolCalls?.length || res.tool_calls?.length || 0} tool calls` : res.error})` });
-  if (good) c.noteUser?.(`Making room: Qwen wrote down what it needs from ${files.length} files.`);
-  return good ? text.slice(0, 6000) : null;
+  const text = res.ok && !res.aborted ? stripThink(res.content || '').trim() : '';
+  const good = text.length >= 300;
+  DebugLog.add(c, 'notice', { text: good ? `notes on ${files.length} files before they leave the window: ${text.length.toLocaleString('en-US')} characters in ${Math.round((Date.now() - t0) / 1000)} s` : `no notes came (${res.ok ? `${text.length} characters` : res.error})` });
+  if (!good) return null;
+  c.noteUser?.(`Making room: Qwen wrote down what it needs from ${files.length} files.`);
+  const notes = text.slice(0, 10_000);
+  const prints = { ...(c.fileNotes?.prints || {}) };
+  for (const p of new Set(files.map((f) => normPath(f.path)))) prints[p] = LoopGuard.fingerprint(await api.read(p).catch(() => ''));
+  c.fileNotes = { text: notes, prints };
+  return notes;
 }
-function pruneOldResults(c, size, tokens) {
-  const { from, p, worth } = prunePlan(c, size, tokens);
+function pruneOldResults(c, size, tokens, { reads = false } = {}) {
+  const plan = prunePlan(c, size, tokens);
+  const { from, worth } = plan;
+  const p = reads ? ToolBudget.pruneHistory(c.history, from, { reads }) : plan.p;
   // (`tokens` as measured, tools included: an estimate after the prune left them out, so the next
   // one always looked due.)
   if (!worth) {
