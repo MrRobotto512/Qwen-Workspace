@@ -480,6 +480,9 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
       note += '[QWS waited with ping instead of "timeout /t", which quits at once when there is no keyboard]\n';
     }
   }
+  // A command that ran without a card because it only reads must be the system's: cmd.exe would
+  // otherwise take a findstr.bat or powershell.cmd in the project folder first.
+  const onlyReads = process.platform === 'win32' && !Approvals.commandNeedsApproval('ask', String(rawCommand || ''), [], { platform: 'win32' });
   const posix = process.platform !== 'win32';
   const server = CmdRun.foregroundServer(command, process.platform);
   return new Promise((resolve) => {
@@ -488,7 +491,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
     // credential helper and pagers are told not to prompt or page (from Craft Anything's
     // pitfalls: commands that waited for a terminal cost 10 minutes each). On macOS and Linux
     // the shell leads its own process group, so whatever it starts can be stopped together.
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: posix, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV } });
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: posix, env: { ...commandEnv(), ...NON_INTERACTIVE_ENV, ...(onlyReads ? { NoDefaultCurrentDirectoryInExePath: '1' } : {}) } });
     child.stdin?.on('error', () => {});
     child.stdin?.end();
     let output = note;
@@ -691,6 +694,7 @@ const GuiTest = require('./renderer/guitest.js');
 const Progress = require('./renderer/progress.js');
 const SpeedTune = require('./renderer/speedtune.js');
 const Helper = require('./renderer/helper.js');
+const Approvals = require('./renderer/approvals.js');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function runQuiet(cmd, args, timeoutMs = 20_000) {

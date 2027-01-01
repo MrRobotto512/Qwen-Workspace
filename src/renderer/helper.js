@@ -63,8 +63,8 @@ function paused(settings) {
   const now = settings.model;
   if (ST.tuneKey('x', now) === ST.tuneKey('x', h.model)) return `${now} is your everyday model now`;
   const was = h.everyday;
-  if (!was) return ''; // the everyday model ran on another computer
-  if (ST.tuneKey('x', now) !== ST.tuneKey('x', was.model)) return `tested next to ${was.model}; test it again with ${now}`;
+  if (!was || ST.tuneKey('x', now) !== ST.tuneKey('x', was.model)) return `tested with ${was?.model || 'another model'} as your everyday model; test it again with ${now}`;
+  if (!was.shared) return ''; // that model is not on the helper's computer
   if (Number(settings.contextLength) > Number(was.numCtx)) return 'your context window is larger than in the test; test it again';
   if ((ST.optionsFor(settings.speedTune, h.baseUrl, now, settings.contextLength).main_gpu ?? null) !== (was.card ?? null)) return `${now} uses other graphics cards now; test it again`;
   return '';

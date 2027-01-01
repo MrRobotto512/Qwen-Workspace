@@ -844,7 +844,7 @@ async function testHelper() {
     }
     // The helper used so far would stand in the way, and Ollama could unload the everyday model first.
     const old = state.settings.helper;
-    if (old?.on && !old.off && SpeedTune.tuneKey(old.baseUrl, '') === SpeedTune.tuneKey(url, '') && !Nodes.sameModel(old.model, model)) {
+    if (old?.on && !old.off && SpeedTune.tuneKey(old.baseUrl, 'x') === SpeedTune.tuneKey(url, 'x') && !Nodes.sameModel(old.model, model)) {
       status.textContent = `Unloading ${old.model}…`;
       await api.ollamaKeepAlive(url, old.model, '0', old.numCtx, true).catch(() => {});
       for (let i = 0; i < 20 && (await api.ollamaPs(url).catch(() => [])).some((x) => Nodes.sameModel(x.name, old.model)); i++) await new Promise((r) => setTimeout(r, 500));
@@ -872,7 +872,7 @@ async function testHelper() {
       if (v.ok) {
         // Named by the memory that filled up, as in the speed tuner.
         const cardName = SpeedTune.nameCards([...seen, { options, cards: result.cards }])[card];
-        state.settings = await api.setSettings({ helper: { on: true, nodeId: node.id, baseUrl: url, model, numCtx, options: SpeedTune.cleanOptions(options), everyday: shares ? { model: everyday, card: mine.main_gpu ?? null, numCtx: Number(state.settings.contextLength) || 0 } : null, ...(cardName ? { cardName } : {}), promptTps: result.promptTps, genTps: result.genTps, at: Date.now() } });
+        state.settings = await api.setSettings({ helper: { on: true, nodeId: node.id, baseUrl: url, model, numCtx, options: SpeedTune.cleanOptions(options), everyday: { model: everyday, shared: shares, card: mine.main_gpu ?? null, numCtx: Number(state.settings.contextLength) || 0 }, ...(cardName ? { cardName } : {}), promptTps: result.promptTps, genTps: result.genTps, at: Date.now() } });
         await fillHelper();
         status.textContent = `On: ${Helper.describe(state.settings.helper)}${shares ? `, next to ${everyday}: both stayed loaded` : ''}. ${SpeedTune.speedText(result)}, with a window of ${numCtx}.`;
         return;

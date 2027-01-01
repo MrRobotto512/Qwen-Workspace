@@ -306,7 +306,7 @@ kbd { font: 11px var(--sans); color: var(--text-3); background: var(--bg-3); bor
 .step-approval { margin: 2px 0 8px 27px; padding: 9px 10px; border: 1px solid rgba(227, 179, 65, .35); background: var(--yellow-bg); border-radius: 8px; display: flex; flex-direction: column; gap: 8px; }
 .step-approval .q { font-weight: 500; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .step-approval .cmd { font: 12px var(--mono); background: var(--bg-1); border: 1px solid var(--border); border-radius: 5px; padding: 6px 8px; white-space: pre-wrap; word-break: break-all; }
-.step-approval .btns { justify-content: flex-end; }
+.step-approval .btns { justify-content: flex-end; flex-wrap: wrap; }
 .step-approval button { padding: 3px 10px; font-size: 12px; }
 .step-approval .i { width: 14px; height: 14px; }
 .diff-line { min-height: 1.45em; padding: 0 4px; }

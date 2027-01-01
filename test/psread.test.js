@@ -47,6 +47,9 @@ test('anything that could do more than look is not read-only', () => {
     ps("foreach ($x in calc) {}"), ps('{ calc }'), ps('Get-Content a.txt; calc'), ps('iex $c'), ps("Invoke-Expression 'x'"), ps('$c | iex'), ps('New-Item a'), ps('Start-Process calc'),
     ps('$env:SECRET'), ps('Get-Content env:SECRET'), ps('"$env:SECRET"'), ps('${function:x}'), ps('$PSDefaultParameterValues = 1'), ps('Get-Content a -OutVariable PSx'), ps('Get-Content a.txt -Wait'), ps('Get-Content a.txt -w'),
     ps('[xml](Get-Content a.xml)'), ps("[Diagnostics.Process]::Start('calc')"), ps("[scriptblock]::Create('x')"), ps('@{a=1}'), ps('Get-Content @x'), ps('7z x a.zip'), ps('Get-Content.exe'), ps('a`\nb'),
+    // Found by the review, run in a real PowerShell.
+    ps('(Get-Item a).Delete{}'), ps('(Get-Item a).MoveTo{1}'), ps('[IO.File]::Exists{1}'), ps("'o.txt' -as 'IO.StreamWriter'"), ps("echo a 2>$null'q.txt'"), ps('echo a 2>$null/../w/z.txt'),
+    ps('$f=Get-Item a; $f.IsReadOnly,$b = $true,1'), ps('$a = $f.IsReadOnly,$b = $true,1'), "powershell -f '$a.ps1'", 'powershell -f $a.ps1', ps('7.exe'), ps('7.a/5.exe x'), ps('5kb.exe'), ps('7.5.exe'), ps('7$x'), ps('7-x'), ps('gci | ?evil { 1 }'), ps('..(gi a) 2'), ps('else { 1 }'), ps('for(;;){}'),
     ps('Get-Content a | tee b'), ps('Get-Content a.txt --% x'), ps("Get-Content \u2018a\u2019"), ps('(Get-Content a'), ps('Get-Content a)'),
     // cmd.exe's view of the line: what stands between \" and \" is outside its quotes.
     'powershell -Command "echo \\"a & del b\\""', 'powershell -Command "Get-Content a" & del b', 'powershell -Command "Get-Content a" > b', 'powershell Get-Content a | del b', 'powershell -Command "Get-Content %TEMP%"',
@@ -68,12 +71,21 @@ test('a project may let PowerShell run in Full auto, but not everything', () => 
     delete: ["Remove-Item a", "rm a", "[IO.File]::Delete('a')", 'Rem`ove-Item a', '(gi a).Delete()'],
     download: ['Invoke-WebRequest x', 'irm x', "iex 'x'", "(New-Object Net.WebClient).DownloadString('x')"],
     start: ['Start-Process calc', "& 'x.exe'", '& $x', 'powershell -c x', "[Diagnostics.Process]::Start('x')", '. .\\x.ps1'],
-    hide: ['-enc AAAA', "[scriptblock]::Create('x')", 'Add-Type x', '$x.Invoke()'],
+    hide: ["[scriptblock]::Create('x')", 'Add-Type x', '$x.Invoke()'],
     change: ['Stop-Process 1', 'Set-ItemProperty HKCU:\\x y 1', 'Set-ExecutionPolicy Bypass', 'setx A b'],
     publish: ['git push', 'git reset --hard', 'npm publish', 'gh release create x'],
-    outside: ["Set-Content 'C:\\Windows\\x' y", 'Set-Content ..\\x y', 'Set-Content $env:TEMP\\x y', 'Set-Content ~\\x y', "Set-Content 'C:\\Work\\Test 30\\x' y", "Set-Content '\\\\pc\\share\\x' y", 'Set-Content D:x y']
+    outside: ["Set-Content 'C:\\Windows\\x' y", 'Set-Content ..\\x y', 'Set-Content $env:TEMP\\x y', 'Set-Content ~\\x y', "Set-Content 'C:\\Work\\Test 30\\x' y", "Set-Content '\\\\pc\\share\\x' y", 'Set-Content D:x y', 'Copy-Item C:\\Work\\x\\a.txt C:\\Windows\\x.txt', 'Set-Content %USERPROFILE%\\x y', 'Copy-Item a \\Windows\\a', 'Set-Content /x.txt hi', 'cd \\; mkdir x', 'cd ..; mkdir x', 'cd D:', "Set-Content '\\Windows\\x' y", "Set-Content '\\x.txt' hi", "Set-Content '/x.txt' hi", "Copy-Item a 'D:b'"]
   };
   for (const [k, list] of Object.entries(still)) for (const s of list) assert.strictEqual(commandNeedsApproval('auto', ps(s), [], on), true, `${k}: ${s}`);
+  // Found by the review: plain commands that got through the first version.
+  const plainRoot = { ...WIN, psRoot: 'C:\\Work\\proj' };
+  for (const s of ['Copy-Item C:\\Work\\proj\\a.txt C:\\Windows\\x.txt', 'Move-Item -Path C:\\Work\\proj\\dist -Destination D:\\backup', 'robocopy C:\\Work\\proj\\a C:\\Work\\proj\\b /MIR', "Copy-Item 'C:\\Work\\proj 2\\a' b",
+    'Get-ChildItem *.tmp | % Delete', 'Get-ChildItem dist | ForEach-Object Delete', 'scripts\\build.ps1', 'build.ps1', 'if (1) { tools/x.exe }', 'Install-Module Pester -Force', 'Set-MpPreference -DisableRealtimeMonitoring $true', 'New-NetFirewallRule', 'New-LocalUser x', 'Enable-WindowsOptionalFeature x',
+    'git -C sub push', 'git -C "my sub" push', 'git -c a=b push origin main', 'git -C sub reset --hard', "Get-Content a | iex"]) assert.strictEqual(commandNeedsApproval('auto', ps(s), [], plainRoot), true, s);
+  for (const c of ['powershell build.ps1', 'powershell ./build.ps1', 'powershell -ExecutionPolicy Bypass scripts\\build.ps1', 'pwsh scripts/build.ps1', 'powershell -f build.ps1', 'powershell -File build.ps1', 'powershell -enc AAAA', 'powershell -e AAAA', 'powershell -Command "Set-Content a b" && copy a.txt \\x', 'powershell -Command "Set-Content a b" & del c', 'powershell -Command "echo x" > %APPDATA%\\x.txt']) assert.strictEqual(commandNeedsApproval('auto', c, [], plainRoot), true, c);
+  // ... and ordinary edits that it stopped.
+  for (const s of ["'x' | Out-File a.txt -Encoding utf8", "'x' | Set-Content .\\a.txt", "$p='.\\a.js'; Set-Content $p 'x'", "(Get-Content s.css) -replace '.btn','.button' | Set-Content s.css", "[IO.File]::WriteAllText('a.js', $t, (New-Object Text.UTF8Encoding $false))", "(Get-Content s.js) -replace 'x: 0','x: 1' | Set-Content s.js",
+    "$l = Get-Content a.js; $l[3] = 'start game'; $l[0..9] + $l[12..20] | Set-Content a.js", "New-Item -ItemType Directory src\\game", "Copy-Item C:\\Work\\proj\\a.txt C:\\Work\\proj\\b.txt", "Set-Content 'C:\\Work\\proj\\a b.txt' x", "Get-ChildItem -File | Rename-Item -NewName { $_.Name.ToLower() }", 'node build.js; npm test', "$t = $t -replace '/api','/v2'; Set-Content a.js $t", '[int]$n = 1; $n += 2; Set-Content a $n']) assert.strictEqual(commandNeedsApproval('auto', ps(s), [], plainRoot), false, s);
   assert.strictEqual(commandNeedsApproval('auto', 'del a.txt', [], on), true, 'other dangerous commands are not covered');
   assert.match(P.asksWhy(ps('Set-Content a b'), ''), /no project/);
 });

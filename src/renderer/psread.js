@@ -33,7 +33,8 @@ const CASTS = words('int int32 long int64 double decimal string char bool regex 
 // No Replace: a FileInfo has one that overwrites files. (-replace does the same for text.)
 const METHODS = words('split trim trimstart trimend substring indexof lastindexof contains startswith endswith tostring tolower toupper padleft padright matches match ismatch getstring equals');
 const OPERATORS = words(`eq ne gt ge lt le ceq cne ieq ine like notlike clike ilike match notmatch cmatch imatch
-  cnotmatch contains notcontains in notin split csplit isplit join replace creplace ireplace f and or not xor is isnot as band bor`);
+  cnotmatch contains notcontains in notin split csplit isplit join replace creplace ireplace f and or not xor is isnot band bor`); // no -as: 'x' -as 'IO.StreamWriter' empties a file
+const PREFIX = words('not split csplit isplit join'); // operators a statement can begin with
 // -Wait never ends; the -OutVariable family writes to a variable named by the caller.
 const BAD_PARAM = /^(?:w|wa|wai|wait|[oepwi]v|(?:out|error|warning|information|pipeline)v\w*)$/i;
 const PROVIDER = /^(?:env|hk\w+|cert|variable|function|alias|wsman|registry|microsoft\.[\w.]+):/i;
@@ -54,6 +55,7 @@ function scriptOf(command) {
   const m = /^(powershell|pwsh)(?:\.exe)?((?:\s+-(?:NoProfile|nop|NoLogo|NonInteractive|(?:ExecutionPolicy|ep)\s+\w+))*)\s+(-(?:Command|c)\s+)?([\s\S]+)$/i.exec(text);
   if (!m || (!m[3] && /^pwsh$/i.test(m[1]))) return null; // pwsh takes a bare argument for a script file
   const rest = m[4];
+  if (!m[3] && /^["'\s]*[-/]/.test(rest)) return null; // another switch: -f runs a script file
   if (rest[0] !== '"') return rest.includes('"') ? null : rest;
   let out = '';
   for (let i = 1; i < rest.length; i++) {
@@ -111,7 +113,9 @@ function safeScript(s) {
     if (ch === '$') {
       const m = take(VARIABLE);
       if (!m || KEPT_VARS.test(m[1])) return false;
+      const target = f.start;
       end('var', m[0].length);
+      f.target = target; // `$f.IsReadOnly,$b = $true,1` sets the property: only a lone variable may be assigned
       continue;
     }
     if (ch === '[') {
@@ -125,11 +129,13 @@ function safeScript(s) {
         end(member[2] ? 'method' : 'value', m[0].length + 2 + member[1].length);
       } else {
         if (!CASTS.has(type)) return false;
-        end('op', m[0].length);
+        prev = 'op'; // a cast leaves the next variable an assignment's target: [int]$x = 1
+        i += m[0].length;
       }
       continue;
     }
-    if (two === '..' && !f.cmd) { end('op', 2); continue; }
+    if (two === '..' && !f.cmd) {
+      if (prev !== 'var' && prev !== 'value') return false; end('op', 2); continue; }
     if (ch === '.' && attached) {
       const m = take(/^\.([A-Za-z]\w*)(\()?/);
       if (!m || (m[2] && !METHODS.has(m[1].toLowerCase()))) return false;
@@ -146,6 +152,7 @@ function safeScript(s) {
       continue;
     }
     if (ch === '{') {
+      if (!spaced && /[.:][A-Za-z]\w*$/.test(s.slice(0, i))) return false; // `.Delete{}` calls the method
       stack.push({ type: '{', cmd: null, start: true, pipe: false });
       prev = '';
       i++;
@@ -166,12 +173,14 @@ function safeScript(s) {
     }
     if (f.cmd === 'foreach') return false; // only a block: `ForEach-Object Delete` calls that method
     if (ch === ',') { end('op', 1); continue; }
-    const hush = take(/^2>\s*\$null(?!\w)/i);
+    const hush = take(/^2>\s*\$null(?=[\s;|)}]|$)/i);
+    if (hush && (!spaced || f.start || (prev === 'op' && !f.cmd))) return false;
     if (hush) { i += hush[0].length; continue; }
     if (ch === '-') {
       const m = take(/^-([A-Za-z]\w*)(?![\w-])/);
       if (m) {
-        if (f.cmd ? BAD_PARAM.test(m[1]) : !OPERATORS.has(m[1].toLowerCase())) return false;
+        const op = m[1].toLowerCase();
+        if (f.cmd ? BAD_PARAM.test(op) : !OPERATORS.has(op) || (prev !== 'var' && prev !== 'value' && !PREFIX.has(op))) return false;
         end('op', m[0].length);
         if (f.cmd && s[i] === ':') i++;
         continue;
@@ -189,19 +198,21 @@ function safeScript(s) {
       continue;
     }
     if (/^(?:[-+*/%]?=)$/.test(ch === '=' ? '=' : two)) {
-      if (prev !== 'var') return false; // a property: `$file.IsReadOnly = ...` changes the file
+      if (prev !== 'var' || !f.target) return false; // a property: `$file.IsReadOnly = ...` changes the file
       i += ch === '=' ? 1 : 2;
       prev = '';
       f.start = true;
       continue;
     }
     if (f.start && f.pipe && (ch === '%' || ch === '?')) {
+      if (!/^[%?][\s{]/.test(s.slice(i))) return false;
       if (ch === '%') { if (!/^%\s*\{/.test(s.slice(i))) return false; f.cmd = 'foreach'; } else f.cmd = 'where';
       end('op', 1);
       continue;
     }
     if (/[-+*/%!]/.test(ch)) { if (f.start && ch !== '-' && ch !== '!' && ch !== '+') return false; end('op', 1); continue; }
-    const num = take(/^\d+(?:\.\d+)?(?:kb|mb|gb)?(?![\w\\/:])/i);
+    const num = take(/^\d+(?:\.\d+)?(?:kb|mb|gb)?(?=\.\.|[\s;|)}\],+*/%-]|$)/i);
+    if (num && f.start && /^[+*/%-]/.test(s.slice(i + num[0].length))) return false; // `7-x` can name a program
     if (num) { end('value', num[0].length); continue; }
     const word = take(/^[A-Za-z][\w-]*/);
     if (!word) return false;
@@ -209,6 +220,8 @@ function safeScript(s) {
     const after = s.slice(i + word[0].length);
     if (w === 'in' && prev === 'var' && spaced) { i += 2; prev = ''; f.start = true; continue; }
     if (!f.start) return false;
+    if (/^else/.test(w) && !/\}\s*$/.test(s.slice(0, i))) return false;
+    if (w === 'for' && /^\s*\([^;]*;\s*;/.test(after)) return false; // never ends
     if (!f.pipe && (/^(?:for|foreach|if|elseif)$/.test(w) ? /^\s*\(/.test(after) : w === 'else' ? /^\s*\{/.test(after) : /^(?:break|continue)$/.test(w) && /^\s*(?:[;}]|$)/.test(after))) {
       i += word[0].length;
       prev = '';
@@ -235,28 +248,68 @@ function readOnly(command) {
 
 const isPowerShell = (command) => /^\s*(?:powershell|pwsh)(?:\.exe)?\s/i.test(String(command ?? ''));
 
-// What still asks in a project where PowerShell may run without a card.
+// What still asks in a project where PowerShell may run without a card. AT: where a command can
+// begin (the start, or after ; | & { ( = and a line break), so "start" or "del" in a text does not.
+const AT = String.raw`(?:^|[;|&{(=\n])\s*`;
+const at = (names, tail = String.raw`(?![\w-])`) => new RegExp(`${AT}(?:${names})(?:\\.exe)?${tail}`, 'i');
 const ASKS = [
-  [/\b(?:remove-\w+|ri|rm|rmdir|rd|del|erase|clear-(?:content|item|disk|recyclebin)|clc|format-volume)\b|(?:\.|::)delete\w*\s*\(/i, 'it can delete things'],
-  [/\b(?:invoke-\w+|iwr|irm|iex|icm|curl|wget|start-bitstransfer|bitsadmin|certutil|ssh|scp|ftp)\b|https?:|\b(?:net\.|webclient|httpclient|sockets?\b|downloadstring|downloadfile)/i, 'it can download or run other code'],
-  [/\b(?:start-\w+|saps|start|ii|cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|bash|wsl|osascript|runas)\b|(?:^|[\s;({|"'=])[&.]\s*[$('"\w\\.]|process\]?::|-file\b/i, 'it can start another program'],
-  [/\b(?:add-type|new-object|import-module|scriptblock|reflection|frombase64string|gcm|get-command|set-alias|new-alias)\b|\.invoke\w*\s*\(|[\s"]-e(?:c|n|nc|nco|ncod|ncode\w*)?\s|\$executioncontext/i, 'it can hide what it runs'],
-  [/\b(?:set-executionpolicy|(?:stop|restart|suspend|new|set)-(?:service|computer|process)|spps|kill|shutdown|reboot|schtasks|register-\w+|reg|icacls|takeown|set-acl|setx|sc|net|netsh|diskpart|bcdedit|mkfs|sudo|winget|choco|scoop)\b|\bhk(?:lm|cu|cr|u|cc):|registry|\.kill\s*\(|setenvironmentvariable/i, 'it can change this PC'],
-  [/\b(?:git\s+(?:push|reset|clean|checkout|branch\s+-d)|gh\s|npm\s+publish|send-mailmessage)/i, 'it can publish or throw away work']
+  [at('ri|rm|rmdir|rd|del|erase|clc|cli'), 'it can delete things'],
+  [/\b(?:remove-\w+|clear-(?:content|item|disk|recyclebin)|format-volume)\b|(?:\.|::)delete\w*\s*\(|(?:foreach-object|foreach|%)\s+(?:-m\w*\s+)?['"]?(?:delete|kill|moveto|replace)\b|\brobocopy\b.*\/(?:mir|purge|mov)/i, 'it can delete things'],
+  [at('iwr|irm|iex|icm|curl|wget|bitsadmin|certutil|ssh|scp|sftp|ftp'), 'it can download or run other code'],
+  [/\b(?:invoke-\w+|start-bitstransfer|(?:un)?install-\w+|update-(?:module|script|help)|save-(?:module|script))\b|\b(?:net\.webclient|net\.http|webrequest|httpclient|net\.sockets|downloadstring|downloadfile)\b|\|\s*iex\b/i, 'it can download or run other code'],
+  [at('saps|start|ii|cmd|powershell|pwsh|wscript|cscript|mshta|rundll32|regsvr32|msiexec|bash|sh|wsl|osascript|runas'), 'it can start another program'],
+  [new RegExp(String.raw`\bstart-\w+|process\]?::|${AT}[&.]\s*[$('"\w\\.]|${AT}(?![\d$'"])[^\s;|&{}()='",]*(?:[\\/]|\.(?:ps1|psm1|bat|cmd|exe|vbs|msi|com)(?![\w.]))`, 'i'), 'it can start another program'],
+  [/\b(?:add-type|new-object|import-module|scriptblock|reflection|frombase64string|get-command|set-alias|new-alias)\b|\.invoke\w*\s*\(|\$executioncontext/i, 'it can hide what it runs'],
+  [at('spps|kill|shutdown|reboot|schtasks|reg|icacls|takeown|setx|sc|net|netsh|diskpart|bcdedit|mkfs|sudo|winget|choco|scoop|attrib|sal|gcm'), 'it can change this PC'],
+  [/\b(?:set-executionpolicy|(?:stop|restart|suspend|new|set)-(?:service|computer|process)|register-\w+|(?:enable|disable|mount|dismount|initialize)-\w+|\w+-(?:mppreference|net\w+|local(?:user|group)\w*)|set-(?:acl|date))\b|\bhk(?:lm|cu|cr|u|cc):|registry::|\.kill\s*\(|setenvironmentvariable/i, 'it can change this PC'],
+  [/\bgit\s+(?:(?:-c|--git-dir|--work-tree)\s+(?:"[^"]*"|'[^']*'|\S+)\s+|--?[\w=.-]+\s+)*(?:push|reset|clean|checkout|restore|branch\s+(?:-d|--delete))\b|\bnpm\s+publish|\bsend-mailmessage/i, 'it can publish or throw away work'],
+  [at('gh'), 'it can publish or throw away work']
 ];
-function asksWhy(command, root) {
-  const text = String(command ?? '').replace(/^\s*(?:powershell|pwsh)(?:\.exe)?\s/i, ' ');
-  // ` and ^ can split a word without changing it.
-  for (const t of [text, text.replace(/[`^]/g, '')]) for (const [re, why] of ASKS) if (re.test(t)) return why;
-  const norm = (p) => p.replace(/\//g, '\\').replace(/\\+/g, '\\').replace(/\\$/, '').toLowerCase();
-  const home = norm(String(root || ''));
-  if (!home) return 'no project is open';
-  const outside = (text.match(/(?<![A-Za-z])[A-Za-z]:(?:[\\/][^'"|;,)`]*)?/g) || []).some((p) => { const x = norm(p.trim()); return x !== home && !x.startsWith(`${home}\\`); });
-  if (outside || /(?:^|[\s'"(=,])(?:\\\\|\/\/|~)|\.\.[\\/]|\.\.(?=['"\s)]|$)|\$(?:home|profile|env:|\{env:)|\b(?:getfolderpath|gettemppath|specialfolder|expandenvironment)/i.test(text)) return 'it uses a place outside this project';
-  return '';
+// Objects every ordinary edit may need (UTF-8 without a mark, a list).
+const PLAIN_OBJECTS = /\bnew-object\s+(?:-typename\s+)?['"]?(?:system\.)?(?:text\.utf8encoding|text\.stringbuilder|collections\.[\w.[\],]+)/gi;
+const LAUNCH = /^\s*(?:powershell|pwsh)(?:\.exe)?((?:\s+-(?:noprofile|nop|nologo|noninteractive|noni|sta|mta|(?:executionpolicy|ep|ex|exec|windowstyle|w)\s+\w+))*)\s+/i;
+
+// A place outside the project: another drive or folder, a drive's top, the home folder, a share,
+// a folder above, or one named by a variable.
+function leavesProject(text, root) {
+  const flat = (p) => p.replace(/\//g, '\\').replace(/\\+/g, '\\').toLowerCase();
+  const home = flat(root).replace(/\\$/, '');
+  for (const m of text.matchAll(/(?<![A-Za-z\d])[A-Za-z]:(?=[\\/])/g)) {
+    const quote = /['"]/.test(text[m.index - 1] || '') ? text[m.index - 1] : '';
+    const rest = flat(text.slice(m.index));
+    const next = rest[home.length];
+    if (!rest.startsWith(home) || !(next === undefined || next === '\\' || (quote ? next === quote : /[\s;|,)'"]/.test(next)))) return true;
+  }
+  return [
+    /(?:^|[\s=,(])[A-Za-z]:(?=[\w.]|[\s;"]|$)/, // D:x and a bare D:
+    /(?:^|[\s'"(=,])(?:\\\\|\/\/\w|~(?=[\\/\s'"]|$))/,
+    /%[A-Za-z_][\w()]*%/,
+    /\.\.[\\/]|(?<![\w)\]$.])\.\.(?![\w$(.])/,
+    /(?:^|[\s=,(])\\(?=\w)|(?:^|[\s=,(])\/(?![A-Za-z]{1,7}(?::\S*)?(?=[\s"]|$))\w|['"]\\\w{2,}\\/, // \Windows, /x.txt; not a switch like /MIR
+    // A quoted argument, not the text of a -replace: '\x.txt', '/x.txt', 'D:b'.
+    /(?<!-[a-z]*(?:replace|match|split|like|eq|ne|join|contains|pattern)\s+)(?<=[\w\s])\s(['"])(?:[\\/]\w|[A-Za-z]:\w)[^'"]*\1(?!\s*,)/i,
+    /\b(?:cd|chdir|sl|set-location|pushd|push-location)\s+['"]?[\\/]/i,
+    /\$(?:home|profile|pshome|env:|\{env:)|\b(?:getfolderpath|gettemppath|gettempfilename|specialfolder|expandenvironment)/i
+  ].some((re) => re.test(text));
 }
 
-const PsReadExports = { scriptOf, readOnly, isPowerShell, asksWhy };
+function asksWhy(command, root) {
+  if (!root) return 'no project is open';
+  const all = String(command ?? '');
+  const launch = LAUNCH.exec(all);
+  if (!launch) return 'it can start another program'; // a switch not known here, as -EncodedCommand or -File
+  let text = all.slice(launch[0].length);
+  const cmd = /^-(?:command|c)\s+/i.exec(text);
+  if (cmd) text = text.slice(cmd[0].length);
+  else if (/^-|^pwsh/i.test(text) || /^\s*pwsh/i.test(all)) return 'it can start another program';
+  text = text.replace(/\\"/g, '"').replace(/^\s*["']/, '');
+  const plain = text.replace(PLAIN_OBJECTS, ' ');
+  // ` and ^ can split a word without changing it.
+  for (const t of [plain, plain.replace(/[`^]/g, '')]) for (const [re, why] of ASKS) if (re.test(t)) return why;
+  return leavesProject(text, String(root)) ? 'it uses a place outside this project' : '';
+}
+
+const PsReadExports = { safeScript, scriptOf, readOnly, isPowerShell, asksWhy };
 if (typeof module !== 'undefined' && module.exports) module.exports = PsReadExports;
 if (typeof window !== 'undefined') window.PsRead = PsReadExports;
 })();

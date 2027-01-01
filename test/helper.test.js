@@ -31,17 +31,17 @@ test('the test passes only when both models stayed loaded and the helper is whol
 });
 
 test('the helper applies to its server, model and window only, and not when off', () => {
-  const h = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 24576, options: { main_gpu: 1, num_gpu: 9 } };
+  const h = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 24576, options: { main_gpu: 1, num_gpu: 9 }, everyday: { model: 'qwen4:35b-a3b', shared: false } };
   assert.deepStrictEqual(H.optionsFor(h, 'http://127.0.0.1:11434/v1', 'qwen3:8b', 24576), { main_gpu: 1 });
   assert.strictEqual(H.optionsFor(h, 'http://localhost:11434', 'qwen3:8b', 32768), null, 'not the tested window');
   assert.strictEqual(H.optionsFor(h, 'http://localhost:11434', 'qwen4:35b-a3b', 24576), null);
   assert.strictEqual(H.optionsFor({ ...h, off: 'oom' }, 'http://localhost:11434', 'qwen3:8b', 24576), null);
   assert.strictEqual(H.optionsFor(null, 'http://localhost:11434', 'qwen3:8b', 24576), null);
   const nodes = [{ id: 'this-pc', enabled: true, baseUrl: 'http://localhost:11434/v1' }];
-  assert.strictEqual(H.active({ helper: h }, nodes).node, nodes[0]);
-  assert.strictEqual(H.active({ helper: h }, [{ ...nodes[0], baseUrl: 'http://other:11434' }]), null, 'tested at another address');
-  assert.strictEqual(H.active({ helper: { ...h, on: false } }, nodes), null);
-  assert.strictEqual(H.active({ helper: h }, [{ ...nodes[0], enabled: false }]), null);
+  assert.strictEqual(H.active({ model: 'qwen4:35b-a3b', helper: h }, nodes).node, nodes[0]);
+  assert.strictEqual(H.active({ model: 'qwen4:35b-a3b', helper: h }, [{ ...nodes[0], baseUrl: 'http://other:11434' }]), null, 'tested at another address');
+  assert.strictEqual(H.active({ model: 'qwen4:35b-a3b', helper: { ...h, on: false } }, nodes), null);
+  assert.strictEqual(H.active({ model: 'qwen4:35b-a3b', helper: h }, [{ ...nodes[0], enabled: false }]), null);
   assert.strictEqual(H.describe(h), 'qwen3:8b on card #1');
   assert.strictEqual(H.describe(null), 'off');
 });
@@ -49,7 +49,7 @@ test('the helper applies to its server, model and window only, and not when off'
 test('the helper pauses when what it was tested next to has changed', () => {
   const key = 'http://localhost:11434|qwen4:35b-a3b';
   const tuned = { [key]: { options: { main_gpu: 0 }, numCtx: 32000 } };
-  const helper = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 16384, options: { main_gpu: 1 }, everyday: { model: 'qwen4:35b-a3b', card: 0, numCtx: 32000 } };
+  const helper = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 16384, options: { main_gpu: 1 }, everyday: { model: 'qwen4:35b-a3b', shared: true, card: 0, numCtx: 32000 } };
   const s = { helper, model: 'qwen4:35b-a3b', contextLength: 32000, speedTune: tuned };
   const nodes = [{ id: 'this-pc', enabled: true, baseUrl: 'http://localhost:11434' }];
   assert.ok(H.active(s, nodes));
@@ -58,7 +58,8 @@ test('the helper pauses when what it was tested next to has changed', () => {
     assert.strictEqual(H.active({ ...s, ...change }, nodes), null, JSON.stringify(change));
     assert.match(H.describe(helper, { ...s, ...change }), /^paused \(/);
   }
-  const elsewhere = { ...s, helper: { ...helper, everyday: null }, model: 'other:70b' };
-  assert.ok(H.active(elsewhere, nodes));
+  const elsewhere = { ...s, helper: { ...helper, everyday: { model: 'other:70b', shared: false } }, model: 'other:70b', contextLength: 64000 };
+  assert.ok(H.active(elsewhere, nodes), 'the everyday model is on another computer');
+  assert.strictEqual(H.active({ ...elsewhere, model: 'qwen4:35b-a3b' }, nodes), null, 'this one may be here too');
   assert.strictEqual(H.active({ ...elsewhere, model: 'qwen3:8b' }, nodes), null);
 });

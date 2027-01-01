@@ -1475,7 +1475,7 @@ async function subagentTargets(parent, tasks) {
       const node = mids[i];
       const lm = Subagents.lighterModel(state.settings.model, health[node.id]?.models || []);
       // A helper that is paused or stopped loading must not come back this way, without its card.
-      const wasHelper = state.settings.helper?.on && lm && Nodes.sameModel(lm, state.settings.helper.model);
+      const wasHelper = state.settings.helper?.on && state.settings.helper.nodeId === node.id && lm && Nodes.sameModel(lm, state.settings.helper.model);
       if (lm && !wasHelper) {
         targets.push({ tier, key: `node:${node.id}`, pinNodeId: node.id, override: Nodes.nodeOverride(node, health[node.id], lm) || { provider: 'ollama', baseUrl: node.baseUrl, apiKey: '', model: lm, keepAlive: node.keepAlive }, label: `${lm} on ${node.name}` });
         continue;
