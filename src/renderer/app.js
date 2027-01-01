@@ -542,7 +542,7 @@ async function openChangeReview(path) {
   if (!ch) return openFile(path);
   let current = '';
   try {
-    current = findTab(path)?.model.getValue() ?? (await api.read(path));
+    current = await textNow(path);
   } catch {
     /* deleted since */
   }
@@ -731,6 +731,17 @@ function syncOpenTab(path, content) {
   tab.syncing = false;
   tab.savedVersion = tab.model.getAlternativeVersionId();
   renderTabs();
+}
+
+// A file as it is now: what the user has not saved yet in an open tab, else what is on disk. (An
+// open tab used to be taken for the file: after a command had wrecked it, Qwen still read the
+// old text there.) The tab then shows it too.
+async function textNow(path) {
+  const tab = findTab(path);
+  if (tab && isDirty(tab)) return tab.model.getValue();
+  const text = await api.read(path);
+  if (tab && tab.model.getValue().replace(/\r\n/g, '\n') !== text.replace(/\r\n/g, '\n')) syncOpenTab(path, text);
+  return text;
 }
 
 // Marks the lines Qwen just added or changed, until the user edits the file.
@@ -1104,11 +1115,18 @@ async function buildAttachments() {
     let text;
     const tab = findTab(p);
     try {
-      text = tab ? tab.model.getValue() : await api.read(p);
+      text = await textNow(p);
     } catch {
       continue;
     }
-    if (text.length > MAX_ATTACH) text = text.slice(0, MAX_ATTACH) + '\n... [truncated]';
+    // A big file would fill a small window by itself (a field report: "Continue." with a page of
+    // 60,000 characters open): its start goes along, the rest is there to be read.
+    const room = Math.max(4000, Math.min(MAX_ATTACH, Math.floor((windowOf(state.conv) * 3.5 * 0.15) / files.size)));
+    if (text.length > room) {
+      const all = text.split('\n').length;
+      const head = text.slice(0, room).split('\n').slice(0, -1).join('\n') || text.slice(0, room);
+      text = `${head}\n... [lines 1-${head.split('\n').length} of ${all}; find the rest with search_code and read_file]`;
+    }
     let block = `File: ${p}\n\`\`\`${langOf(p)}\n${text}\n\`\`\``;
     if (p === state.active) {
       const sel = editor.getSelection();
@@ -1430,7 +1448,7 @@ function monacoLang(lang) {
 
 async function applyCodeToFile(p, content) {
   const exists = await api.exists(p);
-  const original = exists ? findTab(p)?.model.getValue() ?? (await api.read(p)) : null;
+  const original = exists ? await textNow(p) : null;
   const c = state.conv;
   const ok = await new Promise((resolve) => {
     const onDecide = (v) => {

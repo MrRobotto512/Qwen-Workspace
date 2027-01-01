@@ -505,8 +505,23 @@ function posixGroupAlive(pgid) {
 ipcMain.handle('cmd:background', () => backgroundList());
 ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == null || b.id === id));
 
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet } = {}) => {
+// A command of the agent: the project's text files before and after it (cmdfiles.js).
+const CmdFiles = require('./cmdfiles.js');
+let filesKnown = { root: null, files: null };
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch } = {}) => {
   const cwd = resolveInWorkspace('.');
+  if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+  const look = () => CmdFiles.snapshot(cwd, IGNORED_DIRS, filesKnown.root === cwd ? filesKnown.files : null).catch(() => null);
+  const before = await look();
+  if (before) filesKnown = { root: cwd, files: before };
+  const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+  const after = before && (await look());
+  if (!after) return r;
+  const change = await CmdFiles.settle(cwd, before, after, String(rawCommand || ''));
+  filesKnown = { root: cwd, files: after };
+  return { ...r, change };
+});
+async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
   const shimmed = await shimPython3(rawCommand, cwd);
   let { command, note } = shimmed;
   if (process.platform === 'win32') {
@@ -613,7 +628,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
       finish(code);
     });
   });
-});
+}
 
 // ---------- syntax check after a write (src/syntaxcheck.js) ----------
 const SyntaxCheck = require('./syntaxcheck.js');
