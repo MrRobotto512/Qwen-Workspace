@@ -3,7 +3,7 @@
 // AI-written message, push and clone - all behind the usual confirms.
 
 async function git(cmd) {
-  return api.runCommand(cmd);
+  return api.runCommand(cmd, undefined, undefined, { quiet: true }); // commands the user asked for print themselves
 }
 
 // Makes sure a working git is available before a git action. If none is found, offers to

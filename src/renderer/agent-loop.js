@@ -2573,6 +2573,7 @@ async function runConversationInner(c) {
   let autoNudges = 0; // times this run we pushed back on an announce-then-stop reply
   let testNudges = 0; // times this run we asked for a test of changed code before finishing (testgate.js)
   c.untested = {}; // code files changed this run and not run since: path -> true
+  c.rereads = { files: {} };
   c.runBefore = new Map(); // files changed this run as it found them: path -> text, null when new
   let guardNudged = false; // checks weakened by this run: sent back once (testguard.js)
   c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
@@ -2999,6 +3000,7 @@ async function runConversationInner(c) {
     // Another window loads the model anew, and the tools come first in the prompt: all of it is new then.
     const sentKey = `${speedKey}|${Number(override?.contextLength) || Number(state.settings.contextLength) || 0}|${CacheKeep.fingerprint(JSON.stringify((stepTools() || []).map((t) => t.function.name)))}`;
     const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), newTokens: c.sentTo?.key === sentKey ? Progress.newTokens(c.sentTo.messages, reqMessages) : null, mayGuess: !!c.readKeys?.[speedKey], readRate: state.speeds[speedKey]?.read, writeRate: state.speeds[speedKey]?.write, model: stepModel, spill: spillSeen.get(stepModel) };
+    c.live = prog; // the monitor reads it
     const handoff = esc ? `Handing off to ${esc.model}` : null;
     // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
     // calling it reading. (Asked before the request goes out, and never waited for long.)
@@ -3097,6 +3099,7 @@ async function runConversationInner(c) {
     // arrive after this resolves. The reply carries the full text; use it as the final state.
     off();
     c.chatId = null;
+    c.live = null;
     DebugLog.add(c, 'response', res.ok
       ? (res.aborted
         ? { ok: true, aborted: true, by: loopCaught ? 'loop' : c.stopRequested ? 'user' : 'app', thinkTail: loopCaught ? thinkBuf.slice(-1200) : undefined }
@@ -3867,10 +3870,13 @@ async function runOrSkip(c, call, row, seen, step) {
     for (const s of seen.readsByPath?.get(callPath) || []) seen.delete(s);
     seen.readsByPath?.delete(callPath);
   }
-  DebugLog.add(c, 'tool', { name, meta: out.meta, failed: !!out.failed, rejected: !!out.rejected, ms: Date.now() - t0 });
+  const did = safeArgs(call);
+  const what = String(did.command || did.path || did.query || did.url || '').replace(/\s+/g, ' ').slice(0, 220);
+  DebugLog.add(c, 'tool', { name, what: what || undefined, meta: out.meta, failed: !!out.failed, rejected: !!out.rejected, ms: Date.now() - t0 });
   // "Progress" = a change or command or a first-time read; pure repeats and errors don't count.
   out.progress = !out.failed && !out.rejected && out.progress !== false;
   trackTesting(c, name, call, out);
+  await watchRereads(c, name, call, out);
   // A cycle of 2-4 calls repeating with the same results (loopguard.js, from Hermes Agent).
   const cycle = LoopGuard.observe((c.callCycle ||= []), sig, out.result, name);
   if (cycle) {
@@ -3883,6 +3889,28 @@ async function runOrSkip(c, call, row, seen, step) {
   // An edit that left a syntax error was written all the same: its callers are told now or never.
   if (!out.rejected && (!out.failed || (write && out.meta === 'syntax error'))) out.result += await impactFor(c, name, call.function.arguments, write);
   return out;
+}
+
+// The same lines of a file read over and over with nothing changed in between (rereads.js, v0.78):
+// named to the model, and no longer counted as progress.
+async function watchRereads(c, name, call, out) {
+  const watch = (c.rereads ||= { files: {} });
+  if (out.failed || out.rejected) return;
+  const args = safeArgs(call);
+  if (['write_file', 'edit_file', 'delete_file', 'move_file'].includes(name)) return Rereads.clear(watch);
+  let read = null;
+  if (name === 'read_file') read = { path: normPath(args.path || ''), start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) || null };
+  else if (name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform })) read = Rereads.commandRead(args.command);
+  if (!read?.path) return;
+  const text = await api.read(read.path).catch(() => null);
+  if (text == null) return;
+  const lines = text.split('\n').length;
+  if (read.end == null && name === 'read_file') read.end = Math.min(lines, read.start + READ_PAGE - 1);
+  const times = Rereads.note(watch, { ...read, lines, print: LoopGuard.fingerprint(text) });
+  if (times < Rereads.WARN) return;
+  out.progress = false;
+  out.result += Rereads.notice({ ...read, lines, times, tokens: Math.round(text.length / 3.5), window: windowOf(c) });
+  DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || lines}, number ${times} with nothing changed` });
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real

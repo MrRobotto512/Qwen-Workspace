@@ -41,6 +41,27 @@ async function cardMemory() {
     .map(([name, used]) => ({ name, usedMB: Number(used) }));
 }
 
+// What this PC is doing right now, for the monitor: each NVIDIA card, the processor since the
+// last call, and the memory. nvidia-smi that is missing is not tried again for a minute.
+let smiMissingUntil = 0;
+let cpuBefore = null;
+const field = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0); // "[N/A]" on some cards
+async function liveLoad() {
+  let cards = [];
+  if (Date.now() > smiMissingUntil) {
+    const out = await run('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw', '--format=csv,noheader,nounits'], 4000);
+    if (out == null) smiMissingUntil = Date.now() + 60_000;
+    cards = String(out || '').trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(',').map((x) => x.trim())).filter((x) => x.length >= 6)
+      .map(([name, util, used, total, temp, watts]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts) }));
+  }
+  const now = os.cpus().reduce((t, c) => ({ idle: t.idle + c.times.idle, all: t.all + Object.values(c.times).reduce((a, b) => a + b, 0) }), { idle: 0, all: 0 });
+  const all = cpuBefore ? now.all - cpuBefore.all : 0;
+  const cpuPct = all > 0 ? Math.round(100 * (1 - (now.idle - cpuBefore.idle) / all)) : 0;
+  cpuBefore = now;
+  const ramGB = os.totalmem() / 1024 ** 3;
+  return { cards, cpuPct, threads: os.cpus().length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3 };
+}
+
 async function detectGpus(ramGB) {
   const gpus = [];
   const smi = await run('nvidia-smi', ['--query-gpu=name,memory.total', '--format=csv,noheader,nounits']);
@@ -131,4 +152,4 @@ function withGpuPlan(specs, settings = {}) {
   return { ...specs, gpu: plannedGpu(specs.gpus, { use: settings.gpuUse || 'all', customGB: settings.gpuCustomGB }), gpuLargest: specs.gpu };
 }
 
-module.exports = { cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };
+module.exports = { liveLoad, cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };

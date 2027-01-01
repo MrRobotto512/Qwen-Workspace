@@ -156,7 +156,9 @@ function describeOptions(o, names) {
 // { error, fatal: true } to give up. `onRow(row)` hears each result; `stopped()` ends it.
 // The winner is checked against the default a second time at the end, since a card that warmed
 // up or another program can make one run slower than the last.
-async function search({ facts, first, measure, onRow = () => {}, stopped = () => false }) {
+// `keepCard`: the card the helper model leaves to this one: when all cards win, the winner is also
+// timed on that card alone, so the user can weigh the two.
+async function search({ keepCard = null, facts, first, measure, onRow = () => {}, stopped = () => false }) {
   let best = { options: {}, ...first };
   const rows = [best];
   const limitMs = Math.max(60_000, (Number(first.tookMs) || 0) * 3); // three times slower is a loss
@@ -184,6 +186,16 @@ async function search({ facts, first, measure, onRow = () => {}, stopped = () =>
     if (m.fatal) return { error: m.error, rows };
     note({ options, ...m });
     if (!m.error && better(m, best)) best = { options, ...m };
+  }
+  if (keepCard != null && best.options.main_gpu == null) {
+    const options = { ...best.options, main_gpu: keepCard };
+    if (!rows.some((r) => sameOptions(r.options, options))) {
+      if (stopped()) return { stopped: true, rows };
+      const m = await measure(options, limitMs);
+      if (stopped()) return { stopped: true, rows };
+      if (m.fatal) return { error: m.error, rows };
+      note({ options, ...m });
+    }
   }
   let base = first;
   if (Object.keys(best.options).length) {

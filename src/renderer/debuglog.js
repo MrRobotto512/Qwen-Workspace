@@ -12,10 +12,20 @@ const DebugLogExports = (() => {
 const Timing = typeof window !== 'undefined' && window.Progress ? window.Progress : require('./progress.js');
 const LOG_CAP = 600; // events per conversation; oldest drop first
 
+// The running log of the whole app hears every event too (applog.js in the main process).
+let sink = null;
+const setSink = (fn) => { sink = fn; };
+
 function add(c, kind, data) {
   if (!c) return;
   c.log = c.log || [];
-  c.log.push({ at: Date.now(), kind, ...data });
+  const ev = { at: Date.now(), kind, ...data };
+  c.log.push(ev);
+  try {
+    sink?.(c, line(ev, ev.at).replace(/^\+0\.0s\s*/, ''));
+  } catch {
+    /* the log never gets in the way */
+  }
   if (c.log.length > LOG_CAP) c.log.splice(0, c.log.length - LOG_CAP);
 }
 
@@ -47,7 +57,7 @@ function line(ev, t0) {
   switch (ev.kind) {
     case 'request': return `${t} → request step ${ev.step + 1} · ${ev.model}${ev.provider ? ` (${ev.provider})` : ''}${ev.node ? ` · node ${ev.node}` : ''}${ev.escalated ? ' · ESCALATED' : ''}`;
     case 'response': return `${t} ← ${!ev.ok ? `MODEL ERROR: ${ev.error}` : ev.aborted ? (ev.by === 'loop' ? `STOPPED by the reasoning-loop watch (its thinking repeated itself)${ev.thinkTail ? `\n      last thinking: …${String(ev.thinkTail).replace(/\s+/g, ' ').slice(-600)}` : ''}` : ev.by === 'app' ? 'ABORTED by the app' : 'ABORTED (the user clicked Stop)') : `ok · finish=${ev.finishReason || '-'} · ${ev.chars || 0} chars · ${ev.toolCalls || 0} tool calls${ev.promptTokens ? ` · ${ev.promptTokens} in/${ev.completionTokens || 0} out tokens` : ''}${ev.cacheRead || ev.cacheWrite ? ` · cache ${ev.cacheRead || 0} read/${ev.cacheWrite || 0} written` : ''}${ev.cachedTokens != null && ev.promptTokens ? ` · ${ev.cachedTokens} of the prompt reused from the server's cache (${Math.round((Math.min(ev.cachedTokens, ev.promptTokens) / ev.promptTokens) * 100)}%)` : ''}${Timing.timingText(ev)}`}`;
-    case 'tool': return `${t}   tool ${ev.name}${ev.meta ? ` (${ev.meta})` : ''} · ${ev.rejected ? 'REJECTED by user' : ev.failed ? 'FAILED' : 'ok'}${ev.ms ? ` · ${(ev.ms / 1000).toFixed(1)}s` : ''}`;
+    case 'tool': return `${t}   tool ${ev.name}${ev.what ? ` ${ev.what}` : ''}${ev.meta ? ` (${ev.meta})` : ''} · ${ev.rejected ? 'REJECTED by user' : ev.failed ? 'FAILED' : 'ok'}${ev.ms ? ` · ${(ev.ms / 1000).toFixed(1)}s` : ''}`;
     case 'notice': return `${t} ⚑ ${ev.text}`;
     case 'escalate': return `${t} ⚑ intervention #${ev.interventions}: ${ev.reason}${ev.takeover ? ' → planner takeover' : ''}`;
     case 'compact': return `${t} ⚑ compacted context: ~${ev.before} → ~${ev.after} tokens`;
@@ -116,7 +126,7 @@ function render({ conv, settings, appInfo, nodeHealth, mcp, systemPrompt }) {
   return out.join('\n');
 }
 
-  return { LOG_CAP, add, redactSettings, render };
+  return { LOG_CAP, add, setSink, redactSettings, render };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DebugLogExports;
 if (typeof window !== 'undefined') window.DebugLog = DebugLogExports;
