@@ -509,6 +509,7 @@ ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == nul
 // A command of the agent: the project's text files before and after it (cmdfiles.js).
 const CmdFiles = require('./cmdfiles.js');
 const Outflow = require('./outflow.js');
+const SceneCheck = require('./renderer/scenecheck.js');
 let filesKnown = { root: null, files: null };
 let watching = 0; // commands running with a look before and after
 let watchId = 0;
@@ -943,6 +944,17 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
       return null;
     }
   };
+  // Listen for three.js scenes from the start (scenecheck.js). Without it the test goes on as before.
+  try {
+    await win.loadURL('about:blank'); // there is nothing to attach to before a first page
+    wc.debugger.attach('1.3');
+    await Promise.race([
+      wc.debugger.sendCommand('Page.enable').then(() => wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: SceneCheck.LISTEN })),
+      sleep(2000)
+    ]);
+  } catch {
+    /* another debugger, or none */
+  }
   const t0 = Date.now();
   let loaded = false;
   try {
@@ -1043,6 +1055,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
         out.interactive = Number(facts.interactive) || 0;
         out.hasCanvas = !!facts.canvas;
         out.wantsCanvas = !!facts.wantsCanvas;
+        out.scene = await wc.executeJavaScript(SceneCheck.CHECK, true).catch(() => null);
       }
     }
   } catch (e) {

@@ -7,6 +7,7 @@
 //  3. a long conversation is not shortened for a small gain;
 //  5. two searches in turn are helped like the same read, and the work goes on while the plan
 //     has open steps, but not without end;
+//  6. so are two edits that undo each other;
 //  4. before several files it read leave the window, the model takes notes, and works from them.
 // Run under a display: xvfb-run -a npm run test:e2e:circles
 import { electron } from './launch.mjs';
@@ -74,6 +75,10 @@ const server = http.createServer((req, res) => {
       else call = again === 1 && !seen.some((s) => s.planned) ? plan(1) : null;
       if (call && call[0] === 'todo_write' && n > 1) seen.at(-1).planned = true;
     }
+    if (mode === 'undo') {
+      const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
+      call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
+    }
     if (mode === 'long') call = seen.length <= 6 ? ['read_file', { path: 'page.html', start_line: seen.length * 50, end_line: seen.length * 50 + 45 }] : null;
     const m = call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'The marker is in.' };
     send(res, m);
@@ -137,6 +142,10 @@ try {
   const open = seen.filter((s) => /your plan has open steps/.test(s.last));
   if (open.length !== 2 || !/- check the page/.test(open[1].last) || /- add the marker/.test(open[1].last)) fail(`asked to go on ${open.length} times: ${open.map((s) => s.last.slice(0, 200)).join(' | ')}`);
   if (!/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`the plan's change was not made: ${JSON.stringify(plan).slice(0, 300)}`);
+
+  // 6. two edits that undo each other
+  const undo = await run('undo');
+  if (seen.length > 8 || undo.status !== 'done' || !/back and forth/.test(seen.at(-1).last)) fail(`edits back and forth: ${seen.length} requests, ${JSON.stringify(undo).slice(0, 300)}`);
 
   // 4. more files than fit
   for (let i = 1; i <= 12; i++) fs.writeFileSync(path.join(ws, `f${i}.js`), `function helper${i}(a, b) {}\n${`// some text of file ${i} that fills it\n`.repeat(330)}`);

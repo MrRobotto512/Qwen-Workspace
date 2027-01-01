@@ -969,6 +969,8 @@ async function executeTool(c, call, row) {
           const r = await api.guiTestPage({ file: web.file ? normPath(web.file) : undefined, url: web.url, actions: pa.actions, waitSeconds: args.wait_seconds });
           const vision = modelSeesImages(c);
           let text = GuiTest.summarizePage(r, !!(r.shot && vision));
+          const scene = SceneCheck.report(r.scene);
+          if (scene) text += `\n${scene.text}`;
           const px = r.shot && r.loaded ? await decodePicture(r.shot.png) : null;
           const flat = !!px && Likeness.isBlank(px.rgba, px.width, px.height);
           const blank = GuiTest.isBlankPage(r, flat);
@@ -984,8 +986,8 @@ async function executeTool(c, call, row) {
           const errs = (r.errors || []).length;
           return {
             result: truncate(text, c),
-            meta: r.error ? 'error' : !r.loaded ? 'not loaded' : errs ? `${errs} console error${errs === 1 ? '' : 's'}` : blank ? 'blank screen' : st?.failed ? 'self-test failed' : st && r.selfTest ? 'self-test passed' : 'no errors',
-            failed: !!r.error || !r.loaded || !!r.crashed || errs > 0 || blank || !!st?.failed,
+            meta: r.error ? 'error' : !r.loaded ? 'not loaded' : errs ? `${errs} console error${errs === 1 ? '' : 's'}` : blank ? 'blank screen' : scene?.bad ? `${scene.bad} mesh${scene.bad === 1 ? '' : 'es'} never drawn` : st?.failed ? 'self-test failed' : st && r.selfTest ? 'self-test passed' : 'no errors',
+            failed: !!r.error || !r.loaded || !!r.crashed || errs > 0 || blank || !!st?.failed || !!scene?.bad,
             images: r.shot && vision ? [{ mime: 'image/png', data: r.shot.png, note: `Screenshot of the page "${r.title || web.file || web.url}" (${r.shot.width}×${r.shot.height} px).` }] : null
           };
         }
@@ -4019,6 +4021,13 @@ async function runOrSkip(c, call, row, seen, step) {
   if (cycle) {
     out.result += LoopGuard.notice(cycle);
     out.progress = false;
+    // Two edits that undo each other, twenty times over (a field test): help it out like the other circles.
+    if (cycle.names.every((x) => ['edit_file', 'write_file'].includes(x))) {
+      c.circledNow = true;
+      c.circlingPath = c.circlingCmd = null;
+      c.repeatSigs = new Set(c.callCycle.slice(-cycle.period).map((x) => x.sig));
+      c.circlingEdits = true;
+    }
     DebugLog.add(c, 'notice', { text: `loop: the same ${cycle.period} calls (${cycle.names.join(', ')}) repeated ${cycle.laps} times with the same results` });
   }
   await watchRereads(c, out, read, write); // after the cycle check: its growing number would hide a cycle
@@ -4099,9 +4108,10 @@ function unstick(c, path, command) {
     c.usageAt = Number.MAX_SAFE_INTEGER;
     c.pruneMark = 0;
   }
-  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)} Make that change now with one edit_file or write_file call; do not search again first.` : key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
+  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs && c.circlingEdits ? `You were changing the same lines back and forth, so the repeats were taken out of this conversation. Keep the file as it is now; both versions were tried.${nextStep(c)} If you can't tell which version is right, run test_app and decide by what it shows.` : sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)} Make that change now with one edit_file or write_file call; do not search again first.` : key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
   c.freerSteps = 3;
-  DebugLog.add(c, 'notice', { text: `${sigs ? 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
+  DebugLog.add(c, 'notice', { text: `${sigs ? c.circlingEdits ? 'the same edits' : 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
+  c.circlingEdits = false;
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real

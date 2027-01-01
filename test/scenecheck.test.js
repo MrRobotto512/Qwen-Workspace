@@ -1,0 +1,26 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const S = require('../src/renderer/scenecheck.js');
+
+const geo = (groups = [], array = [0, 0, 0, 1, 0, 0, 0, 1, 0]) => ({ attributes: { position: { count: array.length / 3, array } }, groups });
+const mesh = (o) => ({ isMesh: true, name: '', material: { lights: true }, geometry: geo(), matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, ...o });
+const inst = (count, room, o) => mesh({ isInstancedMesh: true, count, instanceMatrix: { count: room }, ...o });
+const page = (objects) => [{ isScene: true, traverseVisible: (f) => objects.forEach(f) }, { info: { render: { calls: 4, triangles: 350000 } }, domElement: {} }];
+
+test('a city that is placed but never drawn: what and why', () => {
+  const towers = Array.from({ length: 30 }, (_, i) => inst(1, 1, { name: `tower-${i}`, material: [{}, {}] }));
+  const r = S.report(S.inspect(page([{ isLight: true }, mesh(), ...towers, inst(0, 9, { name: 'far' }), mesh({ name: 'bad', geometry: geo([], [NaN, 0, 0]) })])));
+  assert.strictEqual(r.bad, 31);
+  assert.match(r.text, /33 meshes, 31 of them instanced with 30 copies in all; the last frame took 4 draw calls and 350,000 triangles/);
+  assert.match(r.text, /NEVER DRAWN[^]*30 meshes have an array of materials but a geometry without groups \(tower-0, [^)]*…\)[^]*1 mesh has NaN[^]*\(bad\)/);
+  assert.match(r.text, /30 InstancedMesh have room for one copy only[^]*1 InstancedMesh has count 0 and shows nothing \(far\)/);
+});
+
+test('a scene in order gets one line, a page without three.js none', () => {
+  const r = S.report(S.inspect(page([{ isLight: true }, mesh(), inst(40, 50), mesh({ material: [{}, {}], geometry: geo([{}, {}]) })])));
+  assert.ok(r.bad === 0 && r.text.split('\n').length === 1);
+  assert.strictEqual(S.report(S.inspect([])), null);
+  assert.strictEqual(S.inspect(undefined), null);
+  assert.match(S.report(S.inspect(page([mesh()]))).text, /no light/);
+});
