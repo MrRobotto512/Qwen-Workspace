@@ -122,6 +122,7 @@ try {
 
   // Nothing runs: the cards are left alone. And the app's own work is no task.
   const asks = () => fs.readFileSync(path.join(bin, 'asked'), 'utf8').length;
+  await win.waitForTimeout(8000); // the cards are looked at a few times more as they calm down
   const before = asks();
   await win.waitForTimeout(4500);
   if (asks() - before > 1) fail(`nvidia-smi was started ${asks() - before} times with nothing running`);

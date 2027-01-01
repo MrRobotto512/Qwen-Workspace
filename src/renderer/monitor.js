@@ -116,6 +116,8 @@ let models = [];
 let ctx = null;
 let timer = null;
 let tick = 0;
+let coolUntil = -1; // the cards are looked at a few times more after a task, as they calm down
+let noDisk = 0;
 let body = null;
 let wasBusy = false;
 let drawn = null; // the conversation on screen
@@ -172,12 +174,13 @@ function sample() {
 async function measure(at, busy) {
   const look = at % 2 === 0;
   if (look) {
-    const withCards = at % (busy ? 2 : 60) === 0;
+    const withCards = at % (busy ? 2 : 60) === 0 || at <= coolUntil;
     const got = await api.monitorHardware(withCards).catch(() => null);
     if (held) return false;
-    hw = got && { ...got, cards: got.cards || hw?.cards || [] };
+    noDisk = got?.disk ? 0 : noDisk + 1; // its reader takes a moment to start again after a pause
+    hw = got && { ...got, cards: got.cards || hw?.cards || [], disk: got.disk || (noDisk < 6 ? hw?.disk : null) };
     if (hw) push(hist.cpu, hw.cpuPct);
-    if (hw?.disk) { push(hist.diskR, hw.disk.read); push(hist.diskW, hw.disk.write); }
+    if (got?.disk) { push(hist.diskR, hw.disk.read); push(hist.diskW, hw.disk.write); }
     for (const [i, g] of (got?.cards || []).entries()) {
       const h = (hist.cards[i] ||= { util: [], temp: [], watts: [], link: [] });
       push(h.util, g.util);
@@ -282,7 +285,7 @@ async function beat() {
   if (drawn !== c.id) { drawn = c.id; ctx = null; hist.rate = []; }
   if (busy) sample();
   if (busy || wasBusy || tick % 10 === 0) draw();
-  if (wasBusy && !busy) ctx = null; // the last figure of a finished task
+  if (wasBusy && !busy) { ctx = null; coolUntil = tick + 7; } // the last figures of a finished task
   wasBusy = busy;
   const mine = tick++;
   const fresh = await measure(mine, busy).catch(() => false);
@@ -296,7 +299,7 @@ function stop() {
 function render(home) {
   if (!wanted()) { stop(); return false; }
   if (timer && body?.isConnected) { // already on screen: it redraws itself
-    if (drawn !== state.conv.id || state.conv.busy !== wasBusy) { tick = 0; beat().catch(() => {}); }
+    if (drawn !== state.conv.id || state.conv.busy !== wasBusy) { tick = 0; coolUntil = -1; beat().catch(() => {}); }
     return true;
   }
   held = null; // opened anew
@@ -309,6 +312,7 @@ function render(home) {
       el('button', { class: 'ghost', text: 'Start page', title: 'Back to the start page. The Monitor button in the bar below opens this again.', onclick: () => { state.monitorPinned = false; if (state.conv) state.conv.monitorOn = false; stop(); renderCenter(); } })),
     body));
   tick = 0;
+  coolUntil = -1;
   ctx = null;
   stop();
   timer = setInterval(() => beat().catch(() => {}), 1000);
