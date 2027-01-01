@@ -233,11 +233,14 @@ ${notes}
 
 Work from these notes: make the first change under NEXT now. When a detail is missing, find it with search_code, or read only those lines with start_line and end_line. Whole files are not read again until they change.
 </system-reminder>`;
+// Characters to look up between two changes once there are notes: a page of 450 lines and a module.
+const LOOKUP_ROOM = 36_000;
+const lookupRefusal = (next) => `Not run: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens and changed nothing. That is enough to begin. Your next call must change a file: make the first change under NEXT in your notes with edit_file or write_file, even if a detail is open; test_app will show what is wrong. After each change you can look up again.${next}`;
 // Reading a whole file again that the notes cover: this many lines or fewer are fine.
 const NOTED_LINES = 130;
 const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
 
-const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

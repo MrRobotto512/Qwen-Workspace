@@ -3945,6 +3945,17 @@ async function runOrSkip(c, call, row, seen, step) {
   const t0 = Date.now();
   // The same lines of an unchanged file once too often: not run (rereads.js).
   const read = await readNow(call);
+  // With notes on the files there is room for looking up details, not for reading everything again
+  // in small pieces (a field test: three rounds of it, and no change). A change gives new room.
+  const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && isReadOnlyCommand(String(safeArgs(call).command || '')));
+  if (looks && c.fileNotes && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
+    seen.delete(sig);
+    c.lookRefused = (c.lookRefused || 0) + 1;
+    if (c.lookRefused > 1) { c.circledNow = true; c.circlingPath = c.circlingCmd = null; }
+    row.setBody('(not run — enough was looked up; a change comes first)');
+    DebugLog.add(c, 'tool', { name, meta: 'refused: a change comes first', failed: true });
+    return { result: ToolBudget.lookupRefusal(nextStep(c)), meta: 'a change first', failed: true, progress: false };
+  }
   // The notes cover this file: single parts of it, not all of it again.
   if (read && c.fileNotes?.prints[read.path] === read.print && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
     seen.delete(sig);
@@ -3987,6 +3998,8 @@ async function runOrSkip(c, call, row, seen, step) {
     if (c.cmdOutcome !== null && CmdRepeat.note(runs, command, c.cmdOutcome, c.cmdChanged) > 2) out.progress = false; // null: it did not run
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
   const write = c.lastWrite;
+  if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
+  else if (looks && c.fileNotes && !out.failed) c.lookedUp = (c.lookedUp || 0) + String(out.result || '').length;
   // An edit that missed, or a write that wants the file read first, asks for a read.
   if (callPath && !write && ['edit_file', 'write_file'].includes(name)) Rereads.ease((c.rereads ||= { files: {} }), callPath, out.meta === 'read it first' ? 0 : undefined);
   if (callPath && ['edit_file', 'write_file', 'delete_file', 'move_file'].includes(name)) {
@@ -4331,6 +4344,7 @@ async function notesBeforePrune(c, size, tokens) {
   const prints = { ...(c.fileNotes?.prints || {}) };
   for (const p of new Set(files.map((f) => normPath(f.path)))) prints[p] = LoopGuard.fingerprint(await api.read(p).catch(() => ''));
   c.fileNotes = { text: notes, prints };
+  c.lookedUp = c.lookRefused = 0;
   return notes;
 }
 function pruneOldResults(c, size, tokens, { reads = false } = {}) {
