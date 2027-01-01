@@ -703,7 +703,7 @@ function closeTab(path, force, { keepActive } = {}) {
   state.tabs.splice(i, 1);
   if (state.active === path && !keepActive) {
     const next = state.tabs[Math.min(i, state.tabs.length - 1)];
-    activateTab(next ? next.path : null);
+    activateTab(next ? next.path : null, { focus: !force }); // closed by Qwen: not the user opening a file
   } else if (state.active === path) {
     state.active = null;
   }
@@ -1257,16 +1257,21 @@ function stopChat(c = state.conv) {
   c.pendingQuestion?.cancel();
 }
 
-function setBusy(c, b) {
+// `task` false: the app's own work (summarizing, checks), which the monitor is not about.
+function setBusy(c, b, { task = true } = {}) {
   c.busy = b;
   if (b) {
     c.stopRequested = false;
     c.status = 'running';
-    c.taskStartedAt = Date.now();
-    c.monitorOn = true;
+    if (task) {
+      c.task = Monitor.newTask(Date.now());
+      c.taskEndedAt = null;
+      c.monitorOn = true;
+    }
   } else {
     c.activity = '';
     c.live = null;
+    if (c.task && !c.taskEndedAt) c.taskEndedAt = Date.now();
   }
   c.updatedAt = Date.now();
   if (b && c === state.conv && !state.active && !state.review?.visible) renderHome(); // the monitor
@@ -1460,7 +1465,7 @@ function renderUserMessage(c, text, attached) {
 }
 
 function addError(c, text, usedTools) {
-  DebugLog.add(c, 'error', { text: String(text || '').slice(0, 500) });
+  DebugLog.add(c, 'error', { text: String(text || '').slice(0, 500) }, { text: String(text || '') });
   let hint = '';
   if (usedTools && /tool|function/i.test(text)) {
     hint = '\n\nThis model may not support tool calling (in Ollama, Gemma has it only from gemma4 on). Switch to "Chat" below the message box, or pick a tool-capable model such as qwen3-coder, qwen2.5-coder or gemma4.';

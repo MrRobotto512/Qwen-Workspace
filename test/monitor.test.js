@@ -8,13 +8,28 @@ const M = require('../src/renderer/monitor.js');
 const R = require('../src/renderer/rereads.js');
 const A = require('../src/applog.js');
 const T = require('../src/renderer/speedtune.js');
+const D = require('../src/renderer/debuglog.js');
 
 test('the time of a task is split into writing, reading, loading and the rest', () => {
-  const log = [{ kind: 'response', ok: true, at: 500, completionTokens: 999, genTokPerSec: 1 }, { kind: 'response', ok: true, at: 60_000, loadMs: 5000, promptMs: 10_000, completionTokens: 2000, genTokPerSec: 50, ms: 55_000, promptTokens: 8000, cachedTokens: 6000 },
-    { kind: 'tool' }, { kind: 'response', ok: false, at: 61_000 }, { kind: 'response', ok: true, at: 70_000, promptMs: 1000, ms: 4000, completionTokens: 30 }];
-  assert.deepStrictEqual(M.timeSplit(log, 1000, 101_000), { load: 5000, read: 11_000, write: 43_000, other: 41_000 });
-  const s = M.steps(log, 1000);
-  assert.deepStrictEqual(s.map((x) => [x.at, x.reused, x.rate]), [[70_000, null, 0], [60_000, 6000, 50]]);
+  const task = M.newTask(1000);
+  const add = (e) => M.account(task, { kind: 'response', ok: true, ...e });
+  add({ ms: 58_000, loadMs: 5000, promptMs: 10_000 });
+  add({ ms: 10_000, firstMs: 8000 }); // a cloud model: only the wait for the first token is known
+  add({ ms: 30_000, firstMs: 4000, aborted: true }); // stopped: the time was spent all the same
+  M.account(task, { ok: false, ms: 2000 });
+  M.account(task, { ok: false });
+  assert.deepStrictEqual(task, { at: 1000, steps: 2, load: 5000, read: 24_000, write: 71_000 });
+  assert.deepStrictEqual(M.timeSplit(task, null, 121_000), { load: 5000, read: 24_000, write: 71_000, other: 20_000 });
+  // The running step counts while it runs.
+  const fresh = M.newTask(0);
+  assert.deepStrictEqual(M.timeSplit(fresh, { startedAt: 1000, firstAt: 4000 }, 184_000), { load: 0, read: 3000, write: 180_000, other: 1000 });
+  assert.deepStrictEqual(M.timeSplit(fresh, { startedAt: 0, loading: true }, 9000), { load: 9000, read: 0, write: 0, other: 0 });
+  // An old conversation: its last task, not its whole age.
+  const log = [{ kind: 'request', step: 0, at: 5 }, { kind: 'response', ok: true, ms: 9, at: 14 }, { kind: 'request', step: 0, at: 1000 }, { kind: 'response', ok: true, at: 5000, ms: 4000, promptMs: 1000 }, { kind: 'request', step: 1, at: 5001 }];
+  assert.deepStrictEqual(M.taskFromLog(log), { at: 1000, steps: 1, load: 0, read: 1000, write: 3000 });
+  assert.strictEqual(M.taskFromLog([]), null);
+  const s = M.steps([{ kind: 'response', ok: true, at: 2, cachedTokens: 6, genTokPerSec: 50 }, { kind: 'tool' }, { kind: 'response', ok: true, at: 3 }], 1);
+  assert.deepStrictEqual(s.map((x) => [x.at, x.reused, x.rate]), [[3, null, 0], [2, 6, 50]]);
   assert.deepStrictEqual(M.steps(undefined), []);
 });
 
@@ -39,7 +54,9 @@ test('which lines a command reads', () => {
   assert.deepStrictEqual(c('powershell -Command "(Get-Content a.js)[10..20]"'), { path: 'a.js', start: 11, end: 21 });
   assert.deepStrictEqual(c('type src\\a.js'), { path: 'src/a.js', start: 1, end: null });
   assert.deepStrictEqual(c("sed -n '5,9p' a.py"), { path: 'a.py', start: 5, end: 9 });
-  for (const x of ['dir', 'git status', 'powershell -Command "Get-ChildItem modules"', '']) assert.strictEqual(c(x), null, x);
+  assert.deepStrictEqual(c("powershell -Command \"$l=[IO.File]::ReadAllLines('C:\\proj\\page.html'); for($i=62;$i -lt 175;$i++){$l[$i]}\""), { path: 'C:/proj/page.html', start: 63, end: 175 });
+  for (const x of ['type page.html | findstr /n foo', 'powershell -Command "Get-Content page.html | Select-String foo"', 'powershell -Command "(Get-Content page.html | Measure-Object -Line).Lines"', 'powershell -Command "Get-Content page.html -Tail 50"', 'powershell -Command "(Get-Content page.html -Raw).Length"',
+    'dir', 'git status', 'powershell -Command "Get-ChildItem modules"', '']) assert.strictEqual(c(x), null, x);
 });
 
 test('the third read of the same lines is noticed, with other bounds too, and a change starts anew', () => {
@@ -50,10 +67,18 @@ test('the third read of the same lines is noticed, with other bounds too, and a 
   assert.strictEqual(n(63, 175), 3);
   assert.strictEqual(n(1, 60), 1, 'lines not read before');
   assert.strictEqual(n(63, 175, 'changed'), 1);
-  R.clear(w);
-  assert.strictEqual(n(63, 175), 1);
+  for (const [a, b] of [[201, 206], [207, 212], [213, 218]]) assert.strictEqual(R.note({ files: w.files }, { path: 'b', start: a, end: b, lines: 300, print: 'y' }), 1, 'small neighbours are not the same lines');
+  // Edits of other files in between ease the count but do not hide a circle of several reads.
+  const v = { files: {} };
+  const m = () => R.note(v, { path: 'page', start: 1, end: 100, lines: 100, print: 'p' });
+  m();
+  R.worked(v, 'module.js');
+  assert.strictEqual(m(), 1);
+  m();
+  R.worked(v, 'module.js');
+  assert.deepStrictEqual([m(), m()], [2, 3]);
   const big = R.notice({ path: 'a.html', start: 63, end: 175, lines: 453, times: 3, tokens: 9000, window: 32000 });
-  assert.match(big, /read number 3 of lines 63-175 of a\.html with nothing changed.*9K tokens of your 32K window.*edit_file.*small script/);
+  assert.match(big, /read number 3 of lines 63-175 of a\.html and it has not changed.*9K tokens of your 32K window.*edit_file.*small script/);
   assert.ok(!/window|script/.test(R.notice({ path: 'a.js', start: 1, end: null, lines: 40, times: 4, tokens: 300, window: 32000 })));
 });
 
@@ -97,4 +122,38 @@ test('with a helper, the winner for all cards is also timed on the everyday mode
   calls.length = 0;
   await run(null);
   assert.strictEqual(calls.length, plain - 1);
+});
+
+test('keys and passwords handed over on a command line are hidden in the log', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-log-'));
+  try {
+    const log = A.createLog({ dir });
+    const S = 'Zx81kQpp02LmA7';
+    const lines = [`curl "https://x.com/v1?api_key=${S}&page=2"`, `curl -u bob:${S} https://x`, `mysql --password ${S}`, `mysql -u root -p${S} db`, `setx API_KEY ${S}`, `powershell -c "$env:API_KEY='${S}'; node a.js"`, `tool --token=${S}`, `export GH_TOKEN=${S}`, `${'x '.repeat(120)}ghp_${'a1B2'.repeat(10)}`];
+    for (const l of lines) log.write('task', l);
+    log.write('task', 'npm run build --prefix app && git commit -m done && setx PATH_X C:/tools && node a.js --port 80');
+    await log.flush();
+    const text = fs.readFileSync(path.join(dir, fs.readdirSync(dir)[0]), 'utf8');
+    assert.ok(!text.includes(S) && !/ghp_a1/.test(text), text);
+    assert.match(text, /\?api_key=«hidden»&page=2/);
+    assert.match(text, /npm run build --prefix app && git commit -m done && setx PATH_X C:\/tools && node a\.js --port 80\n/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('what a command writes is not in the log, and the user\'s words have another line there', () => {
+  const b = D.briefCommand;
+  const letter = 'Dear Anna, thank you for the lovely evening last week.';
+  for (const c of [`powershell -Command "Set-Content notes.txt '${letter}'"`, `powershell -Command "Set-Content notes.txt \\"${letter}\\""`, `echo "${letter}" > notes.txt`, `cat > notes.txt <<'EOF'\n${letter}\nEOF`, `python -c "open('n.txt','w').write('${letter}')"`]) assert.ok(!/Anna/.test(b(c)) && /characters\]/.test(b(c)), `${c} -> ${b(c)}`);
+  assert.strictEqual(b('npm test -- --grep "roads"'), 'npm test -- --grep "roads"');
+  assert.match(b("powershell -Command \"$c=[System.IO.File]::ReadAllLines('NemoChunk.html'); for($i=63;$i -lt 175;$i++){ $c[$i] }\""), /ReadAllLines\('NemoChunk\.html'\); for\(\$i=63/);
+  const heard = [];
+  D.setSink((c, t) => heard.push(t));
+  const c = {};
+  D.add(c, 'notice', { text: 'steer queued: make it purple' }, { text: 'steer queued (14 characters)' });
+  D.add(c, 'response', { ok: true, aborted: true, by: 'loop', thinkTail: 'the user wants purple' });
+  D.setSink(null);
+  assert.ok(!/purple/.test(heard.join()) && heard[0].includes('14 characters'));
+  assert.match(c.log[0].text, /purple/, 'the conversation keeps its own');
 });

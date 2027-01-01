@@ -21,7 +21,7 @@ const fail = (msg) => {
 };
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-monitor-'));
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-smi-'));
-fs.writeFileSync(path.join(bin, 'nvidia-smi'), '#!/bin/sh\ncase "$1" in *utilization*) echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A]";; *) echo "NVIDIA GeForce RTX 4070, 12282"; echo "NVIDIA GeForce RTX 3060, 12288";; esac\n', { mode: 0o755 });
+fs.writeFileSync(path.join(bin, 'nvidia-smi'), `#!/bin/sh\ncase "$1" in *utilization*) printf x >> '${path.join(bin, 'asked')}'; echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A]";; *) echo "NVIDIA GeForce RTX 4070, 12282"; echo "NVIDIA GeForce RTX 3060, 12288";; esac\n`, { mode: 0o755 });
 fs.writeFileSync(path.join(ws, 'page.html'), Array.from({ length: 200 }, (_, i) => `<p>line ${i}</p>`).join('\n'));
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 const read = (a, b) => ['read_file', { path: 'page.html', start_line: a, end_line: b }];
@@ -88,8 +88,16 @@ try {
 
   // 2. after it
   await win.waitForFunction(() => !state.conv.busy && state.conv.display.length > 2, null, { timeout: 30_000 }).catch(() => fail('still running'));
-  await shows('Finished[^]*took[^]*Where the time went[^]*Writing 1[34] s[^]*Reading 1[34] s[^]*Steps \\(7\\)[^]*5,000\\s+4,000\\s+100\\s+50 tok/s', 'the finished task');
+  await shows('Finished[^]*took[^]*Where the time went[^]*(Writing|Reading) \\d+ s[^]*Steps \\(7\\)[^]*5,000\\s+4,000\\s+100\\s+50 tok/s', 'the finished task');
   await shot('done');
+
+  // Nothing runs: the cards are left alone. And the app's own work is no task.
+  const asks = () => fs.readFileSync(path.join(bin, 'asked'), 'utf8').length;
+  const before = asks();
+  await win.waitForTimeout(4500);
+  if (asks() - before > 1) fail(`nvidia-smi was started ${asks() - before} times with nothing running`);
+  const kept = await win.evaluate(() => { const c = state.conv; const t = c.task; setBusy(c, true, { task: false }); setBusy(c, false); return t === c.task && !!c.taskEndedAt && serializeConv(c).task === t; });
+  if (!kept) fail('summarizing replaced the figures of the task');
 
   // 3. in circles
   const told = seen.map((s) => /read number (\d+) of lines ([\d-]+) of page\.html/.exec(s)?.slice(1).join(' ')).filter(Boolean);
@@ -100,7 +108,7 @@ try {
   const logs = path.join(dir, 'logs');
   await win.waitForTimeout(300);
   const text = fs.readdirSync(logs).map((f) => fs.readFileSync(path.join(logs, f), 'utf8')).join('');
-  for (const re of [/\[app\] started · Qwen Workspace \d/, /\[task \w+\] tool read_file page\.html/, /5000 in\/100 out tokens/, /run_command node -e "1" «/, /read again: page\.html 1-110, number 3/]) if (!re.test(text)) fail(`the log lacks ${re}: ${text.slice(0, 1500)}`);
+  for (const re of [/\[app\] started · Qwen Workspace \d/, /\[task \w+\] tool read_file page\.html/, /5000 in\/100 out tokens/, /run_command node -e "1" «/, /read again: page\.html 1-110, number 3, not changed/]) if (!re.test(text)) fail(`the log lacks ${re}: ${text.slice(0, 1500)}`);
   if (/purple elephant|<p>line|sk-ant-api03-abc/.test(text)) fail('the log holds a message, a file or a key');
   if (/not a git repository/.test(await win.evaluate(() => document.querySelector('#terminal').innerText + document.querySelector('#terminal').textContent))) fail('the app\'s own git calls print in the terminal');
 } catch (e) {

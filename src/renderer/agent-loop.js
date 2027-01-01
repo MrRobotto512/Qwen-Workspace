@@ -1193,7 +1193,7 @@ function queueSteer(c, text) {
   addUserMessage(c, text, []);
   c.display[c.display.length - 1].queued = true;
   c.container.lastElementChild?.classList.add('queued');
-  DebugLog.add(c, 'notice', { text: `steer queued: ${text.slice(0, 120)}` });
+  DebugLog.add(c, 'notice', { text: `steer queued: ${text.slice(0, 120)}` }, { text: `steer queued (${text.length} characters)` });
   flash('Qwen will read this at its next step');
 }
 
@@ -1253,7 +1253,7 @@ async function maybeCheckGoal(c, failed) {
     return;
   }
   const v = Goal.parseVerdict(stripThink(res.content || ''));
-  DebugLog.add(c, 'escalate', { reason: `goal check ${g.checks}/${g.max} by ${judgeName}: ${v.done ? 'DONE' : 'CONTINUE'} ${v.reason}`.slice(0, 300), interventions: 0, takeover: false });
+  DebugLog.add(c, 'escalate', { reason: `goal check ${g.checks}/${g.max} by ${judgeName}: ${v.done ? 'DONE' : 'CONTINUE'} ${v.reason}`.slice(0, 300), interventions: 0, takeover: false }, { reason: `goal check ${g.checks}/${g.max} by ${judgeName}: ${v.done ? 'DONE' : 'CONTINUE'}` });
   if (v.done) {
     say(`Goal achieved (checked by ${judgeName}): ${v.reason || 'the evidence meets the goal.'}`);
     c.goal = null;
@@ -1311,7 +1311,7 @@ async function send() {
     }
     c.goal = { text: gc.set, checks: 0, max: Goal.GOAL_MAX_TURNS, paused: false };
     renderGoalBar();
-    DebugLog.add(c, 'notice', { text: `goal set: ${gc.set.slice(0, 160)}` });
+    DebugLog.add(c, 'notice', { text: `goal set: ${gc.set.slice(0, 160)}` }, { text: 'goal set' });
     if (c.busy) {
       flash('Goal set — it is checked when the current task finishes');
       return;
@@ -1374,7 +1374,7 @@ async function send() {
     c.skillsUsed.add(invoked.skill.name);
     c.taskUsedSkill = true;
     api.skillsUsed?.(invoked.skill.id).catch(() => {});
-    DebugLog.add(c, 'notice', { text: `skill invoked: /${invoked.skill.name}${invoked.args ? ` ${invoked.args.slice(0, 120)}` : ''}` });
+    DebugLog.add(c, 'notice', { text: `skill invoked: /${invoked.skill.name}${invoked.args ? ` ${invoked.args.slice(0, 120)}` : ''}` }, { text: `skill invoked: /${invoked.skill.name}` });
   }
   if (c.notes.length) {
     content = `(Note: ${c.notes.join(' ')})\n\n${content}`;
@@ -1644,7 +1644,7 @@ function streakBlocked(c, kind, cmd) {
   if (!stopRuleOn(c) || !c.failStreaks) return false;
   const sig = FailStreak.signature(kind, cmd);
   if (!FailStreak.blocked(c.failStreaks, sig, streakOpts(c))) return false;
-  DebugLog.add(c, 'notice', { text: `stop rule: refused to rerun ${cmd.slice(0, 160)}` });
+  DebugLog.add(c, 'notice', { text: `stop rule: refused to rerun ${cmd.slice(0, 160)}` }, { text: `stop rule: refused to rerun ${DebugLog.briefCommand(cmd)}` });
   return true;
 }
 
@@ -1835,7 +1835,7 @@ async function checksCommand(c, sub) {
     if (!file || file.error) return pushNotice(c, file?.error || 'This project has no checks yet — type /checks to set them up.');
     if (!checksAllowed(file.text)) return checksTrustCard(c, file);
     if (c.busy) return flash('Wait for the current task to finish first');
-    setBusy(c, true);
+    setBusy(c, true, { task: false });
     try {
       pushNotice(c, `Checks: ${Checks.statusLine(await runChecks(c, file.checks, 'Running checks'))}.`);
     } finally {
@@ -3102,7 +3102,7 @@ async function runConversationInner(c) {
     c.live = null;
     DebugLog.add(c, 'response', res.ok
       ? (res.aborted
-        ? { ok: true, aborted: true, by: loopCaught ? 'loop' : c.stopRequested ? 'user' : 'app', thinkTail: loopCaught ? thinkBuf.slice(-1200) : undefined }
+        ? { ok: true, aborted: true, ms: Date.now() - prog.startedAt, firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, by: loopCaught ? 'loop' : c.stopRequested ? 'user' : 'app', thinkTail: loopCaught ? thinkBuf.slice(-1200) : undefined }
         : {
             ok: true, finishReason: res.finishReason, chars: (res.content || '').length, toolCalls: (res.toolCalls || []).length,
             promptTokens: res.usage?.promptTokens, completionTokens: res.usage?.completionTokens || (prog.tokens || undefined),
@@ -3111,7 +3111,9 @@ async function runConversationInner(c) {
             draftModel: res.usage?.draftModel, draftAccepted: res.usage?.draftAccepted,
             firstMs: prog.firstAt ? prog.firstAt - prog.startedAt : undefined, ms: Date.now() - prog.startedAt
           })
-      : { ok: false, error: String(res.error || '').slice(0, 400) });
+      : { ok: false, ms: Date.now() - prog.startedAt, error: String(res.error || '').slice(0, 400) }, res.ok ? {} : { error: String(res.error || '') });
+    Monitor.account(c.task, c.log[c.log.length - 1]);
+    c.lastSpeedKey = speedKey;
     if (res.ok && res.usage?.promptMs > 0 && res.usage.cachedTokens != null) { // without that count the speed would be far too high
       const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
       // A short read says little about the speed: then the figure before it stays.
@@ -3872,11 +3874,12 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   const did = safeArgs(call);
   const what = String(did.command || did.path || did.query || did.url || '').replace(/\s+/g, ' ').slice(0, 220);
-  DebugLog.add(c, 'tool', { name, what: what || undefined, meta: out.meta, failed: !!out.failed, rejected: !!out.rejected, ms: Date.now() - t0 });
+  // Whole, for the running log: it masks secrets before it shortens a line, and a cut key is not seen as one.
+  const logged = did.command ? DebugLog.briefCommand(did.command) : String(did.path || did.url || (did.query ? `(query of ${String(did.query).length} characters)` : ''));
+  DebugLog.add(c, 'tool', { name, what: what || undefined, meta: out.meta, failed: !!out.failed, rejected: !!out.rejected, ms: Date.now() - t0 }, { what: logged || undefined });
   // "Progress" = a change or command or a first-time read; pure repeats and errors don't count.
   out.progress = !out.failed && !out.rejected && out.progress !== false;
   trackTesting(c, name, call, out);
-  await watchRereads(c, name, call, out);
   // A cycle of 2-4 calls repeating with the same results (loopguard.js, from Hermes Agent).
   const cycle = LoopGuard.observe((c.callCycle ||= []), sig, out.result, name);
   if (cycle) {
@@ -3884,6 +3887,7 @@ async function runOrSkip(c, call, row, seen, step) {
     out.progress = false;
     DebugLog.add(c, 'notice', { text: `loop: the same ${cycle.period} calls (${cycle.names.join(', ')}) repeated ${cycle.laps} times with the same results` });
   }
+  await watchRereads(c, name, call, out, write); // after the cycle check: its growing number would hide a cycle
   // The first touch of a subfolder shows its own AGENTS.md / CLAUDE.md / QWEN.md (folderhints.js).
   if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments);
   // An edit that left a syntax error was written all the same: its callers are told now or never.
@@ -3893,24 +3897,25 @@ async function runOrSkip(c, call, row, seen, step) {
 
 // The same lines of a file read over and over with nothing changed in between (rereads.js, v0.78):
 // named to the model, and no longer counted as progress.
-async function watchRereads(c, name, call, out) {
+async function watchRereads(c, name, call, out, write) {
   const watch = (c.rereads ||= { files: {} });
   if (out.failed || out.rejected) return;
   const args = safeArgs(call);
-  if (['write_file', 'edit_file', 'delete_file', 'move_file'].includes(name)) return Rereads.clear(watch);
+  if (write) return Rereads.worked(watch, write.path);
   let read = null;
   if (name === 'read_file') read = { path: normPath(args.path || ''), start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) || null };
   else if (name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform })) read = Rereads.commandRead(args.command);
   if (!read?.path) return;
+  read.path = normPath(read.path);
   const text = await api.read(read.path).catch(() => null);
   if (text == null) return;
   const lines = text.split('\n').length;
-  if (read.end == null && name === 'read_file') read.end = Math.min(lines, read.start + READ_PAGE - 1);
+  if (name === 'read_file') read.end = Math.min(lines, read.end || read.start + READ_PAGE - 1, read.start + READ_PAGE * 2 - 1); // what it really shows
   const times = Rereads.note(watch, { ...read, lines, print: LoopGuard.fingerprint(text) });
   if (times < Rereads.WARN) return;
   out.progress = false;
   out.result += Rereads.notice({ ...read, lines, times, tokens: Math.round(text.length / 3.5), window: windowOf(c) });
-  DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || lines}, number ${times} with nothing changed` });
+  DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || lines}, number ${times}, not changed` });
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real
@@ -4262,7 +4267,7 @@ async function compactConversation(c, { manual } = {}) {
 async function compactNow() {
   const c = state.conv;
   if (!c || c.busy) return;
-  setBusy(c, true);
+  setBusy(c, true, { task: false });
   try {
     await compactConversation(c, { manual: true });
   } finally {

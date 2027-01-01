@@ -16,13 +16,15 @@ const LOG_CAP = 600; // events per conversation; oldest drop first
 let sink = null;
 const setSink = (fn) => { sink = fn; };
 
-function add(c, kind, data) {
+// `logAs`: fields that differ there. The debug report of a conversation holds its words anyway;
+// the running log promises not to, so events with the user's words say something else in it.
+function add(c, kind, data, logAs = {}) {
   if (!c) return;
   c.log = c.log || [];
   const ev = { at: Date.now(), kind, ...data };
   c.log.push(ev);
   try {
-    sink?.(c, line(ev, ev.at).replace(/^\+0\.0s\s*/, ''));
+    sink?.(c, line({ ...ev, thinkTail: undefined, ...logAs }, ev.at).replace(/^\+0\.0s\s*/, ''));
   } catch {
     /* the log never gets in the way */
   }
@@ -126,7 +128,19 @@ function render({ conv, settings, appInfo, nodeHealth, mcp, systemPrompt }) {
   return out.join('\n');
 }
 
-  return { LOG_CAP, add, setSink, redactSettings, render };
+  // A command as the running log keeps it: a text in it that is being written somewhere (a long
+  // quoted one, what follows the first line) is named by its length. The quotes around a whole
+  // PowerShell or shell script are not such a text.
+  function briefCommand(command) {
+    const all = String(command || '').trim();
+    const nl = all.search(/\r?\n/);
+    const first = nl < 0 ? all : all.slice(0, nl);
+    const rest = nl < 0 ? '' : ` […${all.length - nl} more characters]`;
+    const m = /^((?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?\b[^"']*?)"([^]*)"\s*$/i.exec(first);
+    const short = (s) => s.replace(/(\\?["'])((?:(?!\1)[^]){41,})\1/g, (_x, q, t) => `${q}[${t.length} characters]${q}`);
+    return (m ? `${m[1]}"${short(m[2].replace(/\\"/g, '"')).replace(/@["'][^]*$/, '@[text]')}"` : short(first)) + rest;
+  }
+  return { LOG_CAP, add, setSink, briefCommand, redactSettings, render };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DebugLogExports;
 if (typeof window !== 'undefined') window.DebugLog = DebugLogExports;

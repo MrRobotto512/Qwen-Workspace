@@ -16,18 +16,37 @@ function steps(log, since = 0) {
     at: e.at, prompt: num(e.promptTokens), reused: e.cachedTokens == null ? null : num(e.cachedTokens), output: num(e.completionTokens), rate: num(e.genTokPerSec), ms: num(e.ms)
   })).reverse();
 }
-// Where the time of the task went, in ms: loading, reading, writing, and the rest (tools, waiting
-// for the user). `now` is the end for a task still running.
-function timeSplit(log, since, now) {
-  const t = { load: 0, read: 0, write: 0, other: 0 };
-  for (const e of log || []) {
-    if (e.kind !== 'response' || !e.ok || e.at < since) continue;
-    t.load += num(e.loadMs);
-    t.read += num(e.promptMs);
-    if (e.genTokPerSec > 0) t.write += (num(e.completionTokens) / e.genTokPerSec) * 1000;
-    else t.write += Math.max(0, num(e.ms) - num(e.loadMs) - num(e.promptMs));
+// Running totals of a task, kept on the conversation: its log is cut in long tasks.
+const newTask = (at) => ({ at, steps: 0, load: 0, read: 0, write: 0 });
+// Add a finished, stopped or failed step: `e` is its 'response' event. Without the server's own
+// times (cloud models, LM Studio) the wait for the first token counts as reading.
+function account(task, e) {
+  if (!task || !(e?.ms > 0)) return;
+  const load = num(e.loadMs);
+  const read = e.promptMs != null ? num(e.promptMs) : Math.max(0, (e.firstMs != null ? num(e.firstMs) : num(e.ms)) - load);
+  task.load += load;
+  task.read += read;
+  task.write += Math.max(0, num(e.ms) - load - read);
+  if (e.ok && !e.aborted) task.steps++;
+}
+// For a conversation from before the totals were kept: worked out from its last task's log.
+function taskFromLog(log) {
+  const start = (log || []).map((e, i) => (e.kind === 'request' && !e.step ? i : -1)).filter((i) => i >= 0).pop();
+  if (start == null) return null;
+  const task = newTask(log[start].at);
+  for (const e of log.slice(start)) if (e.kind === 'response') account(task, e);
+  return task;
+}
+// Where the time went, in ms, the running step included: loading, reading, writing, and the rest
+// (tools, waiting for the user). `now` is the end for a finished task.
+function timeSplit(task, live, now) {
+  const t = { load: task.load, read: task.read, write: task.write, other: 0 };
+  if (live) {
+    const first = live.firstAt || now;
+    t[live.loading && !live.firstAt ? 'load' : 'read'] += Math.max(0, first - live.startedAt);
+    t.write += Math.max(0, now - first);
   }
-  t.other = Math.max(0, now - since - t.load - t.read - t.write);
+  t.other = Math.max(0, now - task.at - t.load - t.read - t.write);
   return t;
 }
 // The writing speed of the last seconds from token counts seen over time: [{ at, tokens }].
@@ -64,7 +83,7 @@ function points(list, max) {
   return list.map((v, i) => `${(100 - (list.length - 1 - i) * (100 / (KEEP - 1))).toFixed(1)},${(23 - Math.min(1, Math.max(0, v / top)) * 22).toFixed(1)}`).join(' ');
 }
 
-const MonitorExports = { KEEP, steps, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points };
+const MonitorExports = { KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
@@ -76,9 +95,12 @@ let ctx = null;
 let timer = null;
 let tick = 0;
 let body = null;
+let wasBusy = false;
+let drawn = null; // the conversation on screen
 
 // Shown for a conversation that has run a task here, until the user goes back to the start page.
-const wanted = () => !!(state.ws && state.conv && state.settings?.monitor !== false && (state.monitorPinned || (state.conv.monitorOn && (state.conv.busy || state.conv.log?.length))));
+// The setting is about showing by itself: the button below always works.
+const wanted = () => !!(state.ws && state.conv && (state.monitorPinned || (state.settings?.monitor !== false && state.conv.monitorOn && (state.conv.busy || state.conv.log?.length))));
 
 function chart(list, max) {
   const ns = 'http://www.w3.org/2000/svg';
@@ -101,13 +123,14 @@ function sample() {
   if (p?.firstAt) push(live.tokens, { at: Date.now(), tokens: p.tokens });
   push(hist.rate, p?.firstAt ? liveRate(live.tokens) : 0);
 }
-async function measure() {
-  if (tick % 2 === 0) {
+// While nothing runs the cards are looked at once in a while only: each look starts nvidia-smi.
+async function measure(busy) {
+  if (tick % (busy ? 2 : 60) === 0) {
     hw = await api.monitorHardware().catch(() => null);
     if (hw) push(hist.cpu, hw.cpuPct);
     for (const [i, g] of (hw?.cards || []).entries()) push((hist.cards[i] ||= []), g.util);
   }
-  if (tick % 8 === 0 && state.settings.provider === 'ollama') models = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
+  if (tick % (busy ? 8 : 60) === 0 && state.settings.provider === 'ollama') models = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
 }
 
 function draw() {
@@ -116,14 +139,14 @@ function draw() {
   const now = Date.now();
   const p = c.live;
   const phase = phaseOf({ busy: c.busy, waiting: !!c.pendingQuestion || convStatus(c) === 'waiting', live: p, silent: !!p && Progress.pastReading(p, now) });
-  const since = c.taskStartedAt || c.log?.find((e) => e.kind === 'request')?.at || now;
+  const task = c.task || taskFromLog(c.log) || newTask(now);
+  const since = task.at;
   const list = steps(c.log, since);
-  if (!ctx || tick % 5 === 0) ctx = contextUse(c);
-  const at = `${CacheKeep.serverKey(workingNode()?.baseUrl || state.settings.baseUrl)}|${state.settings.model}`;
-  const known = state.speeds[at] || {};
+  if (!ctx || (c.busy && tick % 5 === 0)) ctx = contextUse(c);
+  const known = state.speeds[c.lastSpeedKey] || {}; // of the model and computer the last step ran on
   const rate = p?.firstAt ? liveRate(live.tokens) : 0;
-  const end = c.busy ? now : c.updatedAt || now;
-  const split = timeSplit(c.log, since, Math.max(end, list[0]?.at || 0));
+  const end = c.busy ? now : Math.max(c.taskEndedAt || 0, list[0]?.at || since);
+  const split = timeSplit(task, c.busy ? p : null, end);
   const total = Math.max(1, split.load + split.read + split.write + split.other);
   const remote = workingNode();
   const doneN = (c.todos || []).filter((t) => t.status === 'completed').length;
@@ -147,11 +170,11 @@ function draw() {
     el('div', { class: 'mon-grid' }, ...tiles),
     ...(remote ? [el('div', { class: 'hint', text: `Qwen runs on ${remote.name}. Graphics card figures can only be read on the PC this app runs on.` })] : []),
     ...(kids.length ? [el('h3', { text: 'Subtasks' }), ...kids.map((k) => el('div', { class: 'mon-row' }, el('span', { text: k.title.replace(/^↳ /, '') }), el('span', { class: 'mon-s', text: `${convModelLabel(k)} · ${k.busy ? k.activity || 'working' : convStatus(k)}` })))] : []),
-    ...(list.length ? [
+    ...(list.length || task.read || (p && c.busy) ? [
       el('h3', { text: 'Where the time went' }),
       el('div', { class: 'mon-split' }, ...[seg('write', 'Writing'), seg('read', 'Reading'), seg('load', 'Loading the model'), seg('other', 'Tools and waiting')].filter(Boolean)),
       el('div', { class: 'mon-keys' }, ...[key('write', 'Writing'), key('read', 'Reading'), key('load', 'Loading'), key('other', 'Tools and waiting')].filter(Boolean)),
-      el('h3', { text: `Steps (${list.length})` }),
+      el('h3', { text: `Steps (${Math.max(task.steps, list.length)})` }),
       el('div', { class: 'mon-table' }, ...['Time', 'Prompt', 'Reused', 'Written', 'Speed', 'Took'].map((t) => el('span', { class: 'mon-h', text: t })),
         ...list.slice(0, 8).flatMap((s) => [new Date(s.at).toLocaleTimeString(), s.prompt.toLocaleString('en-US'), s.reused == null ? '–' : s.reused.toLocaleString('en-US'), s.output.toLocaleString('en-US'), s.rate ? `${s.rate} tok/s` : '–', span(s.ms)].map((t) => el('span', { text: t }))))] : []),
     ...(models.length ? [el('h3', { text: `Loaded models${remote ? ` on ${remote.name}` : ''}` }), ...models.map((m) => el('div', { class: 'mon-row' }, el('span', { text: m.name }), el('span', { class: 'mon-s', text: `window ${num(m.context_length).toLocaleString('en-US')}${m.size ? ` · ${(m.size / 1024 ** 3).toFixed(1)} GB${m.size_vram < m.size * 0.95 ? `, ${Math.round((m.size_vram / m.size) * 100)}% on the graphics card` : ''}` : ''}` })))] : [])
@@ -159,11 +182,18 @@ function draw() {
 }
 
 async function beat() {
-  if (!body?.isConnected || $('#home').classList.contains('hidden') || !wanted()) return stop();
-  sample();
-  draw();
+  if (!body?.isConnected || $('#home').classList.contains('hidden')) return stop();
+  if (!wanted()) { stop(); return renderCenter(); } // switched off in Settings meanwhile
+  if (document.hidden) return;
+  const c = state.conv;
+  const busy = c.busy || (c.subagents || []).some((k) => k.busy);
+  if (drawn !== c.id) { drawn = c.id; ctx = null; hist.rate = []; }
+  if (busy) sample();
+  if (busy || wasBusy || tick % 10 === 0) draw();
+  if (wasBusy && !busy) ctx = null; // the last figure of a finished task
+  wasBusy = busy;
   const mine = tick++;
-  await measure().catch(() => {});
+  await measure(busy).catch(() => {});
   if (mine === 0) draw(); // the first figures at once
 }
 function stop() {
@@ -173,7 +203,10 @@ function stop() {
 // Fills the home panel; returns false when the start page belongs there.
 function render(home) {
   if (!wanted()) { stop(); return false; }
-  if (timer && body?.isConnected) return true; // already on screen: it redraws itself
+  if (timer && body?.isConnected) { // already on screen: it redraws itself
+    if (drawn !== state.conv.id || state.conv.busy !== wasBusy) { tick = 0; beat().catch(() => {}); }
+    return true;
+  }
   body = el('div', { class: 'mon-body' });
   home.replaceChildren(el('div', { class: 'home-inner mon' },
     el('div', { class: 'mon-head' }, el('h1', { text: 'Monitor' }),

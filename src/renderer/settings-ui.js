@@ -737,7 +737,9 @@ async function runSpeedTune(n, url, model, version) {
     if (help?.on && !help.off && Nodes.sameModel(model, state.settings.model) && SpeedTune.tuneKey(help.baseUrl, 'x') === SpeedTune.tuneKey(url, 'x') && Helper.paused(state.settings)) {
       const card = help.everyday?.card;
       const alone = entry.tries.filter((t) => !t.error && t.options.main_gpu != null && t.options.main_gpu === card).sort((a, b) => SpeedTune.stepSeconds(a) - SpeedTune.stepSeconds(b))[0];
-      list.append(el('div', { class: 'hint tune-helper', text: `These settings let ${model} use every card, so the helper ${help.model} is paused.${alone ? ` To keep the helper, use "${SpeedTune.describeOptions(alone.options, entry.cards)}": a step takes ${SpeedTune.stepSeconds(alone).toFixed(1)} s instead of ${SpeedTune.stepSeconds(entry.after).toFixed(1)} s.` : ''}` }));
+      // Only then is another result the way to keep it; else the reason is another one.
+      const spread = entry.options.main_gpu == null && Number(state.settings.contextLength) <= Number(help.everyday?.numCtx);
+      list.append(el('div', { class: 'hint tune-helper', text: !spread ? `The helper ${help.model} is paused: ${Helper.paused(state.settings)}.` : `These settings let ${model} use every card, so the helper ${help.model} is paused.${alone ? ` To keep the helper, use "${SpeedTune.describeOptions(alone.options, entry.cards)}": a step takes ${SpeedTune.stepSeconds(alone).toFixed(1)} s instead of ${SpeedTune.stepSeconds(entry.after).toFixed(1)} s.` : ''}` }));
     }
     if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) {
       line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
@@ -1270,6 +1272,7 @@ async function saveSettingsFromUi() {
   }
   $('#settings-modal').classList.add('hidden');
   applySettingsToUi();
+  renderCenter(); // the monitor may have been switched on or off
   checkConnection();
 }
 

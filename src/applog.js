@@ -16,6 +16,18 @@ const MAX_BYTES = 10 * 1024 * 1024; // a day's file; beyond it the day goes on i
 const MAX_LINE = 800;
 const FILE = /^qws-\d{4}-\d{2}-\d{2}(?:\.\d)?\.log$/;
 
+// How secrets are handed over on a command line or in an address; redact.js looks for them in
+// files and settings. Group 1 stays, the value after it goes.
+const SECRET_NAME = String.raw`[\w.-]*(?:key|token|secret|passw(?:or)?d|pwd|credential)[\w.-]*`;
+const HANDED = [
+  new RegExp(String.raw`([?&]${SECRET_NAME}=)[^&\s"'#]+`, 'gi'),
+  new RegExp(String.raw`((?:^|\s)--?${SECRET_NAME}(?:\s+|=)["']?)[^\s"']+`, 'gi'),
+  new RegExp(String.raw`(\b(?:setx|set|export)\s+(?:\/\w\s+)?["']?${SECRET_NAME}["']?[\s=]+["']?)[^\s"']+`, 'gi'),
+  new RegExp(String.raw`(\$(?:env:|\{env:)?${SECRET_NAME}\}?\s*=\s*["']?)[^\s"';]+`, 'gi'),
+  /((?:^|\s)(?:-u|--user|--proxy-user)\s+["']?[^\s:"']+:)[^\s"']+/gi,
+  /(\b(?:mysql|mysqldump|mariadb)\b[^|;&]*?\s-p)[^\s"']+/gi
+];
+
 const two = (n) => String(n).padStart(2, '0');
 const day = (d) => `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}`;
 const stamp = (d) => `${day(d)} ${two(d.getHours())}:${two(d.getMinutes())}:${two(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}`;
@@ -28,7 +40,7 @@ function createLog({ dir, secrets = () => [], now = () => new Date() }) {
   const clean = (text) => {
     try {
       const r = Redact.redactText(String(text ?? ''), vault, secrets());
-      return typeof r === 'string' ? r : r.text;
+      return HANDED.reduce((s, re) => s.replace(re, '$1«hidden»'), r.text);
     } catch {
       return '[a line that could not be checked for secrets]';
     }

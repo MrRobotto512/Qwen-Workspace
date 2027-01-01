@@ -62,6 +62,8 @@ function serializeConv(c) {
     usage: c.usage,
     usageAt: c.usageAt,
     spend: c.spend || {},
+    task: c.task || undefined, // totals of the last task, for the monitor
+    taskEndedAt: c.taskEndedAt || undefined,
     log: c.log || [],
     todos: c.todos,
     planOverview: c.planOverview || undefined,
