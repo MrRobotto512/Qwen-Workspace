@@ -13,8 +13,20 @@ const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 // The task's finished steps, newest first, from the conversation's log.
 function steps(log, since = 0) {
   return (log || []).filter((e) => e.kind === 'response' && e.at >= since).map((e) => ({
-    at: e.at, status: outcome(e), prompt: num(e.promptTokens), reused: e.cachedTokens == null ? null : num(e.cachedTokens), output: num(e.completionTokens), rate: num(e.genTokPerSec), ms: num(e.ms)
+    at: e.at, status: outcome(e), prompt: num(e.promptTokens), reused: e.cachedTokens == null ? null : num(e.cachedTokens), output: num(e.completionTokens), rate: num(e.genTokPerSec), promptMs: num(e.promptMs), ms: num(e.ms)
   })).reverse();
+}
+// Average and highest speeds of a task's steps, null where nothing was measured. Averages are
+// over all tokens; very short steps are left out of the highest, where they only add noise.
+function speedStats(list) {
+  const wrote = list.filter((s) => s.rate > 0 && s.output >= 20);
+  const read = list.filter((s) => s.promptMs > 0 && s.reused != null && s.prompt - s.reused >= 200).map((s) => ({ n: s.prompt - s.reused, ms: s.promptMs }));
+  const sum = (l, f) => l.reduce((a, x) => a + f(x), 0);
+  const top = (l) => (l.length ? Math.max(...l) : null);
+  return {
+    write: wrote.length ? { avg: sum(wrote, (s) => s.output) / sum(wrote, (s) => s.output / s.rate), max: top(wrote.filter((s) => s.output >= 50).map((s) => s.rate)) ?? top(wrote.map((s) => s.rate)) } : null,
+    read: read.length ? { avg: sum(read, (s) => s.n) / (sum(read, (s) => s.ms) / 1000), max: top(read.filter((s) => s.n >= 1000).map((s) => (s.n * 1000) / s.ms)) ?? top(read.map((s) => (s.n * 1000) / s.ms)) } : null
+  };
 }
 // Running totals of a task, kept on the conversation: its log is cut in long tasks.
 const newTask = (at) => ({ at, steps: 0, all: 0, load: 0, read: 0, write: 0 });
@@ -105,7 +117,7 @@ function points(list, max) {
   return list.map((v, i) => `${(100 - (list.length - 1 - i) * (100 / (KEEP - 1))).toFixed(1)},${(23 - Math.min(1, Math.max(0, v / top)) * 22).toFixed(1)}`).join(' ');
 }
 
-const MonitorExports = { perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
+const MonitorExports = { speedStats, perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
@@ -215,9 +227,12 @@ function draw() {
   const remote = workingNode();
   const doneN = (c.todos || []).filter((t) => t.status === 'completed').length;
 
+  const stats = speedStats(list);
+  const whole = (n) => Math.round(n).toLocaleString('en-US');
+  const range = (s, none) => (s ? `avg ${whole(s.avg)} · max ${whole(s.max)}` : none);
   const tiles = [
-    tile('Writing speed', rate ? `${rate.toFixed(0)} tok/s` : known.write ? `${known.write.toFixed(0)} tok/s` : '–', rate ? 'now, about' : known.write ? 'last measured' : 'after the first step', chart(hist.rate)),
-    tile('Reading speed', known.read ? `${Math.round(known.read).toLocaleString('en-US')} tok/s` : '–', known.read ? 'last measured' : 'after the first long read'),
+    tile('Writing speed', rate ? `${rate.toFixed(0)} tok/s` : known.write ? `${known.write.toFixed(0)} tok/s` : '–', range(stats.write, rate ? 'now, about' : known.write ? 'last measured' : 'after the first step'), chart(hist.rate)),
+    tile('Reading speed', known.read ? `${Math.round(known.read).toLocaleString('en-US')} tok/s` : '–', range(stats.read, known.read ? 'last measured' : 'after the first long read')),
     tile('Context', `${kilo(ctx.tokens)} of ${kilo(ctx.window)}`, `${Math.round((ctx.tokens / ctx.window) * 100)}% used`, bar(ctx.tokens / ctx.window, true))
   ];
   const panels = remote || !hw ? [] : [

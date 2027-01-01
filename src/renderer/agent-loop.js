@@ -618,7 +618,9 @@ async function executeTool(c, call, row) {
         const lineCount = all.length - (all[all.length - 1] === '' ? 1 : 0);
         // Long files come back a page at a time with a pointer to the next page.
         const start = Math.max(1, parseInt(args.start_line, 10) || 1);
-        const end = Math.min(lineCount, parseInt(args.end_line, 10) || start + READ_PAGE - 1, start + READ_PAGE * 2 - 1);
+        // An end before the start is meant as a number of lines ("1490, 180").
+        const asked = parseInt(args.end_line, 10) || 0;
+        const end = Math.min(lineCount, asked >= start ? asked : start + (asked > 0 ? asked : READ_PAGE) - 1, start + READ_PAGE * 2 - 1);
         const paged = start > 1 || end < lineCount;
         if (paged) text = all.slice(start - 1, end).join('\n');
         const header = `${p} (${lineCount} lines)${paged ? `, showing lines ${start}-${end}` : ''}`;
@@ -4119,7 +4121,7 @@ async function watchRereads(c, out, read, write) {
 // The file and lines a call would read, by read_file or a command that only reads; else null.
 const readOfCall = (call) => {
   const args = safeArgs(call);
-  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) || null }
+  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) >= (parseInt(args.start_line, 10) || 1) ? parseInt(args.end_line, 10) : null }
     : call.function.name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform }) ? Rereads.commandRead(args.command) : null;
   return read?.path ? { ...read, path: normPath(read.path) } : null;
 };

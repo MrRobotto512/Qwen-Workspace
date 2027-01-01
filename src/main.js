@@ -918,7 +918,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
     const where = d.sourceId ? ` (${path.basename(String(d.sourceId))}${d.lineNumber ? `:${d.lineNumber}` : ''})` : '';
     const text = `${String(d.message).slice(0, 300)}${where}`;
     if (levelName(d.level) === 'error') errors.set(text, (errors.get(text) || 0) + 1);
-    else if (logs.length < 200) logs.push(text);
+    else if (logs.length < 200 && !/Electron Security Warning/.test(text)) logs.push(text); // (about this window, not the page)
   });
   wc.on('render-process-gone', (_ev, details) => { crashed = details?.reason || 'renderer gone'; });
   wc.on('did-fail-load', (_ev, code, desc, url, isMain) => { if (isMain) loadError = `${desc} (${code}) for ${url}`; });

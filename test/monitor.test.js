@@ -234,3 +234,10 @@ test('thread bars stand in even rows', () => {
   assert.deepStrictEqual([4, 12, 16, 24, 32, 64, 0].map((n) => M.perRow(n, 24)), [4, 12, 16, 24, 16, 22, 1]);
   assert.deepStrictEqual([12, 16, 24, 32].map((n) => M.perRow(n, 12)), [12, 8, 12, 11]);
 });
+
+test('average and highest speeds of a task', () => {
+  const step = (prompt, reused, promptMs, output, rate) => ({ kind: 'response', ok: true, at: 5, promptTokens: prompt, cachedTokens: reused, promptMs, completionTokens: output, genTokPerSec: rate });
+  const s = M.speedStats(M.steps([step(10_000, 0, 10_000, 100, 50), step(12_000, 10_000, 1000, 300, 100), step(12_100, 12_000, 20, 30, 400), step(12_200, null, 900, 5, 999)]));
+  assert.deepStrictEqual([Math.round(s.write.avg), s.write.max, Math.round(s.read.avg), s.read.max], [85, 100, 1091, 2000]);
+  assert.deepStrictEqual(M.speedStats([]), { write: null, read: null });
+});

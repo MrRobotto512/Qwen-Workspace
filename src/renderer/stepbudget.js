@@ -13,6 +13,11 @@
 (() => {
 const WINDOW = 4; // recent steps looked at
 const MIN_FRESH = 2; // of them, how many must have done new work
+// Fixing takes looking: edit, search, search, test (fails), edit misses, read. A field test was
+// stopped there, one edit before its page ran. So changes further back count as well.
+const LOOK = 16; // steps
+const MIN_CHANGES = 3; // of them, how many made a new change...
+const LATELY = 8; // ...one of them within so many
 const CEILING_FACTOR = 5; // the most a task may take: the limit times this...
 const CEILING_MIN = 100; // ...and never less than this...
 const CEILING_MAX = 1000; // ...nor more than the most Settings allows
@@ -40,12 +45,13 @@ function create(base) {
 // changed the project or the plan (an edit, a write, a command, a plan item done).
 function record(budget, { fresh = false, change = false } = {}) {
   budget.recent.push({ fresh: !!fresh, change: !!fresh && !!change });
-  if (budget.recent.length > WINDOW) budget.recent.splice(0, budget.recent.length - WINDOW);
+  if (budget.recent.length > LOOK) budget.recent.splice(0, budget.recent.length - LOOK);
 }
 
 function moving(budget) {
-  const fresh = budget.recent.filter((r) => r.fresh).length;
-  return fresh >= Math.min(MIN_FRESH, WINDOW) && budget.recent.some((r) => r.change);
+  const last = budget.recent.slice(-WINDOW);
+  if (last.filter((r) => r.fresh).length >= MIN_FRESH && last.some((r) => r.change)) return true;
+  return last.some((r) => r.fresh) && budget.recent.filter((r) => r.change).length >= MIN_CHANGES && budget.recent.slice(-LATELY).some((r) => r.change);
 }
 
 // Called once a step `step` (0-based) has finished — the agent loop calls it at the top of the

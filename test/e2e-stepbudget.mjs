@@ -58,7 +58,7 @@ const server = http.createServer((req, res) => {
     }
     if (/fade out/.test(u)) {
       const n = bodies.fade.push(b);
-      return sse(res, n <= 12 ? call(`d${n}`, 'write_file', { path: `fade${n}.txt`, content: `fade ${n}\n` }) : call(`d${n}`, 'run_command', { command: `node -e "console.log('sleep 8')"` }));
+      return sse(res, n <= 9 ? call(`d${n}`, 'write_file', { path: `fade${n}.txt`, content: `fade ${n}\n` }) : call(`d${n}`, 'run_command', { command: `node -e "console.log('sleep 8')"` }));
     }
     if (/check the build/.test(u)) {
       const n = bodies.loop.push(b);
