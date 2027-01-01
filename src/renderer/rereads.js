@@ -8,6 +8,7 @@
 // starts anew; a change to another file takes one off, since work went on in between. Pure: no DOM.
 
 (() => {
+const REFUSE = 5; // the fifth is not run: being told did not help (43 reads in a field report)
 const EDGE = 8; // lines at either end of a long range, which may belong to the one beside it
 const WARN = 3; // the third read of the same lines with nothing changed in between
 const PATH = /^(?:[A-Za-z]:[\\/]+|\/)?[\w .@+()-]+(?:[\\/][\w .@+()-]+)*\.\w{1,8}$/;
@@ -21,6 +22,9 @@ function commandRead(command) {
     || /\b(?:Get-Content|gc|cat|type|more)\s+(?:-(?:Path|LiteralPath|Raw)\s+)*\\?["']?([^\s"'|;)\\]+(?:[\\/][^\s"'|;)]+)*)/i.exec(t)
     || /\bsed\s+-n\s+["']?\d+,\d+p["']?\s+["']?([^\s"'|;]+)/i.exec(t);
   const path = named?.[1].replace(/\\+/g, '/').replace(/^\.\//, '');
+  // Cut by something else than Select-Object -Skip/-First: which lines show is not known here.
+  const pipes = t.replace(/'[^']*'/g, "''").split('|').slice(1);
+  if (pipes.some((x) => !/^\s*(?:Select-Object|select)\b/i.test(x) || /-(?:Index|Last|Unique|Property|Expand\w*)\b/i.test(x))) return null;
   if (!path || !PATH.test(path)) return null;
   const loop = /\$\w+\s*=\s*(\d+)\s*;\s*\$\w+\s*-l([te])\s*(\d+)/i.exec(t);
   if (loop) return { path, start: Number(loop[1]) + 1, end: Number(loop[3]) + (loop[2].toLowerCase() === 'e' ? 1 : 0) };
@@ -48,6 +52,16 @@ function note(watch, { path, start, end, lines, print }) {
   }
   return Number.isFinite(least) ? least : 0;
 }
+// The model may need the text again: old results were shortened (every file), an edit missed or a
+// write was refused for want of a read (that one). `most`: the count that is left at the most.
+function ease(watch, path, most = WARN - 1) {
+  for (const [p, f] of Object.entries(watch.files)) if (!path || p === path) f.seen = f.seen.map((n) => Math.min(n, most));
+}
+// How often they would have been read after one more, without counting it.
+const next = (watch, read) => {
+  const f = watch.files[read.path];
+  return note({ files: { [read.path]: f ? { print: f.print, seen: f.seen.slice() } : undefined } }, read);
+};
 // Another file was changed: not the circle this is about, unless it goes on all the same.
 function worked(watch, changedPath) {
   for (const [path, f] of Object.entries(watch.files)) if (path !== changedPath) f.seen = f.seen.map((n) => Math.max(0, n - 1));
@@ -60,7 +74,31 @@ function notice({ path, start, end, lines, times, tokens, window }) {
   return `\n[QWS: this is read number ${times} of ${part} and it has not changed.${big ? ` The whole file is about ${Math.round(tokens / 1000)}K tokens of your ${Math.round(window / 1000)}K window, so you cannot keep all of it in view, and reading it all again will not change that.` : ''} Act on one place now: pick the next single change, make it with edit_file using text from this result, then go on to the next one.${big ? ' To put several files together, write a small script that does it (read the parts, insert them at a marker line, write the file) and run that instead of copying them yourself.' : ''}]`;
 }
 
-const RereadsExports = { WARN, commandRead, note, worked, notice };
+function refusal({ path, start, end, lines, times }) {
+  return `Not run: you have read lines ${start || 1}-${Math.min(end || lines, lines)} of ${path} ${times - 1} times and the file has not changed. Reading is closed for these lines until you change a file. Your next call must change something: edit_file with text from the result you already have, write_file, or a script run with run_command. If a script failed, fix the script from its error message. If you do not know how to go on, say what is unclear in plain text.`;
+}
+
+// Results that hold no text of the file.
+const STUB = /^(?:Not run: you have read|You already ran this exact call|Cancelled|Error|\[Earlier result of|\[Same as a later result)/;
+
+// Take earlier copies of the same read out of a conversation: a row of identical turns is the
+// strongest hint to make one more. Only turns that did nothing but read `path`; the last copy of
+// each call stays, and with it its result. Returns the new messages, or null when none go.
+function collapse(messages, readPathOf) {
+  const sig = (m) => (m.role === 'assistant' && m.tool_calls?.length && !String(m.content || '').trim() && m.tool_calls.every((tc) => readPathOf(tc)) ? m.tool_calls.map((tc) => `${tc.function.name} ${tc.function.arguments}`).join('\n') : null);
+  const last = new Map();
+  const ran = new Map(); // tool_call_id -> its result was a real one
+  for (const m of messages) if (m.role === 'tool') ran.set(m.tool_call_id, !STUB.test(String(m.content || '')));
+  const real = (m) => m.tool_calls.every((tc) => ran.get(tc.id) !== false);
+  messages.forEach((m, i) => { const k = sig(m); if (k && (real(m) || !last.has(k))) last.set(k, i); });
+  const gone = new Set();
+  messages.forEach((m, i) => { const k = sig(m); if (k && last.get(k) !== i) for (const tc of m.tool_calls) gone.add(tc.id); });
+  if (!gone.size) return null;
+  return messages.filter((m) => !(m.role === 'tool' && gone.has(m.tool_call_id)) && !(m.role === 'assistant' && m.tool_calls?.length && m.tool_calls.every((tc) => gone.has(tc.id))));
+}
+const unstickText = (path) => `You were reading ${path} in circles, so the repeated reads were taken out of this conversation. What you read is still above, once. Decide now what the next change is, make it with one tool call, and check it afterwards by running it, not by reading the file again.`;
+
+const RereadsExports = { ease, REFUSE, next, refusal, collapse, unstickText, WARN, commandRead, note, worked, notice };
 if (typeof module !== 'undefined' && module.exports) module.exports = RereadsExports;
 if (typeof window !== 'undefined') window.Rereads = RereadsExports;
 })();
