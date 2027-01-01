@@ -157,3 +157,35 @@ test('what a command writes is not in the log, and the user\'s words have anothe
   assert.ok(!/purple/.test(heard.join()) && heard[0].includes('14 characters'));
   assert.match(c.log[0].text, /purple/, 'the conversation keeps its own');
 });
+
+test('a prune waits until it is worth reading the prompt again', () => {
+  const TB = require('../src/renderer/toolbudget.js');
+  // The field report: 32,000-token window, 147 to 3,847 tokens saved, about 20,000 read again each time.
+  for (const saved of [147, 990, 1738, 2742, 3800]) assert.ok(!TB.worthIt(saved * 3.5, 32000), String(saved));
+  assert.ok(TB.worthIt(4000 * 3.5, 32000));
+  assert.ok(TB.worthIt(500 * 3.5, 32000, { nearlyFull: true }));
+});
+
+test('the fifth read of the same lines is refused, and the row of copies leaves the conversation', () => {
+  const w = { files: {} };
+  const read = { path: 'a.html', start: 256, end: 262, lines: 453, print: 'x' };
+  for (let i = 1; i < 5; i++) { assert.strictEqual(R.next(w, read), i); assert.ok(R.next(w, read) < R.REFUSE); R.note(w, read); }
+  assert.strictEqual(R.next(w, read), R.REFUSE);
+  assert.strictEqual(R.next(w, { ...read, print: 'changed' }), 1);
+  assert.match(R.refusal({ ...read, times: 5 }), /^Not run: you have read lines 256-262 of a\.html 4 times/);
+  const call = (id, args) => ({ role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'read_file', arguments: args } }] });
+  const res = (id, content) => ({ role: 'tool', tool_call_id: id, content });
+  const h = [{ role: 'user', content: 'go' }, call('1', 'A'), res('1', 'text A'), call('2', 'B'), res('2', 'text B'), { role: 'user', content: '<system-reminder>x</system-reminder>' }, call('3', 'B'), res('3', 'text B'), call('4', 'B'), res('4', R.refusal({ ...read, times: 5 })),
+    { ...call('5', 'B'), content: 'I will look once more.' }, res('5', 'text B')];
+  const kept = R.collapse(h, () => 'a.html');
+  assert.deepStrictEqual(kept.filter((m) => m.role === 'tool').map((m) => m.tool_call_id), ['1', '3', '5'], 'one real copy of each, and turns that say something');
+  for (const m of kept) for (const tc of m.tool_calls || []) assert.ok(kept.some((x) => x.tool_call_id === tc.id));
+  assert.strictEqual(kept.filter((m) => m.role === 'user').length, 2);
+  assert.strictEqual(R.collapse(h.slice(0, 5), () => 'a.html'), null);
+  assert.strictEqual(R.collapse(h, () => null), null, 'other calls stay');
+});
+
+test('the log shortens long texts only, not the code between two short ones', () => {
+  const c = "powershell -Command \"$c=[System.IO.File]::ReadAllLines('NemoChunk.html'); $out=@(); for($i=255;$i -lt 262;$i++){ $out += ('{0}: {1}' -f ($i+1), $c[$i]) }\"";
+  assert.strictEqual(D.briefCommand(c), c);
+});

@@ -137,7 +137,7 @@ function render({ conv, settings, appInfo, nodeHealth, mcp, systemPrompt }) {
     const first = nl < 0 ? all : all.slice(0, nl);
     const rest = nl < 0 ? '' : ` […${all.length - nl} more characters]`;
     const m = /^((?:powershell|pwsh|cmd|bash|sh)(?:\.exe)?\b[^"']*?)"([^]*)"\s*$/i.exec(first);
-    const short = (s) => s.replace(/(\\?["'])((?:(?!\1)[^]){41,})\1/g, (_x, q, t) => `${q}[${t.length} characters]${q}`);
+    const short = (s) => s.replace(/(\\?["'])((?:(?!\1)[^])*)\1/g, (x, q, t) => (t.length > 40 ? `${q}[${t.length} characters]${q}` : x)); // every text in turn: what stands between two of them is code
     return (m ? `${m[1]}"${short(m[2].replace(/\\"/g, '"')).replace(/@["'][^]*$/, '@[text]')}"` : short(first)) + rest;
   }
   return { LOG_CAP, add, setSink, briefCommand, redactSettings, render };

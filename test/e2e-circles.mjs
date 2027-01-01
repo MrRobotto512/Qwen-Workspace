@@ -1,0 +1,103 @@
+// Reading in circles (v0.79), after a shared log: Qwen read lines 256-262 of a page 43 times with
+// PowerShell, was told each time, and went on. In the real app, told it runs on Windows, with a
+// scripted model that repeats itself:
+//  1. the fifth read is not run, the copies leave the conversation, the next steps are freer, and
+//     a model that then makes the change finishes the task;
+//  2. one that never stops is stopped after a few refusals, with a message that says where;
+//  3. a long conversation is not shortened for a small gain.
+// Run under a display: xvfb-run -a npm run test:e2e:circles
+import { electron } from './launch.mjs';
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const fail = (msg) => {
+  console.error(`CIRCLES SMOKE FAIL: ${msg}`);
+  if (process.env.GITHUB_ACTIONS) console.log(`::error title=CIRCLES smoke::${String(msg).replace(/\n/g, ' ').slice(0, 800)}`);
+  process.exitCode = 1;
+};
+const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-circles-'));
+const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-psbin-'));
+fs.writeFileSync(path.join(bin, 'powershell'), '#!/bin/sh\necho "256: const a = 1;"\n', { mode: 0o755 });
+const reset = () => fs.writeFileSync(path.join(ws, 'page.html'), Array.from({ length: 453 }, (_, i) => `<p>line ${i + 1}</p>`).join('\n'));
+const look = ['run_command', { command: "powershell -Command \"$c=[System.IO.File]::ReadAllLines('page.html'); for($i=255;$i -lt 262;$i++){ $c[$i] }\"" }];
+const edit = ['edit_file', { path: 'page.html', old_text: '<p>line 256</p>', new_text: '<p>// MODULES:BEGIN</p>' }];
+const seen = [];
+let mode = '';
+let prompts = 1000;
+const server = http.createServer((req, res) => {
+  const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (req.url === '/api/version') return json({ version: '0.40.26' });
+  if (req.url === '/api/tags') return json({ models: [{ name: 'mock:7b', size: 1e9 }] });
+  if (req.url === '/api/ps') return json({ models: [] });
+  let body = '';
+  req.on('data', (d) => (body += d));
+  req.on('end', () => {
+    if (req.url !== '/api/chat') return json({});
+    const b = JSON.parse(body);
+    const last = String(b.messages.at(-1).content || '');
+    seen.push({ last, temperature: b.options.temperature, looks: b.messages.filter((m) => m.tool_calls).length });
+    let call = look;
+    if (mode === 'learns' && seen.some((s) => /reading page\.html in circles/.test(s.last))) call = seen.some((s) => s.edited) ? null : edit;
+    if (call === edit) seen.at(-1).edited = true;
+    if (mode === 'long') call = seen.length <= 6 ? ['read_file', { path: 'page.html', start_line: seen.length * 50, end_line: seen.length * 50 + 45 }] : null;
+    const m = call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'The marker is in.' };
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+    res.end(`${JSON.stringify({ message: m, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: prompts, eval_count: 5 })}\n`);
+  });
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', PATH: `${bin}:${process.env.PATH}` } });
+const win = await app.firstWindow();
+const errors = [];
+win.on('pageerror', (e) => errors.push(String(e)));
+win.on('dialog', (d) => d.accept().catch(() => {}));
+const run = async (m) => {
+  mode = m;
+  seen.length = 0;
+  reset();
+  await win.evaluate(() => { newChat(); document.querySelector('#prompt').value = 'put the marker in'; document.querySelector('#btn-send').onclick(); });
+  await win.waitForFunction(() => state.conv?.display.length > 1 && !state.conv.busy, null, { timeout: 40_000 }).catch(() => fail(`${m}: still running after ${seen.length} steps`));
+  return win.evaluate(() => ({ status: state.conv.status, errors: state.conv.display.filter((d) => d.t === 'error').map((d) => d.text), log: state.conv.log.filter((e) => e.kind === 'notice').map((e) => e.text) }));
+};
+try {
+  await win.waitForFunction(() => document.querySelector('#btn-settings')?.onclick && document.querySelector('#model-name')?.textContent, null, { timeout: 25_000 });
+  reset();
+  await win.evaluate(async ({ b, dir }) => {
+    state.appInfo = { ...(state.appInfo || {}), platform: 'win32' };
+    state.settings = await api.setSettings({ provider: 'ollama', baseUrl: `${b}/v1`, model: 'mock:7b', modelPicked: true, contextLength: 32000, temperature: 0.2, agentMode: true, approvalMode: 'auto', planFirst: false, heavy: { enabled: false }, ollamaNodes: [], reviewPass: false, testBeforeDone: false, skillWriter: false, lessonsEnabled: false, checksGate: false });
+    await openWorkspace(dir);
+  }, { b: `http://127.0.0.1:${server.address().port}`, dir: ws });
+
+  // 1. a model that can be helped
+  const ok = await run('learns');
+  const at = seen.findIndex((s) => /in circles/.test(s.last));
+  if (at !== 5) fail(`helped at request ${at + 1}, not after the fifth read`);
+  else if (seen[at].looks !== 1 || seen[at].temperature !== 0.8 || seen[at - 1].temperature !== 0.2) fail(`the request after it: ${JSON.stringify({ ...seen[at], last: '' })}`);
+  if (!/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8')) || ok.status !== 'done' || ok.errors.length) fail(`the task did not finish: ${JSON.stringify(ok)}`);
+
+  // 2. one that cannot
+  const bad = await run('never stops');
+  if (seen.length > 9) fail(`it took ${seen.length} steps to stop it`);
+  if (!/kept reading the same part of page\.html without changing anything.*exact next change/.test(bad.errors.join())) fail(`the message: ${JSON.stringify(bad)}`);
+
+  // 3. 70% full, little to gain: nothing is shortened
+  prompts = 22_500;
+  const long = await run('long');
+  if (long.log.some((t) => /shortened/.test(t))) fail(`shortened for a small gain: ${long.log.join(' | ')}`);
+} catch (e) {
+  fail(String(e).split('\n').slice(0, 3).join(' '));
+} finally {
+  if (errors.length) fail(`renderer errors: ${errors.join(' || ').slice(0, 500)}`);
+  const watchdog = setTimeout(() => process.exit(process.exitCode || 0), 20_000);
+  watchdog.unref();
+  await app.close().catch(() => {});
+  clearTimeout(watchdog);
+  server.closeAllConnections?.();
+  server.close();
+  fs.rmSync(ws, { recursive: true, force: true });
+  fs.rmSync(bin, { recursive: true, force: true });
+}
+if (process.exitCode) process.exit(process.exitCode);
+console.log('circles smoke ok: the fifth read was not run and the copies left the conversation, the change was made then, a model that never stops was stopped with a reason, and a small gain shortened nothing');

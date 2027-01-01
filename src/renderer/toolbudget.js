@@ -50,6 +50,12 @@ const KEEP_RESULT = 600; // results this short are kept as they are
 // since then, so most steps change nothing behind the newest message.
 const PRUNE_TAIL = 0.15;
 const PRUNE_STEP = 0.15;
+// A prune makes the model server read the prompt again, all of it with Qwen3.5 and newer, which
+// cannot go back to a point in the middle. A field report (v0.78): one old result shortened per
+// step, 150 to 3,800 tokens saved and 20,000 read again, 23 seconds each time. So a prune has
+// to be worth it: at least this share of the window, unless the window is nearly full.
+const PRUNE_MIN = 0.12;
+const worthIt = (savedChars, window, { nearlyFull = false } = {}) => nearlyFull || savedChars / 3.5 >= Number(window) * PRUNE_MIN;
 // Whether to prune now: past PRUNE_AT, and (after a first prune) grown PRUNE_STEP of the window
 // since the size the last prune left. `mark` is { tokens, window } from that prune (or a number
 // of tokens, or 0 before any prune). A mark from another window, or above the current size
@@ -153,7 +159,7 @@ function pruneHistory(messages, keepFrom) {
   return { messages: out, pruned, saved };
 }
 
-const ToolBudgetExports = { budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

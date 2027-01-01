@@ -2574,6 +2574,9 @@ async function runConversationInner(c) {
   let testNudges = 0; // times this run we asked for a test of changed code before finishing (testgate.js)
   c.untested = {}; // code files changed this run and not run since: path -> true
   c.rereads = { files: {} };
+  c.circling = 0;
+  c.freerSteps = 0;
+  c.unstuckAt = null;
   c.runBefore = new Map(); // files changed this run as it found them: path -> text, null when new
   let guardNudged = false; // checks weakened by this run: sent back once (testguard.js)
   c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
@@ -2727,7 +2730,7 @@ async function runConversationInner(c) {
     // First the cheap pass (toolbudget.js, from Hermes Agent): old tool results outside the recent
     // part become one line each, with no model call; only if that is not enough, summarize.
     let cuNow = cu;
-    if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT) && pruneOldResults(c, cu.window)) cuNow = contextUse(c);
+    if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT) && pruneOldResults(c, cu.window, cu.tokens)) cuNow = contextUse(c);
     if (cuNow.tokens >= cuNow.window * COMPACT_AT && cuNow.tokens - fixed > cuNow.window * 0.15) await compactConversation(c);
     if (c.stopRequested) return false;
     // An Escalate click (on a message, or from the big-plan card) runs the next step on the planner.
@@ -3029,7 +3032,7 @@ async function runConversationInner(c) {
         // The window just shrank: a long conversation must fit it before this request goes out
         // (Ollama would cut the prompt silently), so prune, then summarize if still too big.
         const cuFit = contextUse(c);
-        if (cuFit.tokens >= cuFit.window * ToolBudget.PRUNE_AT) pruneOldResults(c, cuFit.window); // the window just shrank: prune now
+        if (cuFit.tokens >= cuFit.window * ToolBudget.PRUNE_AT) pruneOldResults(c, cuFit.window, cuFit.tokens); // the window just shrank: prune now
         const cuNow2 = contextUse(c);
         if (cuNow2.tokens >= cuNow2.window * COMPACT_AT) await compactConversation(c);
         Reminders.unstamp(c.history); // what pruning or summarizing just removed is said again
@@ -3081,10 +3084,12 @@ async function runConversationInner(c) {
       const startPrint = CacheKeep.fingerprint(`${reqMessages[0]?.content || ''}|${useTools ? JSON.stringify(toolsFor(c).map((t) => t.function.name)) : ''}`);
       if (c.lastStartPrint && c.lastStartPrint !== startPrint) DebugLog.add(c, 'notice', { text: 'the prompt start (instructions or tool list) changed since the last step: the model server reads the whole prompt again' });
       c.lastStartPrint = startPrint;
+      const freer = c.freerSteps > 0 && (override?.provider || state.settings.provider) === 'ollama';
+      if (freer) c.freerSteps--;
       const send = () => api.chatStream(id, {
         messages: reqMessages,
         tools: stepTools(),
-        override: override || undefined
+        override: freer ? { ...(override || {}), temperature: Math.max(0.8, Number(state.settings.temperature) || 0) } : override || undefined
       });
       res = await send();
       // One more try after a moment: a dropped connection should not cost the task its planner.
@@ -3764,7 +3769,22 @@ async function runConversationInner(c) {
     StepBudget.record(budget, { fresh: stepFresh, change: stepChange });
     stepRecorded = true;
     // Nudge the model back on track before it burns through the whole budget.
-    if (stall === STALL_LIMIT) {
+    // Reading in circles: helped once, then a stronger model if there is one, then stopped. (A
+    // field report: told 43 times over eight minutes, it went on to the step limit.)
+    if (c.circling === 1 && c.unstuckAt !== step) {
+      c.unstuckAt = step;
+      unstick(c, c.circlingPath);
+    } else if (c.circling === 2) escalate('Qwen keeps reading the same lines');
+    if (c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4) || stall >= STALL_LIMIT * 3) {
+      const text = c.circling >= 4
+        ? `Qwen kept reading the same part of ${c.circlingPath} without changing anything, so the task was stopped to save your time. Tell it the exact next change, for example which script to fix or what to insert where.`
+        : 'Qwen took many steps without getting anywhere, so the task was stopped. Tell it the exact next change.';
+      DebugLog.add(c, 'notice', { text: `stopped: ${c.circling >= 4 ? 'reading in circles' : `${stall} steps without progress`}` });
+      c.circling = 0;
+      addStopNotice(c, budget, text);
+      return true;
+    }
+    if (stall && stall % STALL_LIMIT === 0) {
       c.history.push({ role: 'user', content: '<system-reminder>\nYou have repeated steps without making progress. Stop exploring. Either make the next concrete change for the current plan item, or, if you are blocked or the task is done, reply to the user in plain text (no tool call) — ask a question with ask_user if you need a decision.\n</system-reminder>' });
       escalate('Qwen seems stuck');
     }
@@ -3865,6 +3885,20 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   if (callPath && name === 'read_file') (seen.readsByPath ||= new Map()).set(callPath, [...(seen.readsByPath?.get(callPath) || []), sig]);
   const t0 = Date.now();
+  // The same lines of an unchanged file once too often: not run (rereads.js).
+  const read = await readNow(call);
+  if (read) {
+    const watch = (c.rereads ||= { files: {} });
+    const times = Rereads.next(watch, read);
+    if (times >= Rereads.REFUSE) {
+      Rereads.note(watch, read);
+      c.circling = (c.circling || 0) + 1;
+      c.circlingPath = read.path;
+      row.setBody(`(not run — read ${times - 1} times already, and the file has not changed)`);
+      DebugLog.add(c, 'tool', { name, meta: `refused: read number ${times}`, failed: true });
+      return { result: Rereads.refusal({ ...read, times }), meta: 'read too often', failed: true, progress: false };
+    }
+  }
   c.lastWrite = null;
   const out = await executeTool(c, call, row);
   const write = c.lastWrite;
@@ -3887,7 +3921,10 @@ async function runOrSkip(c, call, row, seen, step) {
     out.progress = false;
     DebugLog.add(c, 'notice', { text: `loop: the same ${cycle.period} calls (${cycle.names.join(', ')}) repeated ${cycle.laps} times with the same results` });
   }
-  await watchRereads(c, name, call, out, write); // after the cycle check: its growing number would hide a cycle
+  await watchRereads(c, out, read, write); // after the cycle check: its growing number would hide a cycle
+  // The same command with the same output three times running is no progress either.
+  const same = c.callCycle.slice(-3);
+  if (name === 'run_command' && same.length === 3 && same.every((x) => x.sig === same[0].sig && x.res === same[0].res)) out.progress = false;
   // The first touch of a subfolder shows its own AGENTS.md / CLAUDE.md / QWEN.md (folderhints.js).
   if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments);
   // An edit that left a syntax error was written all the same: its callers are told now or never.
@@ -3897,25 +3934,46 @@ async function runOrSkip(c, call, row, seen, step) {
 
 // The same lines of a file read over and over with nothing changed in between (rereads.js, v0.78):
 // named to the model, and no longer counted as progress.
-async function watchRereads(c, name, call, out, write) {
+async function watchRereads(c, out, read, write) {
   const watch = (c.rereads ||= { files: {} });
-  if (out.failed || out.rejected) return;
-  const args = safeArgs(call);
-  if (write) return Rereads.worked(watch, write.path);
-  let read = null;
-  if (name === 'read_file') read = { path: normPath(args.path || ''), start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) || null };
-  else if (name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform })) read = Rereads.commandRead(args.command);
-  if (!read?.path) return;
-  read.path = normPath(read.path);
-  const text = await api.read(read.path).catch(() => null);
-  if (text == null) return;
-  const lines = text.split('\n').length;
-  if (name === 'read_file') read.end = Math.min(lines, read.end || read.start + READ_PAGE - 1, read.start + READ_PAGE * 2 - 1); // what it really shows
-  const times = Rereads.note(watch, { ...read, lines, print: LoopGuard.fingerprint(text) });
+  if (write) {
+    c.circling = 0;
+    return Rereads.worked(watch, write.path);
+  }
+  if (!read || out.failed || out.rejected) return;
+  const times = Rereads.note(watch, read);
   if (times < Rereads.WARN) return;
   out.progress = false;
-  out.result += Rereads.notice({ ...read, lines, times, tokens: Math.round(text.length / 3.5), window: windowOf(c) });
-  DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || lines}, number ${times}, not changed` });
+  out.result += Rereads.notice({ ...read, times, window: windowOf(c) });
+  DebugLog.add(c, 'notice', { text: `read again: ${read.path} ${read.start}-${read.end || read.lines}, number ${times}, not changed` });
+}
+// The file and lines a call would read, by read_file or a command that only reads; else null.
+const readOfCall = (call) => {
+  const args = safeArgs(call);
+  const read = call.function.name === 'read_file' ? { path: args.path || '', start: parseInt(args.start_line, 10) || 1, end: parseInt(args.end_line, 10) || null }
+    : call.function.name === 'run_command' && !commandNeedsApproval('ask', String(args.command || ''), [], { platform: state.appInfo?.platform }) ? Rereads.commandRead(args.command) : null;
+  return read?.path ? { ...read, path: normPath(read.path) } : null;
+};
+async function readNow(call) {
+  const read = readOfCall(call);
+  const text = read && (await api.read(read.path).catch(() => null));
+  if (text == null) return null;
+  const lines = text.split('\n').length;
+  if (call.function.name === 'read_file') read.end = Math.min(lines, read.end || read.start + READ_PAGE - 1, read.start + READ_PAGE * 2 - 1); // what it really shows
+  return { ...read, lines, print: LoopGuard.fingerprint(text), tokens: Math.round(text.length / 3.5) };
+}
+// The model keeps reading the same lines although it was told: take the row of copies out of the
+// conversation, say what comes next, and let it choose its words more freely for a few steps.
+function unstick(c, path) {
+  const kept = Rereads.collapse(c.history, (tc) => readOfCall(tc)?.path === path);
+  if (kept) {
+    c.history.splice(0, c.history.length, ...kept);
+    c.usageAt = Number.MAX_SAFE_INTEGER;
+    c.pruneMark = 0;
+  }
+  c.history.push({ role: 'user', content: `<system-reminder>\n${Rereads.unstickText(path)}\n</system-reminder>` });
+  c.freerSteps = 3;
+  DebugLog.add(c, 'notice', { text: `reading in circles: ${path} — ${kept ? 'repeated reads taken out of the conversation' : 'told to change something'}` });
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real
@@ -4088,8 +4146,7 @@ function commandOf(call) {
   return cmd.trim();
 }
 
-function addStopNotice(c, budget) {
-  const text = StepBudget.stopText(budget);
+function addStopNotice(c, budget, text = StepBudget.stopText(budget)) {
   const node = el('div', { class: 'msg error stop-notice' }, iconEl('alert'),
     el('div', {},
       el('div', { text }),
@@ -4119,7 +4176,7 @@ function recentStart(h, size, share = KEEP_TAIL) {
 // Shorten old tool results in place, everything before the newest PRUNE_TAIL of the window at
 // once (see ToolBudget.shouldPrune). True when anything changed. Remembers the size it left, so
 // the next prune waits for real growth instead of rewriting a little more every step.
-function pruneOldResults(c, size) {
+function pruneOldResults(c, size, tokens) {
   // The newest turn always stays whole: a result the model has not read yet is never shortened,
   // however large it is (the deep cut alone could reach past it).
   let lastTurn = c.history.length;
@@ -4131,17 +4188,19 @@ function pruneOldResults(c, size) {
   }
   const from = Math.min(recentStart(c.history, size, ToolBudget.PRUNE_TAIL), lastTurn);
   const p = ToolBudget.pruneHistory(c.history, from);
-  if (!p.pruned) {
-    // Nothing left to shorten: wait for growth before looking again (a search that finds
+  // (`tokens` as measured, tools included: an estimate after the prune left them out, so the next
+  // one always looked due.)
+  if (!p.pruned || !ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT })) {
+    // Nothing worth shortening: wait for growth before looking again (a search that finds
     // nothing changes nothing, but it should not run every step either).
-    c.pruneMark = { tokens: contextUse(c).tokens, window: size };
+    c.pruneMark = { tokens, window: size };
     return false;
   }
   c.history.splice(0, c.history.length, ...p.messages);
   c.resultsGone = true; // read-only calls may run again (runOrSkip)
   Reminders.dropBefore(c.history, from);
   c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
-  c.pruneMark = { tokens: contextUse(c).tokens, window: size };
+  c.pruneMark = { tokens: Math.max(1, tokens - Math.round(p.saved / 3.5)), window: size };
   DebugLog.add(c, 'notice', { text: `shortened ${p.pruned} old tool result${p.pruned === 1 ? '' : 's'} (~${Math.round(p.saved / 3.5).toLocaleString()} tokens) instead of summarizing` });
   saveConv(c);
   return true;
