@@ -91,6 +91,8 @@ const speed = (mbs) => (mbs == null ? '–' : mbs >= 1000 ? `${(mbs / 1000).toFi
 
 const push = (list, v) => { list.push(v); if (list.length > KEEP) list.splice(0, list.length - KEEP); return list; };
 const kilo = (n) => (n >= 10000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(Math.round(n)));
+// How many of n go in a row of at most `most`, so that the rows are as even as can be.
+const perRow = (n, most) => Math.ceil(n / Math.max(1, Math.ceil(n / most))) || 1;
 const gb = (mb) => (mb / 1024).toFixed(1);
 function span(ms) {
   const s = Math.round(ms / 1000);
@@ -103,7 +105,7 @@ function points(list, max) {
   return list.map((v, i) => `${(100 - (list.length - 1 - i) * (100 / (KEEP - 1))).toFixed(1)},${(23 - Math.min(1, Math.max(0, v / top)) * 22).toFixed(1)}`).join(' ');
 }
 
-const MonitorExports = { KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
+const MonitorExports = { perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
@@ -146,18 +148,17 @@ function cardPanel(g, i) {
   return panel(shortCard(g.name), '',
     reading('Load', `${g.util}%`, chart(h.util, 100)),
     reading('Memory', `${gb(g.usedMB)} of ${gb(g.totalMB)} GB`, bar(g.usedMB / Math.max(1, g.totalMB))),
-    g.temp ? reading('Temperature', `${g.temp} °C`, chart(h.temp, 100), g.temp >= 85 ? 'hot' : '') : null,
+    g.temp ? reading('Temperature', `${Math.round(g.temp)} °C`, chart(h.temp, 100), g.temp >= 85 ? 'hot' : '') : null,
     g.watts ? reading('Power', `${Math.round(g.watts)}${g.limitW ? ` of ${Math.round(g.limitW)}` : ''} W`, chart(h.watts, g.limitW || undefined)) : null,
     g.pcieGen ? reading('PCIe', `Gen ${g.pcieGen} x${g.pcieWidth}`) : null,
     g.pcieGen && g.toCard != null ? reading('', `to card ${speed(g.toCard)}`, chart(h.link), 'small') : null,
     g.pcieGen && g.toCard != null ? reading('', `from card ${speed(g.fromCard)}`, null, 'small') : null);
 }
-// Every thread of the processor as a small upright bar.
-const coreBars = (cores) => el('div', { class: 'mon-cores', },
+// Every thread of the processor as a small upright bar, in rows of the same length.
+const coreBars = (cores) => el('div', { class: 'mon-cores', style: `--wide:${perRow(cores.length, 24)};--narrow:${perRow(cores.length, 12)}` },
   ...cores.map((v, i) => el('div', { class: 'mon-core', title: `Thread ${i + 1}: ${v}%` }, el('div', { class: `mon-corefill${v >= 90 ? ' full' : ''}`, style: `height:${Math.max(3, v)}%` }), el('span', { text: String(v) }))));
 function cpuPanel(h) {
   const p = panel('Processor', `${h.threads} threads`, reading('All', `${h.cpuPct}%`, chart(hist.cpu, 100)), coreBars(h.cores || []));
-  if (h.threads > 16) p.classList.add('wide');
   return p;
 }
 
@@ -220,13 +221,14 @@ function draw() {
     tile('Context', `${kilo(ctx.tokens)} of ${kilo(ctx.window)}`, `${Math.round((ctx.tokens / ctx.window) * 100)}% used`, bar(ctx.tokens / ctx.window, true))
   ];
   const panels = remote || !hw ? [] : [
-    ...hw.cards.map(cardPanel),
+    hw.cards.length ? el('div', { class: 'mon-cards' }, ...hw.cards.map(cardPanel)) : null,
     cpuPanel(hw),
-    panel('Memory and disks', '',
+    panel('Memory and disks', '', el('div', { class: 'mon-lines' }, ...[
       reading('Memory', `${hw.ramUsedGB.toFixed(1)} of ${hw.ramGB.toFixed(0)} GB`, bar(hw.ramUsedGB / hw.ramGB, true)),
       hw.disk ? reading('Disk read', speed(hw.disk.read), chart(hist.diskR)) : null,
-      hw.disk ? reading('Disk write', speed(hw.disk.write), chart(hist.diskW)) : null)
-  ];
+      hw.disk ? reading('Disk write', speed(hw.disk.write), chart(hist.diskW)) : null
+    ].filter(Boolean)))
+  ].filter(Boolean);
   const seg = (k, label) => (split[k] / total > 0.005 ? el('div', { class: `mon-seg ${k}`, style: `flex:${split[k]}`, title: `${label}: ${span(split[k])}` }) : null);
   const key = (k, label) => (split[k] / total > 0.005 ? el('span', { class: 'mon-key' }, el('i', { class: k }), `${label} ${span(split[k])} (${Math.round((split[k] / total) * 100)}%)`) : null);
   const kids = c.subagents || [];

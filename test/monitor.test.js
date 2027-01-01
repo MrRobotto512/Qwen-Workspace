@@ -229,3 +229,8 @@ test('hardware figures: cards with and without power and link, and every process
   assert.deepStrictEqual(H.threadLoad([th(100, 0), th(100, 0)], [th(125, 75), th(200, 0)]), [75, 0]);
   assert.deepStrictEqual(H.threadLoad(null, [th(1, 1)]), [0]);
 });
+
+test('thread bars stand in even rows', () => {
+  assert.deepStrictEqual([4, 12, 16, 24, 32, 64, 0].map((n) => M.perRow(n, 24)), [4, 12, 16, 24, 16, 22, 1]);
+  assert.deepStrictEqual([12, 16, 24, 32].map((n) => M.perRow(n, 12)), [12, 8, 12, 11]);
+});
