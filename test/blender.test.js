@@ -58,3 +58,18 @@ test('a script asks when it writes outside the project or drops the scene', () =
   assert.ok(B.asksWhy(free[1], ''), 'no project open');
   assert.ok(B.isBlenderTool('blender', 'look') && !B.isBlenderTool('blender', 'render_cloud') && !B.isBlenderTool('gimp', 'look'));
 });
+
+test('a tool server finds a program that was installed after the app started', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'qw-path-'));
+  fs.writeFileSync(path.join(dir, 'newtool'), `#!/bin/sh\nexec '${process.execPath}' -e "let b='';process.stdin.on('data',(d)=>{b+=d;let i;while((i=b.indexOf('\\n'))>=0){const m=JSON.parse(b.slice(0,i));b=b.slice(i+1);if(m.id===undefined)continue;const r=m.method==='initialize'?{protocolVersion:m.params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'x',version:'1'}}:{tools:[{name:'hi',inputSchema:{type:'object'}}]};process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:m.id,result:r})+'\\n')}})"\n`, { mode: 0o755 });
+  const mcp = require('../src/mcp.js');
+  const cfg = { name: 'New', command: 'newtool', args: [] };
+  assert.strictEqual((await mcp.connectOne(cfg)).status, 'error');
+  mcp.setPath(() => `${dir}${path.delimiter}${process.env.PATH}`);
+  assert.strictEqual((await mcp.connectOne(cfg)).status, 'ready');
+  await mcp.disconnectOne('new');
+  mcp.setPath(() => '');
+  fs.rmSync(dir, { recursive: true });
+});

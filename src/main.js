@@ -263,6 +263,7 @@ app.whenReady().then(() => {
   log('app', `started · ${aboutThisPc()}`);
   createWindow();
   mcp.setOnChange(() => mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.send('mcp:changed', mcp.describe()));
+  mcp.setPath(() => { const e = commandEnv(); return e[Object.keys(e).find((k) => k.toUpperCase() === 'PATH')] || ''; });
   mcp.connectAll(loadSettings().mcpServers).catch(() => {});
   gitAvailable().then((ok) => ok && ensureGitLongPaths()).catch(() => {});
   syncRemote();
@@ -787,7 +788,7 @@ function runQuiet(cmd, args, timeoutMs = 20_000) {
     let out = '';
     let child;
     try {
-      child = spawn(cmd, args, { windowsHide: true });
+      child = spawn(cmd, args, { windowsHide: true, env: commandEnv() }); // finds what was installed meanwhile
     } catch (e) {
       return resolve({ code: -1, out: e.message });
     }
