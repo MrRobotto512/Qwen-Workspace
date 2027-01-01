@@ -1566,13 +1566,27 @@ async function runSubagents(parent, tasks) {
     }
     for (const [p, chg] of ch.changes) {
       if (!parent.changes.has(p)) parent.changes.set(p, chg);
+      if (parent.runBefore && !parent.runBefore.has(p)) parent.runBefore.set(p, chg.original);
       if (parent.taskBefore) {
         if (!parent.taskBefore.has(p)) parent.taskBefore.set(p, chg.original);
         parent.taskWrote.set(p, chg.deleted ? null : await api.read(p).catch(() => null));
       }
     }
     const last = [...ch.history].reverse().find((m) => m.role === 'assistant' && String(m.content || '').trim());
-    return { task: tasks[i].task, node: targets[i].label, tier: targets[i].tier, note: targets[i].note, status: ch.status, summary: stripThink(last?.content || ''), files: [...ch.changes.keys()] };
+    // (A command may have changed files too, which is not seen here: then nothing is said.)
+    const ranCommand = ch.history.some((m) => m.tool_calls?.some((tc) => tc.function.name === 'run_program' || (tc.function.name === 'run_command' && !isReadOnlyCommand(String(safeArgs(tc).command || '')))));
+    const checkWork = !!targets[i].override?.helper && !(ranCommand && !ch.changes.size);
+    let diff = '';
+    if (checkWork && ch.changes.size) {
+      const list = [];
+      for (const [p, chg] of ch.changes) {
+        const now = chg.deleted ? null : await api.read(p).catch(() => null);
+        const b = ch.broken?.[p];
+        list.push({ path: p, deleted: now === null, diff: now === null ? '' : unifiedDiff(chg.original ?? '', now), broken: b ? `${b.line ? `line ${b.line}: ` : ''}${b.message}` : '' });
+      }
+      diff = Subagents.diffText(list, Math.floor(ToolBudget.budgetFor(windowOf(parent)) / Math.max(2, tasks.length)));
+    }
+    return { task: tasks[i].task, checkWork, diff, node: targets[i].label, tier: targets[i].tier, note: targets[i].note, status: ch.status, summary: stripThink(last?.content || ''), files: [...ch.changes.keys()] };
   };
   const results = new Array(tasks.length);
   try {
@@ -2559,6 +2573,8 @@ async function runConversationInner(c) {
   let autoNudges = 0; // times this run we pushed back on an announce-then-stop reply
   let testNudges = 0; // times this run we asked for a test of changed code before finishing (testgate.js)
   c.untested = {}; // code files changed this run and not run since: path -> true
+  c.runBefore = new Map(); // files changed this run as it found them: path -> text, null when new
+  let guardNudged = false; // checks weakened by this run: sent back once (testguard.js)
   c.changedCode = {}; // every code file changed this run (to tell a test of them from other commands)
   c.failingTest = null; // the last test of changed code, when it failed: { tool, target, summary }
   c.broken = {}; // files changed this run whose last syntax check found an error: path -> { line, message, text }
@@ -3562,6 +3578,18 @@ async function runConversationInner(c) {
         }
         note(`Finished with a failing test: ${c.failingTest.summary}`);
       }
+      // Existing tests and checker settings this run made weaker (testguard.js, v0.77).
+      if (useTools && state.settings.testGuard !== false && c.runBefore?.size) {
+        const found = await weakenedChecks(c);
+        if (found.length && !guardNudged) {
+          guardNudged = true;
+          note(`${found.map((f) => f.path).join(', ')}: a check was made weaker — asking Qwen to fix the code instead.`);
+          DebugLog.add(c, 'notice', { text: `weakened checks: ${found.map((f) => `${f.path}: ${f.what}`).join('; ')}` });
+          c.history.push({ role: 'user', content: `<system-reminder>\n${TestGuard.nudgeText(found)}\n</system-reminder>` });
+          continue;
+        }
+        if (found.length) note(TestGuard.userNote(found));
+      }
       // Which skills shaped this answer (an idea from Strata) — once, at the clean end.
       if (c.skillsUsed?.size) {
         note(`Skills used: ${[...c.skillsUsed].join(', ')}.`);
@@ -3832,7 +3860,9 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   if (callPath && name === 'read_file') (seen.readsByPath ||= new Map()).set(callPath, [...(seen.readsByPath?.get(callPath) || []), sig]);
   const t0 = Date.now();
+  c.lastWrite = null;
   const out = await executeTool(c, call, row);
+  const write = c.lastWrite;
   if (callPath && ['edit_file', 'write_file', 'delete_file', 'move_file'].includes(name)) {
     for (const s of seen.readsByPath?.get(callPath) || []) seen.delete(s);
     seen.readsByPath?.delete(callPath);
@@ -3850,6 +3880,8 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   // The first touch of a subfolder shows its own AGENTS.md / CLAUDE.md / QWEN.md (folderhints.js).
   if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments);
+  // An edit that left a syntax error was written all the same: its callers are told now or never.
+  if (!out.rejected && (!out.failed || (write && out.meta === 'syntax error'))) out.result += await impactFor(c, name, call.function.arguments, write);
   return out;
 }
 
@@ -3888,6 +3920,47 @@ function trackTesting(c, name, call, out) {
     }
     c.untested = {};
   }
+}
+
+// Tests and checker settings that this run left weaker than it found them, unless the user asked.
+function safeArgs(call) {
+  try {
+    return JSON.parse(call.function.arguments || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+async function weakenedChecks(c) {
+  if (TestGuard.userAsked(Honesty.userWords(c.history, { max: 3, clip: 2000 }))) return [];
+  const files = [];
+  for (const [path, before] of c.runBefore) files.push({ path, before, after: await api.read(path).catch(() => null) });
+  return TestGuard.weakenedIn(files);
+}
+
+// Who uses a file, with its first read, and who calls what an edit removed or changed
+// (impact.js, v0.77). Never waited for long: a large project is searched in the background.
+async function impactFor(c, name, argText, write) {
+  if (!state.ws || state.settings.impactHints === false) return '';
+  const search = (pattern) => Promise.race([api.search(pattern, { regex: true, limit: 60 }).catch(() => []), new Promise((r) => setTimeout(() => r([]), 2000))]);
+  if (name === 'read_file') {
+    let p = '';
+    try {
+      p = normPath(JSON.parse(argText || '{}').path || '');
+    } catch {
+      return '';
+    }
+    c.impactSeen ||= new Set();
+    if (!Impact.isCode(p) || c.impactSeen.has(p)) return '';
+    c.impactSeen.add(p);
+    const pattern = Impact.importPattern(p);
+    return pattern ? Impact.usedBy(p, await search(pattern)) : '';
+  }
+  if (!write || !['edit_file', 'write_file'].includes(name)) return '';
+  const changed = Impact.changedFunctions(write.path, write.before, write.after);
+  if (!changed.length) return '';
+  const names = changed.map((f) => f.name);
+  const others = (await search(Impact.callPattern(names))).filter((h) => h.path !== write.path);
+  return Impact.callersText(write.path, changed, [...Impact.ownCalls(write.path, write.after, names), ...others]);
 }
 
 // A subfolder's instruction file, the first time this conversation touches that folder. Text that

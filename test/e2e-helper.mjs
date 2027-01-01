@@ -138,6 +138,7 @@ try {
   if (reloads || loaded.size !== 2) fail(`models were loaded again (${reloads}) or unloaded (${[...loaded.keys()]})`);
   const told = log.filter((l) => !l.sub && l.messages).at(-1)?.messages.filter((m) => m.role === 'tool').at(-1)?.content || '';
   if (!/2 of 2 subtasks finished/.test(told) || !/smaller helper model: check its work/.test(told)) fail(`told the parent: ${told.slice(0, 400)}`);
+  if (!/What it really changed[^]*--- small\.txt\n[^]*\+qwen3:8b/.test(told) || /--- big\.txt/.test(told)) fail(`the helper's changes should be shown, and only its: ${told.slice(0, 900)}`);
   if (fs.readFileSync(path.join(ws, 'small.txt'), 'utf8') !== SMALL || fs.readFileSync(path.join(ws, 'big.txt'), 'utf8') !== BIG) fail('the files are not by the right models');
 
   // 3. it stops loading

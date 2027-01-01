@@ -99,6 +99,26 @@ function childPrompt(t) {
   return t.context ? `${t.task}\n\nContext from the agent that delegated this:\n${t.context}` : t.task;
 }
 
+// The changes of one subtask, cut to `max` characters: whole files first come, first served, the
+// rest named. `changes`: [{ path, diff, deleted, broken }].
+function diffText(changes, max) {
+  const parts = [];
+  let left = Math.max(400, max);
+  const over = [];
+  for (const ch of changes || []) {
+    const head = `--- ${ch.path}${ch.deleted ? ' (deleted)' : ''}${ch.broken ? ` — STILL BROKEN: ${ch.broken}` : ''}`;
+    if (ch.deleted) { parts.push(head); continue; }
+    if (left < 300) { over.push(ch); continue; }
+    let d = String(ch.diff || '').trim();
+    if (d.length > left) d = `${d.slice(0, left).replace(/\n[^\n]*$/, '')}\n[... ${d.length - left > 0 ? 'the rest of this change is not shown: read_file it' : ''}]`;
+    if (/^\(change too large/.test(d)) d = '(largely rewritten: read_file it)'; // that text is for the user's screen
+    left -= d.length;
+    parts.push(`${head}\n${d}`);
+  }
+  if (over.length) parts.push(`[Not shown, read them: ${over.map((ch) => `${ch.path}${ch.broken ? ' (still broken)' : ''}`).join(', ')}]`);
+  return parts.join('\n');
+}
+
 // The tool result: one section per subtask, in the order given.
 function formatResults(results) {
   const parts = results.map((r, i) => {
@@ -107,12 +127,15 @@ function formatResults(results) {
     const files = r.files?.length ? `\nFiles changed: ${r.files.join(', ')}` : '\nNo files changed.';
     let summary = String(r.summary || '').trim() || '(no summary)';
     if (summary.length > SUMMARY_CAP) summary = summary.slice(0, SUMMARY_CAP) + '…';
-    return `${head}\nStatus: ${status}${r.note ? ` (${r.note})` : ''}${files}\n${summary}`;
+    // The helper model's work is shown as it is, not only as it describes it (from superpowers'
+    // task review: a report is a claim, the diff is what happened).
+    const shown = r.diff ? `\n\nWhat it really changed (judge this, not the summary above):\n${r.diff}` : r.checkWork && !r.files?.length ? '\n\nIt changed no file with the edit tools, whatever the summary above says.' : '';
+    return `${head}\nStatus: ${status}${r.note ? ` (${r.note})` : ''}${files}\n${summary}${shown}`;
   });
   const ok = results.filter((r) => r.status === 'done').length;
   return `${ok} of ${results.length} subtasks finished.\n\n${parts.join('\n\n')}`;
 }
 
-const SubagentsExports = { MAX_SUBTASKS, SUBAGENT_INSTRUCTIONS, TIER_ALIASES, normTier, parseTasks, lighterModel, groupByKey, assignNodes, childPrompt, formatResults };
+const SubagentsExports = { MAX_SUBTASKS, SUBAGENT_INSTRUCTIONS, TIER_ALIASES, normTier, parseTasks, lighterModel, groupByKey, assignNodes, childPrompt, diffText, formatResults };
 if (typeof module !== 'undefined' && module.exports) module.exports = SubagentsExports;
 if (typeof window !== 'undefined') window.Subagents = SubagentsExports;

@@ -481,6 +481,9 @@ function recordChange(c, path, before, after) {
     if (!c.taskBefore.has(path)) c.taskBefore.set(path, before);
     c.taskWrote.set(path, after);
   }
+  // What this run found and last wrote (testguard.js, impact.js).
+  if (c.runBefore && !c.runBefore.has(path)) c.runBefore.set(path, before);
+  c.lastWrite = { path, before, after };
   const prev = c.changes.get(path);
   const original = prev ? prev.original : before;
   if ((original !== null && original === after) || (original === null && after === null)) {
