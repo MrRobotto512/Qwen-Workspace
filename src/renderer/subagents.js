@@ -111,6 +111,7 @@ function diffText(changes, max) {
     if (left < 300) { over.push(ch); continue; }
     let d = String(ch.diff || '').trim();
     if (d.length > left) d = `${d.slice(0, left).replace(/\n[^\n]*$/, '')}\n[... ${d.length - left > 0 ? 'the rest of this change is not shown: read_file it' : ''}]`;
+    if (/^\(change too large/.test(d)) d = '(largely rewritten: read_file it)'; // that text is for the user's screen
     left -= d.length;
     parts.push(`${head}\n${d}`);
   }
@@ -128,7 +129,7 @@ function formatResults(results) {
     if (summary.length > SUMMARY_CAP) summary = summary.slice(0, SUMMARY_CAP) + '…';
     // The helper model's work is shown as it is, not only as it describes it (from superpowers'
     // task review: a report is a claim, the diff is what happened).
-    const shown = r.diff ? `\n\nWhat it really changed (judge this, not the summary above):\n${r.diff}` : r.checkWork && !r.files?.length ? '\n\nIt changed no file, whatever the summary above says.' : '';
+    const shown = r.diff ? `\n\nWhat it really changed (judge this, not the summary above):\n${r.diff}` : r.checkWork && !r.files?.length ? '\n\nIt changed no file with the edit tools, whatever the summary above says.' : '';
     return `${head}\nStatus: ${status}${r.note ? ` (${r.note})` : ''}${files}\n${summary}${shown}`;
   });
   const ok = results.filter((r) => r.status === 'done').length;

@@ -14,21 +14,48 @@ const PY = /\.pyw?$/i;
 const isCode = (p) => CODE.test(String(p));
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// A pattern that finds the lines which bring a file in. Null for names that say nothing.
-function importPattern(path) {
+// A pattern that finds the lines which may bring a file in; usedBy() decides. Null for a page
+// (it is opened, not used) and for names that say nothing.
+const stemOf = (path) => {
   const parts = String(path).split('/');
   const stem = parts.pop().replace(/\.[^.]+$/, '');
+  return (stem === 'index' || stem === '__init__') && parts.length ? parts.pop() : stem;
+};
+function importPattern(path) {
+  if (/\.html?$/i.test(path)) return null;
+  const name = stemOf(path);
+  if (name.length < 2) return null;
+  return PY.test(path)
+    ? `^\\s*(from\\s+[\\w.]*\\b${esc(name)}\\b[\\w.]*\\s+import|from\\s+[\\w.]+\\s+import\\s+.*\\b${esc(name)}\\b|import\\s+.*\\b${esc(name)}\\b)`
+    : `(from|import|require|src=|importScripts|Worker)[^\\n]*['"/]${esc(name)}(/index)?(\\.[cm]?[jt]sx?)?(\\?[^'"]*)?['"]`;
+}
+// Does this line really mean `path`? A project can have several utils.js.
+function brings(path, h) {
+  const bare = (p) => p.replace(/\.[cm]?[jt]sx?$|\.pyw?$/i, '').replace(/\/(?:index|__init__)$/, '');
+  const target = bare(path);
   if (PY.test(path)) {
-    const name = stem === '__init__' ? parts.pop() : stem;
-    return name && name.length > 1 ? `^\\s*(from\\s+[\\w.]*\\b${esc(name)}\\b[\\w.]*\\s+import|from\\s+[\\w.]+\\s+import\\s+.*\\b${esc(name)}\\b|import\\s+.*\\b${esc(name)}\\b)` : null;
+    const m = /^\s*(?:from\s+([\w.]+)\s+import\s+(.*)|import\s+(.*))/.exec(h.text);
+    if (!m) return false;
+    const names = m[1] ? [m[1], ...m[2].split(',').map((x) => `${m[1].replace(/\.$/, '')}.${x.trim().split(/\s/)[0]}`)] : m[3].split(',').map((x) => x.trim().split(/\s/)[0]);
+    return names.some((n) => { const q = n.replace(/^\.+/, '').replace(/\./g, '/'); return q && (target === q || target.endsWith(`/${q}`)); });
   }
-  const name = stem === 'index' && parts.length ? parts.pop() : stem;
-  return `(from|import|require|src=|href=|importScripts|Worker)[^\\n]*['"/]${esc(name)}(\\.[a-z]+)?(\\?[^'"]*)?['"]`;
+  const dir = h.path.split('/').slice(0, -1);
+  return [...h.text.matchAll(/['"]([^'"]+)['"]/g)].some(([, spec]) => {
+    const page = /\.html?$/i.test(h.path);
+    const clean = spec.replace(/[?#].*$/, '');
+    if (!/^\.{0,2}\//.test(clean) && !page && !/Worker|importScripts/.test(h.text)) return false; // a package
+    const at = clean.startsWith('/') ? [] : [...dir];
+    for (const part of clean.split('/')) {
+      if (part === '..') at.pop();
+      else if (part && part !== '.') at.push(part);
+    }
+    return bare(at.join('/')) === target;
+  });
 }
 // "Used by src/a.js:3, src/b.js:12 (+2 more)", one line per file; '' when nobody does.
 function usedBy(path, hits) {
   const files = new Map();
-  for (const h of hits || []) if (h.path !== path && isCode(h.path) && !files.has(h.path)) files.set(h.path, h.line);
+  for (const h of hits || []) if (h.path !== path && isCode(h.path) && !files.has(h.path) && brings(path, h)) files.set(h.path, h.line);
   if (!files.size) return '';
   const list = [...files].slice(0, 5).map(([p, l]) => `${p}:${l}`).join(', ');
   return `\n[${path} is used by ${list}${files.size > 5 ? ` (+${files.size - 5} more)` : ''}. Keep what they call working, or change them too.]`;
@@ -62,42 +89,67 @@ const params = (s) => {
   }
   return out.map((x) => x.trim()).filter((x) => x && x !== 'self' && x !== 'cls' && x !== '*' && x !== '/');
 };
-const nameOf = (p) => p.replace(/[=:].*$/s, '').trim();
+const nameOf = (p) => p.replace(/[=:].*$/s, '').replace(/\?\s*$/, '').replace(/^(?:\.\.\.|\*+)/, '').trim();
+const optional = (p) => /=|\?\s*(?::|$)|^\.\.\.|^\*/.test(p);
 
-// Functions an edit removed, or whose callers may no longer fit: parameters renamed, reordered
-// or dropped, or a new one without a default. An added optional one at the end is harmless.
+// Can a call that fitted `a` no longer fit `b`? By position in JavaScript, where another name
+// changes nothing; by name too in Python (keyword arguments).
+function callsMayBreak(a, b, python) {
+  if (b.length < a.length || b.slice(a.length).some((p) => !optional(p))) return true;
+  if (python) return a.some((p, i) => nameOf(b[i]) !== nameOf(p));
+  const now = b.map(nameOf);
+  return a.some((p, i) => p.startsWith('{') !== b[i].startsWith('{') || (!p.startsWith('{') && now[i] !== nameOf(p) && now.includes(nameOf(p))));
+}
+
+// Functions an edit removed, or whose callers may no longer fit.
 function changedFunctions(path, before, after) {
   if (!isCode(path) || before == null || after == null) return [];
   const [was, now] = [functionsOf(path, before), functionsOf(path, after)];
   const out = [];
   for (const [name, sig] of was) {
     if (name.length < 3) continue;
+    const method = PY.test(path) && /^(?:self|cls)\b/.test(sig);
     if (!now.has(name)) {
-      if (!new RegExp(`(?:function\\s*\\*?\\s*|(?:const|let|var|def|class)\\s+)${esc(name)}(?![\\w$])`).test(after)) out.push({ name, gone: true });
+      // Still there in another form: defined twice, imported, assigned, or a method now.
+      const n = esc(name);
+      const kept = new RegExp(`(?:function\\s*\\*?\\s*|(?:const|let|var|def|class)\\s+)${n}(?![\\w$])|(?:^|[^\\w$=!<>])${n}\\s*=(?!=)|\\bimport\\b[^\\n;]*\\b${n}\\b|\\{[^{}\\n]*\\b${n}\\b[^{}\\n]*\\}\\s*=|^\\s*(?:async\\s+|static\\s+)*${n}\\s*\\([^)]*\\)\\s*\\{`, 'm');
+      if (!kept.test(after)) out.push({ name, gone: true, method });
       continue;
     }
     const [a, b] = [params(sig), params(now.get(name))];
-    const same = a.every((p, i) => b[i] !== undefined && nameOf(b[i]) === nameOf(p));
-    if (!same || b.slice(a.length).some((p) => !/[=?]|^\.\.\.|^\*/.test(p))) out.push({ name, from: `${name}(${a.join(', ')})`, to: `${name}(${b.join(', ')})` });
+    if (callsMayBreak(a, b, PY.test(path))) out.push({ name, method, from: `${name}(${a.join(', ')})`, to: `${name}(${b.join(', ')})` });
   }
   return out.slice(0, 5);
 }
 const callPattern = (names) => `(^|[^\\w$])(${names.map(esc).join('|')})(?![\\w$])`;
-const DEF_LINE = (name) => new RegExp(`(?:function\\s*\\*?\\s*|(?:const|let|var|def)\\s+)${esc(name)}(?![\\w$])`);
+const defLine = (name) => new RegExp(`(?:function\\s*\\*?\\s*|(?:const|let|var|def)\\s+)${esc(name)}(?![\\w$])`);
 
-// The calls inside the edited file itself, as search hits.
+// The lines of the edited file itself that name one of them, as search hits.
 function ownCalls(path, after, names) {
   const re = new RegExp(callPattern(names));
   const hits = [];
-  String(after).split('\n').forEach((text, i) => { if (re.test(text)) hits.push({ path, line: i + 1, text: text.trim().slice(0, 200) }); });
+  String(after).split('\n').forEach((text, i) => {
+    const m = re.exec(text);
+    if (m) hits.push({ path, line: i + 1, text: text.length > 400 ? text.slice(Math.max(0, m.index - 100), m.index + 300) : text.trim() });
+  });
   return hits;
 }
-// What to add to the edit's result; '' when nothing that changed is used anywhere.
-function callersText(changed, hits) {
+// What to add to the edit's result; '' when nothing that changed is used anywhere. A use is a
+// call, or the bare name handed on; an id, a text or another object's method is none.
+function callersText(path, changed, hits) {
   const lines = [];
+  const stem = esc(stemOf(path));
   for (const f of changed) {
-    const re = new RegExp(f.gone ? callPattern([f.name]) : `(^|[^\\w$])${esc(f.name)}\\s*\\(`);
-    const at = hits.filter((h) => isCode(h.path) && re.test(h.text) && !DEF_LINE(f.name).test(h.text) && !/^\s*(?:\/\/|#|\*)/.test(h.text));
+    const n = esc(f.name);
+    const def = defLine(f.name);
+    const others = new Set(hits.filter((h) => h.path !== path && def.test(h.text)).map((h) => h.path)); // has one of its own
+    const own = f.method ? `\\.${n}\\s*\\(` : `(?:^|[^\\w$.]|\\b(?:${stem}|window|globalThis|this|self)\\.)${n}\\s*\\(`;
+    const use = new RegExp(f.method ? own : `${own}|(?:^|[=(,:?&|]|=>|\\breturn)\\s*${n}\\s*(?=[,;)}\\]]|$)`);
+    const at = hits.filter((h) => {
+      if (!isCode(h.path) || others.has(h.path) || def.test(h.text) || /^\s*(?:\/\/|#|\*|import\b|from\b)/.test(h.text)) return false;
+      const handler = /\bon\w+\s*=\s*(["'])(.*?)\1/.exec(h.text); // onclick="start()" is a call in a text
+      return use.test(h.text.replace(/(["'`])(?:\\.|(?!\1).)*\1/g, '""')) || (!!handler && use.test(handler[2]));
+    });
     if (!at.length) continue;
     const where = at.slice(0, 6).map((h) => `${h.path}:${h.line}`).join(', ') + (at.length > 6 ? ` (+${at.length - 6} more)` : '');
     lines.push(f.gone ? `- ${f.name} is no longer defined here, but is used at ${where}` : `- ${f.from} is now ${f.to}; called at ${where}`);

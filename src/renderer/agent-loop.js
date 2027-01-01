@@ -1573,7 +1573,9 @@ async function runSubagents(parent, tasks) {
       }
     }
     const last = [...ch.history].reverse().find((m) => m.role === 'assistant' && String(m.content || '').trim());
-    const checkWork = !!targets[i].override?.helper;
+    // (A command may have changed files too, which is not seen here: then nothing is said.)
+    const ranCommand = ch.history.some((m) => m.tool_calls?.some((tc) => tc.function.name === 'run_program' || (tc.function.name === 'run_command' && !isReadOnlyCommand(String(safeArgs(tc).command || '')))));
+    const checkWork = !!targets[i].override?.helper && !(ranCommand && !ch.changes.size);
     let diff = '';
     if (checkWork && ch.changes.size) {
       const list = [];
@@ -3877,7 +3879,9 @@ async function runOrSkip(c, call, row, seen, step) {
     DebugLog.add(c, 'notice', { text: `loop: the same ${cycle.period} calls (${cycle.names.join(', ')}) repeated ${cycle.laps} times with the same results` });
   }
   // The first touch of a subfolder shows its own AGENTS.md / CLAUDE.md / QWEN.md (folderhints.js).
-  if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments) + await impactFor(c, name, call.function.arguments, write);
+  if (!out.failed && !out.rejected) out.result += await folderHintsFor(c, name, call.function.arguments);
+  // An edit that left a syntax error was written all the same: its callers are told now or never.
+  if (!out.rejected && (!out.failed || (write && out.meta === 'syntax error'))) out.result += await impactFor(c, name, call.function.arguments, write);
   return out;
 }
 
@@ -3919,16 +3923,18 @@ function trackTesting(c, name, call, out) {
 }
 
 // Tests and checker settings that this run left weaker than it found them, unless the user asked.
-async function weakenedChecks(c) {
-  if (TestGuard.userAsked(Honesty.userWords(c.history, { max: 6, clip: 2000 }))) return [];
-  const found = [];
-  for (const [path, before] of c.runBefore) {
-    if (before === null) continue;
-    const after = await api.read(path).catch(() => null);
-    const what = TestGuard.weakened(path, before, after);
-    if (what) found.push({ path, what });
+function safeArgs(call) {
+  try {
+    return JSON.parse(call.function.arguments || '{}') || {};
+  } catch {
+    return {};
   }
-  return found;
+}
+async function weakenedChecks(c) {
+  if (TestGuard.userAsked(Honesty.userWords(c.history, { max: 3, clip: 2000 }))) return [];
+  const files = [];
+  for (const [path, before] of c.runBefore) files.push({ path, before, after: await api.read(path).catch(() => null) });
+  return TestGuard.weakenedIn(files);
 }
 
 // Who uses a file, with its first read, and who calls what an edit removed or changed
@@ -3954,7 +3960,7 @@ async function impactFor(c, name, argText, write) {
   if (!changed.length) return '';
   const names = changed.map((f) => f.name);
   const others = (await search(Impact.callPattern(names))).filter((h) => h.path !== write.path);
-  return Impact.callersText(changed, [...Impact.ownCalls(write.path, write.after, names), ...others]);
+  return Impact.callersText(write.path, changed, [...Impact.ownCalls(write.path, write.after, names), ...others]);
 }
 
 // A subfolder's instruction file, the first time this conversation touches that folder. Text that
