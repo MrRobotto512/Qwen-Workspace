@@ -1264,7 +1264,7 @@ function setBusy(c, b) {
 }
 
 function setActivity(c, text) {
-  c.activity = text;
+  c.activity = text?.length > 300 ? `${text.slice(0, 300)}…` : text; // the line wraps: a long command must not fill the chat
   if (c === state.conv) renderRunControls();
 }
 
@@ -2219,7 +2219,7 @@ function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key }) {
     actions.length
       ? el('div', { class: 't-actions' }, ...actions.map((a) =>
         el('button', { class: a.primary ? 'primary' : 'ghost', onclick: () => { if (!a.keep) close(); a.onClick?.(); } }, a.label)))
-      : null
+      : ''
   );
   $('#toasts').append(node);
   if (timeout) setTimeout(close, timeout);

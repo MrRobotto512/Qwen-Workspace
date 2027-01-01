@@ -187,3 +187,31 @@ test('load failures are told apart from other errors', () => {
   for (const t of ['llama-server process has terminated: exit status 1', 'llama-server reported out-of-memory during startup: x', 'CUDA error: out of memory', 'error loading model']) assert.ok(T.LOAD_FAILED.test(t), t);
   for (const t of ['invalid tool call', 'an error was encountered while running the model: EOF']) assert.ok(!T.LOAD_FAILED.test(t), t);
 });
+
+test('a card is named by the memory that fills up, whatever its number', () => {
+  // nvidia-smi lists the 3060 first here; Ollama's card 0 is the 4070. A game holds 900 MB throughout.
+  const c = (a, b) => [{ name: 'NVIDIA GeForce RTX 3060', usedMB: a }, { name: 'NVIDIA GeForce RTX 4070', usedMB: b }];
+  const rows = [{ options: {}, cards: c(11000, 11900) }, { options: { main_gpu: 0 }, cards: c(0, 12100) }, { options: { main_gpu: 1 }, cards: c(11300, 900) }];
+  assert.deepStrictEqual(T.nameCards(rows), { 0: 'RTX 4070', 1: 'RTX 3060' });
+  assert.strictEqual(T.describeOptions({ draft_num_predict: 2, main_gpu: 0 }, T.nameCards(rows)), 'drafts 2 tokens ahead + RTX 4070 only');
+  assert.strictEqual(T.describeOptions({ main_gpu: 0 }), 'one card only (#0)');
+  assert.deepStrictEqual(T.nameCards(rows.slice(0, 2)), {}, 'unclear when the other card was never used alone');
+  assert.deepStrictEqual(T.nameCards([{ options: { main_gpu: 0 } }]), {}, 'another computer reports no cards');
+  const twins = rows.map((r) => ({ ...r, cards: r.cards.map((x) => ({ ...x, name: 'NVIDIA GeForce RTX 3060' })) }));
+  assert.deepStrictEqual(T.nameCards(twins), { 0: 'RTX 3060 (card 2)', 1: 'RTX 3060 (card 1)' });
+});
+
+test('when one card wins with bigger batches, all cards are timed with them too', async () => {
+  const [one, both] = [{ main_gpu: 0, num_batch: 2048 }, { num_batch: 2048 }];
+  const table = { '{}': M(350, 60), [id({ main_gpu: 0 })]: M(350, 70), [id(one)]: M(600, 70), [id(both)]: M(620, 62) };
+  const r = await searchWith(table, { cards: 2, moe: true, spilled: true });
+  assert.deepStrictEqual(r.best.options, one);
+  assert.ok(r.calls.includes(id(both)));
+  const tries = T.triesOf(r.rows);
+  assert.strictEqual(tries.filter((t) => !Object.keys(t.options).length).length, 1, 'the default is listed once');
+  assert.ok(tries.some((t) => t.error));
+  assert.match(T.whyOneCard(tries, one, { 0: 'RTX 4070' }), /^Why only the RTX 4070: with all cards, a typical agent step takes 8\.9 s instead of 8\.2 s \(7% slower\)\.$/);
+  assert.strictEqual(T.whyOneCard(tries, both), '');
+  const other = await searchWith({ ...table, [id(both)]: M(1500, 70) }, { cards: 2, moe: true, spilled: true });
+  assert.deepStrictEqual(other.best.options, both, 'and win when they are clearly faster');
+});

@@ -46,15 +46,17 @@ function rate(p, now) {
 // sends nothing while a tool call is written either, and a 650-line file took two minutes under
 // the words "Reading the prompt" (a field report).
 function pastReading(p, now) {
-  if (p.loading || !(p.readRate > 0) || !p.promptTokens) return false;
+  // `mayGuess` false: nothing read in this conversation yet, so it may be waiting behind another one.
+  if (p.mayGuess === false || p.loading || !(p.readRate > 0) || !p.promptTokens) return false;
   return now - p.startedAt > (p.promptTokens / p.readRate) * 1300 + 4000;
 }
-// The speeds measured on the last step with this model on this computer. Ollama says nothing
+// The newest speeds measured with this model on this computer (not always the last step: a short
+// read says too little). Ollama says nothing
 // while it reads, only how fast it was once the step is done, so this is the newest real figure.
 const fmtRate = (r) => (r >= 10 ? Math.round(r).toLocaleString('en-US') : r.toFixed(1));
 function lastSpeeds(p) {
   const parts = [p.readRate > 0 ? `read ${fmtRate(p.readRate)}` : '', p.writeRate > 0 ? `wrote ${fmtRate(p.writeRate)}` : ''].filter(Boolean);
-  return parts.length ? ` · last step: ${parts.join(', ')} tok/s` : '';
+  return parts.length ? ` · last measured: ${parts.join(', ')} tok/s` : '';
 }
 // How much of a request the server has not seen: everything from the first message that differs
 // from the last request to the same model. Null without one, or when nothing is the same.

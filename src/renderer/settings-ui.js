@@ -603,8 +603,8 @@ async function pickSpeedTune(n, sub, anchor) {
     return {
       label: model,
       icon: e && !e.off ? 'check' : 'zap',
-      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options),
-      onClick: () => runSpeedTune(n, url, model, h.version)
+      detail: !e ? 'not tuned' : e.off ? 'tuning turned off: it no longer loaded' : SpeedTune.describeOptions(e.options, e.cards),
+      onClick: () => (e ? openSpeedTune(n, url, model, h.version) : runSpeedTune(n, url, model, h.version))
     };
   }));
 }
@@ -612,6 +612,46 @@ async function pickSpeedTune(n, sub, anchor) {
 async function saveSpeedTune(key, entry) {
   const all = { ...((await api.getSettings()).speedTune || {}), [key]: entry };
   state.settings = await api.setSettings({ speedTune: all });
+}
+
+// Every setting that was timed, with a button to use another one than the fastest.
+function drawTries(box, { n, model, key, status }) {
+  const entry = state.settings.speedTune?.[key];
+  if (!entry) return box.replaceChildren();
+  const use = async (t) => {
+    await saveSpeedTune(key, { ...state.settings.speedTune[key], options: t.options, after: { promptTps: t.promptTps, genTps: t.genTps }, off: undefined });
+    forgetFitChecks(model);
+    status.textContent = `${model} on ${n.name} now uses: ${SpeedTune.describeOptions(t.options, entry.cards)}. It takes effect with the next message, which loads the model again.`;
+    drawTries(box, { n, model, key, status });
+    renderNodesSettings();
+  };
+  const why = entry.off ? '' : SpeedTune.whyOneCard(entry.tries, entry.options, entry.cards);
+  const fastest = Math.min(...(entry.tries || []).filter((t) => !t.error).map((t) => SpeedTune.stepSeconds(t)));
+  box.replaceChildren(...(entry.tries || []).map((t) => {
+    const inUse = !entry.off && SpeedTune.sameOptions(t.options, entry.options);
+    return el('div', { class: `tune-row${inUse ? ' best' : ''}` },
+      el('span', { text: SpeedTune.describeOptions(t.options, entry.cards) }),
+      el('span', { text: t.error || `${SpeedTune.speedText(t)} · ${SpeedTune.stepSeconds(t).toFixed(1)} s a step${SpeedTune.stepSeconds(t) === fastest ? ' (fastest)' : ''}` }),
+      t.error ? el('span', { class: 'tune-use' }) : inUse ? el('span', { class: 'tune-use', text: 'In use' }) : el('button', { class: 'ghost tune-use', text: 'Use this', onclick: () => (tuning ? flash('Wait until the speed test is done') : use(t)) }));
+  }), ...(why ? [el('div', { class: 'hint tune-why', text: why })] : []));
+}
+
+// A model that was tuned before: what was measured, to choose from, before timing it all again.
+function openSpeedTune(n, url, model, version) {
+  if (tuning) return flash('A speed test is already running');
+  const key = SpeedTune.tuneKey(url, model);
+  const e = state.settings.speedTune[key];
+  const status = $('#speed-tune-status');
+  const tries = el('div');
+  $('#speed-tune').classList.remove('hidden');
+  $('#speed-tune-title').textContent = `Tune for speed: ${model} on ${n.name}`;
+  status.textContent = `${e.off ? 'Turned off, because these settings no longer loaded' : 'In use'}: ${SpeedTune.describeOptions(e.options, e.cards)}. Measured ${new Date(e.at).toLocaleDateString()} with a window of ${e.numCtx}.${e.tries ? '' : ' That version did not keep the other results: tune again to compare them and choose.'}`;
+  $('#speed-tune-rows').replaceChildren(tries);
+  drawTries(tries, { n, model, key, status });
+  $('#speed-tune-actions').replaceChildren(
+    el('button', { class: 'ghost', text: 'Tune again', onclick: () => runSpeedTune(n, url, model, version) }),
+    el('button', { class: 'ghost', text: 'Close', onclick: () => $('#speed-tune').classList.add('hidden') }));
+  $('#speed-tune').scrollIntoView({ block: 'nearest' });
 }
 
 async function runSpeedTune(n, url, model, version) {
@@ -674,10 +714,13 @@ async function runSpeedTune(n, url, model, version) {
     const versionOk = CacheKeep.versionAtLeast(version, SpeedTune.MOE_CACHE_VERSION);
     const cache = SpeedTune.cacheState({ ...facts, spilledBefore: !!prev?.spilled, size: first.size, fileSize: info.fileSize, versionOk });
     const runs = SpeedTune.remember(prev, { cache, after: speed(r.best), numCtx });
-    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
+    const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), tries: SpeedTune.triesOf(r.rows), cards: SpeedTune.nameCards(r.rows), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
     await saveSpeedTune(key, entry);
     forgetFitChecks(model);
-    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null);
+    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null, entry.cards, prev?.cards);
+    const tries = el('div');
+    list.replaceChildren(tries);
+    drawTries(tries, { n, model, key, status });
     if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) {
       line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
       const c = SpeedTune.compare(r.best, prev.after);
@@ -700,9 +743,6 @@ async function runSpeedTune(n, url, model, version) {
         list.append(el('code', { text: advice.command }), el('div', { class: 'hint', text: 'To undo it, run this, then quit and restart Ollama:' }), el('code', { text: advice.undo }));
         copy(advice.command);
       }
-    }
-    if (Object.keys(entry.options).length) {
-      actions.append(el('button', { class: 'ghost', text: 'Use Ollama\'s own settings instead', onclick: async () => { await saveSpeedTune(key, { ...entry, options: {} }); forgetFitChecks(model); status.textContent = `${model} on ${n.name} is back on Ollama's own settings.`; renderNodesSettings(); } }));
     }
   } catch (e) {
     status.textContent = `The speed test failed: ${cleanError(e)}. Nothing was changed.`;

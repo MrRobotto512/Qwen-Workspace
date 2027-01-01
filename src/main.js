@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 const { fileURLToPath } = require('node:url');
 const net = require('node:net');
 const updater = require('./updater');
-const { detectSpecs, withGpuPlan } = require('./hardware');
+const { cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
 // Model requests never time out on their own. Node's fetch gives up after 5 minutes without a
 // byte (undici's headers/body timeouts), and a local model spilling onto the CPU can read a long
 // prompt that long before streaming anything — a field report lost two steps to
@@ -2116,7 +2116,9 @@ ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, l
       if (s.error) return s;
       if (!best || SpeedTune.stepSeconds(s) < SpeedTune.stepSeconds(best)) best = s;
     }
-    return { ...best, tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
+    // Which card the model went to (on this PC only): the card numbers of Ollama and nvidia-smi differ.
+    const cards = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(root) ? await cardMemory() : [];
+    return { ...best, cards, tookMs: Date.now() - t0, size: loaded?.size || 0, sizeVram: loaded?.size_vram || 0 };
   } catch (err) {
     if (timedOut) return { error: Number(limitMs) > 0 ? 'far slower: stopped early' : 'one answer took more than 15 minutes' };
     if (run.signal.aborted) return { error: 'Stopped.', fatal: true };

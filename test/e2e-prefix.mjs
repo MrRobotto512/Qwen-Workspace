@@ -74,13 +74,14 @@ try {
   }
   // The progress line: how much is new, and the speeds measured on the step before (v0.75).
   const lines = await win.evaluate(() => window.__lines);
-  if (!lines.some((l) => /^Reading the prompt \(~[\d.]+K? new of ~[\d.]+K tokens\) \(mock:35b\) · 0:00 · last step: read 500, wrote 50 tok\/s$/.test(l))) fail(`no speeds on the progress line: ${JSON.stringify(lines.filter((l) => /Reading/.test(l)).slice(0, 4))}`);
+  if (!lines.some((l) => /^Reading the prompt \(~[\d.]+K? new of ~[\d.]+K tokens\) \(mock:35b\) · 0:00 · last measured: read 500, wrote 50 tok\/s$/.test(l))) fail(`no speeds on the progress line: ${JSON.stringify(lines.filter((l) => /Reading/.test(l)).slice(0, 4))}`);
   // A long line wraps, so nothing is cut off.
   const cut = await win.evaluate(() => {
     const box = document.querySelector('#activity');
     const t = document.querySelector('#activity-text');
     box.classList.remove('hidden');
-    t.textContent = window.__lines.find((l) => /last step/.test(l)).repeat(3);
+    t.textContent = window.__lines.find((l) => /last measured/.test(l));
+    box.style.width = '260px';
     return t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1;
   });
   if (cut) fail('a long progress line is cut off');

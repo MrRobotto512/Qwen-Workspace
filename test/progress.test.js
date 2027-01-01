@@ -82,18 +82,18 @@ test('statusLine: past the time reading can take, a silent step is probably writ
   // The field report: 8,445 tokens at 530 tokens a second, then 115 s of silence for a 654-line file.
   const p = { startedAt: 0, tokens: 0, phase: 'prompt', promptTokens: 8445, model: 'qwen4:35b-a3b', readRate: 530 };
   assert.match(P.statusLine(p, 15_000), /^Reading the prompt/);
-  assert.match(P.statusLine(p, 64_000), /^Probably writing a file or another tool call .* · 1:04 · last step: read 530 tok\/s$/);
+  assert.match(P.statusLine(p, 64_000), /^Probably writing a file or another tool call .* · 1:04 · last measured: read 530 tok\/s$/);
   assert.match(P.statusLine({ ...p, readRate: undefined }, 64_000), /^Reading the prompt/, 'no earlier step to go by');
   assert.match(P.statusLine({ ...p, loading: true }, 64_000), /^Loading the model/);
 });
 
 test('statusLine: what is new and the last measured speeds, once there are any', () => {
   const p = { startedAt: 0, tokens: 0, phase: 'prompt', promptTokens: 8300, model: 'qwen4:35b-a3b', newTokens: 1200, readRate: 389.6, writeRate: 73.3 };
-  assert.equal(P.statusLine(p, 1_000), 'Reading the prompt (~1.2K new of ~8.3K tokens) (qwen4:35b-a3b) · 0:01 · last step: read 390, wrote 73 tok/s');
-  assert.match(P.statusLine(p, 60_000), /^Probably writing .* · 1:00 · last step: read 390, wrote 73 tok\/s$/);
-  assert.equal(P.statusLine({ ...p, readRate: undefined, writeRate: 4.25, newTokens: null }, 1_000), 'Reading the prompt (~8.3K tokens) (qwen4:35b-a3b) · 0:01 · last step: wrote 4.3 tok/s');
+  assert.equal(P.statusLine(p, 1_000), 'Reading the prompt (~1.2K new of ~8.3K tokens) (qwen4:35b-a3b) · 0:01 · last measured: read 390, wrote 73 tok/s');
+  assert.match(P.statusLine(p, 60_000), /^Probably writing .* · 1:00 · last measured: read 390, wrote 73 tok\/s$/);
+  assert.equal(P.statusLine({ ...p, readRate: undefined, writeRate: 4.25, newTokens: null }, 1_000), 'Reading the prompt (~8.3K tokens) (qwen4:35b-a3b) · 0:01 · last measured: wrote 4.3 tok/s');
   assert.ok(!/new of/.test(P.statusLine({ ...p, loading: true }, 1_000)), 'a model being loaded has read nothing yet');
-  assert.equal(P.lastSpeeds({ readRate: 4583, writeRate: 0 }), ' · last step: read 4,583 tok/s');
+  assert.equal(P.lastSpeeds({ readRate: 4583, writeRate: 0 }), ' · last measured: read 4,583 tok/s');
   assert.equal(P.lastSpeeds({}), '');
 });
 
@@ -104,4 +104,10 @@ test('newTokens: from the first message that differs from the last request', () 
   assert.equal(P.newTokens(sent, [m('a'.repeat(400)), m('changed'), m('c'.repeat(400))]), Math.round(407 / 4));
   assert.equal(P.newTokens(sent, [m('other')]), null);
   assert.equal(P.newTokens(null, [m('a')]), null);
+});
+
+test('no guess about writing before this conversation has read anything here', () => {
+  const p = { startedAt: 0, tokens: 0, phase: 'prompt', promptTokens: 8000, readRate: 400, mayGuess: false };
+  assert.match(P.statusLine(p, 90_000), /^Reading the prompt/, 'it may be waiting behind another conversation');
+  assert.match(P.statusLine({ ...p, mayGuess: true }, 90_000), /^Probably writing/);
 });
