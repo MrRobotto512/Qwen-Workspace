@@ -180,7 +180,37 @@ function pruneHistory(messages, keepFrom) {
   return { messages: out, pruned, saved };
 }
 
-const ToolBudgetExports = { PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+// ---------- notes before old files go ----------
+// A field test (v0.81): eight modules and the page they belong to just did not fit side by side.
+// Qwen read them all, lost the first ones to make room, read those again, and never began. So
+// before several files it read go, the model writes down what it needs from them.
+const NOTES_FROM = 3; // whole or part files about to go
+const filesGoing = (messages, keepFrom) => {
+  const calls = new Map();
+  for (const m of messages) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
+  const out = new Set();
+  messages.slice(0, keepFrom).forEach((m) => {
+    if (m.role !== 'tool' || String(m.content || '').length <= KEEP_RESULT || /^\[(?:Earlier result of|Same as a later)/.test(m.content)) return;
+    const call = calls.get(m.tool_call_id);
+    if (call?.function?.name === 'read_file') out.add(argsOf(call).path || '?');
+  });
+  return [...out];
+};
+const NOTES_PROMPT = (files) => `<system-reminder>
+The conversation is nearly full, so the text of older files (${files.slice(0, 12).join(', ')}) is about to leave it. You can't keep all files in view at once, and reading them all again would only repeat this. Write notes for yourself now, in plain text, with no tool call, in at most 500 words:
+1. For each file you read: what it provides and every exact name, signature, parameter order, unit or marker that the remaining work depends on. Collect what several files need from the same helper in one list.
+2. What you decided, and what is done.
+3. The next changes in order, each with its file, the function or line it goes to, and what it does.
+</system-reminder>`;
+const notesMessage = (notes) => `<system-reminder>
+Older file contents were shortened to make room. These are the notes you took from them:
+
+${notes}
+
+Work from these notes: make the first change on your list now. When a detail is missing, find it with search_code or read only those lines (start_line, end_line), not whole files again.
+</system-reminder>`;
+
+const ToolBudgetExports = { NOTES_FROM, filesGoing, NOTES_PROMPT, notesMessage, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

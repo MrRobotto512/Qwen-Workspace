@@ -2579,6 +2579,7 @@ async function runConversationInner(c) {
   c.untested = {}; // code files changed this run and not run since: path -> true
   c.rereads = { files: {} };
   c.cmdRuns = {};
+  c.notesTaken = false;
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2740,7 +2741,17 @@ async function runConversationInner(c) {
     // First the cheap pass (toolbudget.js, from Hermes Agent): old tool results outside the recent
     // part become one line each, with no model call; only if that is not enough, summarize.
     let cuNow = cu;
-    if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT) && pruneOldResults(c, cu.window, cu.tokens)) cuNow = contextUse(c);
+    if (ToolBudget.shouldPrune(cu.tokens, cu.window, c.pruneMark, COMPACT_AT)) {
+      const notes = await notesBeforePrune(c, cu.window, cu.tokens, useTools);
+      if (c.stopRequested) return false;
+      if (pruneOldResults(c, cu.window, cu.tokens)) {
+        if (notes) {
+          c.history.push({ role: 'user', content: ToolBudget.notesMessage(notes) });
+          c.notesTaken = true;
+        }
+        cuNow = contextUse(c);
+      }
+    }
     if (cuNow.tokens >= cuNow.window * COMPACT_AT && cuNow.tokens - fixed > cuNow.window * 0.15) await compactConversation(c);
     if (c.stopRequested) return false;
     // An Escalate click (on a message, or from the big-plan card) runs the next step on the planner.
@@ -3870,7 +3881,8 @@ async function runOrSkip(c, call, row, seen, step) {
     c.resultsGone = false;
     seen.clear();
     seen.readsByPath = null;
-    Rereads.ease((c.rereads ||= { files: {} })); // and not refused for earlier reads of it
+    // And not refused for earlier reads of it; after taking notes, one more look at each.
+    Rereads.ease((c.rereads ||= { files: {} }), undefined, c.notesTaken ? Rereads.WARN : undefined);
     c.cmdRuns = {};
   }
   // Calls that do nothing are answered without running and never count as progress.
@@ -4242,7 +4254,7 @@ function recentStart(h, size, share = KEEP_TAIL) {
 // Shorten old tool results in place, everything before the newest PRUNE_TAIL of the window at
 // once (see ToolBudget.shouldPrune). True when anything changed. Remembers the size it left, so
 // the next prune waits for real growth instead of rewriting a little more every step.
-function pruneOldResults(c, size, tokens) {
+function prunePlan(c, size, tokens) {
   // The newest turn always stays whole: a result the model has not read yet is never shortened,
   // however large it is (the deep cut alone could reach past it).
   let lastTurn = c.history.length;
@@ -4254,9 +4266,37 @@ function pruneOldResults(c, size, tokens) {
   }
   const from = Math.min(recentStart(c.history, size, ToolBudget.PRUNE_TAIL), lastTurn);
   const p = ToolBudget.pruneHistory(c.history, from);
+  return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT }) };
+}
+// Several files Qwen read are about to go: it writes down what it needs from them first, with
+// the same prompt start as its steps, so the server reads only the question anew. Null when
+// nothing goes, or no notes came.
+async function notesBeforePrune(c, size, tokens, useTools) {
+  const { from, worth } = prunePlan(c, size, tokens);
+  const files = worth ? ToolBudget.filesGoing(c.history, from) : [];
+  if (files.length < ToolBudget.NOTES_FROM || tokens > size * 0.94) return null;
+  setActivity(c, `Writing notes on ${files.length} files before they leave the window`);
+  const id = `n${Date.now()}`;
+  c.chatId = id;
+  const t0 = Date.now();
+  const base = await everydayOverride();
+  const res = await api.chatStream(id, {
+    messages: [...requestMessages(c, {}), { role: 'user', content: ToolBudget.NOTES_PROMPT(files) }],
+    tools: useTools ? toolsFor(c) : undefined,
+    override: { ...(base || {}), maxResponseTokens: 3000 }
+  }).catch((e) => ({ ok: false, error: cleanError(e) }));
+  c.chatId = null;
+  const text = res.ok ? stripThink(res.content || '').trim() : '';
+  const good = text.length >= 200;
+  DebugLog.add(c, 'notice', { text: good ? `notes on ${files.length} files before they leave the window: ${text.length.toLocaleString('en-US')} characters in ${Math.round((Date.now() - t0) / 1000)} s` : `no notes came (${res.ok ? `${text.length} characters, ${res.toolCalls?.length || res.tool_calls?.length || 0} tool calls` : res.error})` });
+  if (good) c.noteUser?.(`Making room: Qwen wrote down what it needs from ${files.length} files.`);
+  return good ? text.slice(0, 6000) : null;
+}
+function pruneOldResults(c, size, tokens) {
+  const { from, p, worth } = prunePlan(c, size, tokens);
   // (`tokens` as measured, tools included: an estimate after the prune left them out, so the next
   // one always looked due.)
-  if (!p.pruned || !ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT })) {
+  if (!worth) {
     // Nothing worth shortening: wait for growth before looking again (a search that finds
     // nothing changes nothing, but it should not run every step either).
     c.pruneMark = { tokens, window: size };

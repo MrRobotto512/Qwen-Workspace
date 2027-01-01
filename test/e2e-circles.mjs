@@ -4,7 +4,8 @@
 //  1. the fifth read is not run, the copies leave the conversation, the next steps are freer, and
 //     a model that then makes the change finishes the task;
 //  2. one that never stops is stopped after a few refusals, with a message that says where;
-//  3. a long conversation is not shortened for a small gain.
+//  3. a long conversation is not shortened for a small gain;
+//  4. before several files it read leave the window, the model takes notes, and works from them.
 // Run under a display: xvfb-run -a npm run test:e2e:circles
 import { electron } from './launch.mjs';
 import http from 'node:http';
@@ -46,6 +47,15 @@ const server = http.createServer((req, res) => {
     // Four parallel reads of lines already read four times: helped first, not stopped at once.
     if (mode === 'parallel' && seen.length === 5) return answer(res, [look, look, look, look].map((c, i) => [c[0], { command: c[1].command.replace('255', String(252 + i)) }]));
     if (mode === 'parallel' && seen.length > 5) call = seen.length === 6 ? edit : null;
+    if (mode === 'notes') {
+      prompts = Math.round(body.length / 3.5);
+      seen.at(-1).tools = (b.tools || []).length;
+      if (/Write notes for yourself now/.test(last)) return send(res, { role: 'assistant', content: `f1.js provides helperOne(a, b). ${'It matters for the page. '.repeat(12)}Next: change line 256 of page.html.` });
+      const took = b.messages.some((m) => /These are the notes you took/.test(String(m.content)));
+      call = took ? (seen.some((s) => s.edited) ? null : edit) : ['read_file', { path: `f${seen.length}.js` }];
+      if (call === edit) seen.at(-1).edited = true;
+      seen.at(-1).all = JSON.stringify(b.messages);
+    }
     if (mode === 'long') call = seen.length <= 6 ? ['read_file', { path: 'page.html', start_line: seen.length * 50, end_line: seen.length * 50 + 45 }] : null;
     const m = call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'The marker is in.' };
     send(res, m);
@@ -101,6 +111,17 @@ try {
   prompts = 22_500;
   const long = await run('long');
   if (long.log.some((t) => /shortened/.test(t))) fail(`shortened for a small gain: ${long.log.join(' | ')}`);
+
+  // 4. more files than fit
+  for (let i = 1; i <= 12; i++) fs.writeFileSync(path.join(ws, `f${i}.js`), `function helper${i}(a, b) {}\n${`// some text of file ${i} that fills it\n`.repeat(330)}`);
+  fs.writeFileSync(path.join(ws, 'page.html'), 'x');
+  const notes = await run('notes');
+  const asked = seen.findIndex((s) => /Write notes for yourself now[^]*f1\.js|f1\.js[^]*Write notes for yourself now/.test(s.last));
+  const next = seen[asked + 1];
+  if (asked < 3 || seen.filter((s) => /Write notes/.test(s.last)).length !== 1) fail(`notes asked at request ${asked + 1}`);
+  else if (!/helperOne\(a, b\)[^]*Work from these notes/.test(next.last) || !/It has \(name and line\): helper1 1/.test(next.all) || /some text of file 1 that/.test(next.all)) fail(`the request after the notes: ${next.last.slice(0, 300)}`);
+  else if (seen[asked].tools !== seen[asked - 1].tools) fail('the question for notes went without the tools: the server reads everything anew');
+  if (notes.status !== 'done' || !/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`after the notes: ${JSON.stringify(notes).slice(0, 400)}`);
 } catch (e) {
   fail(String(e).split('\n').slice(0, 3).join(' '));
 } finally {
@@ -115,4 +136,4 @@ try {
   fs.rmSync(bin, { recursive: true, force: true });
 }
 if (process.exitCode) process.exit(process.exitCode);
-console.log('circles smoke ok: the fifth read was not run and the copies left the conversation, the change was made then, a model that never stops was stopped with a reason, and a small gain shortened nothing');
+console.log('circles smoke ok: the fifth read was not run and the copies left the conversation, the change was made then, a model that never stops was stopped with a reason, a small gain shortened nothing, and notes were taken before the files left the window');
