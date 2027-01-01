@@ -1650,6 +1650,9 @@ async function streamOllama(s, payload, signal, send) {
     options: { temperature: Number(s.temperature), num_ctx: contextLength }
   };
   if (payload.tools?.length) body.tools = payload.tools;
+  // A short answer, straight away: a reasoning model thought for two minutes about its notes and
+  // then wrote none. (Neither setting loads the model anew.)
+  if (payload.brief) { body.think = false; body.options.num_predict = Number(payload.brief); }
   const res = await postTuned(root, s.model, contextLength, (tuned) => fetch(`${root}/api/chat`, {
     method: 'POST',
     headers: apiHeaders(s),

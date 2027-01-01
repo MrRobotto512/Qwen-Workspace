@@ -50,6 +50,7 @@ const server = http.createServer((req, res) => {
     if (mode === 'notes') {
       prompts = Math.round(body.length / 3.5);
       seen.at(-1).tools = (b.tools || []).length;
+      seen.at(-1).brief = b.think === false && b.options.num_predict > 0;
       if (/Write notes for yourself now/.test(last)) return send(res, { role: 'assistant', content: `f1.js provides helperOne(a, b). ${'It matters for the page. '.repeat(12)}Next: change line 256 of page.html.` });
       const took = b.messages.some((m) => /These are the notes you took/.test(String(m.content)));
       call = took ? (seen.some((s) => s.edited) ? null : edit) : ['read_file', { path: `f${seen.length}.js` }];
@@ -120,6 +121,7 @@ try {
   const next = seen[asked + 1];
   if (asked < 3 || seen.filter((s) => /Write notes/.test(s.last)).length !== 1) fail(`notes asked at request ${asked + 1}`);
   else if (!/helperOne\(a, b\)[^]*Work from these notes/.test(next.last) || !/It has \(name and line\): helper1 1/.test(next.all) || /some text of file 1 that/.test(next.all)) fail(`the request after the notes: ${next.last.slice(0, 300)}`);
+  else if (!seen[asked].brief || seen[asked - 1].brief || next.brief) fail('thinking is not off for the notes alone');
   else if (seen[asked].tools !== seen[asked - 1].tools) fail('the question for notes went without the tools: the server reads everything anew');
   if (notes.status !== 'done' || !/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`after the notes: ${JSON.stringify(notes).slice(0, 400)}`);
 } catch (e) {

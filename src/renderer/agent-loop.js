@@ -4283,10 +4283,12 @@ async function notesBeforePrune(c, size, tokens, useTools) {
   const res = await api.chatStream(id, {
     messages: [...requestMessages(c, {}), { role: 'user', content: ToolBudget.NOTES_PROMPT(files) }],
     tools: useTools ? toolsFor(c) : undefined,
+    brief: 1500,
     override: { ...(base || {}), maxResponseTokens: 3000 }
   }).catch((e) => ({ ok: false, error: cleanError(e) }));
   c.chatId = null;
-  const text = res.ok ? stripThink(res.content || '').trim() : '';
+  // What a model only thought is better than nothing: the end of it holds what it decided.
+  const text = res.ok && !res.aborted ? stripThink(res.content || '').trim() || String(res.reasoning || '').trim().slice(-5000) : '';
   const good = text.length >= 200;
   DebugLog.add(c, 'notice', { text: good ? `notes on ${files.length} files before they leave the window: ${text.length.toLocaleString('en-US')} characters in ${Math.round((Date.now() - t0) / 1000)} s` : `no notes came (${res.ok ? `${text.length} characters, ${res.toolCalls?.length || res.tool_calls?.length || 0} tool calls` : res.error})` });
   if (good) c.noteUser?.(`Making room: Qwen wrote down what it needs from ${files.length} files.`);
