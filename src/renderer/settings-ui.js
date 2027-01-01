@@ -376,6 +376,7 @@ async function renderStrataGuide() {
 }
 
 function renderNodesSettings() {
+  helperState();
   const list = $('#nodes-list');
   renderTailnet();
   list.replaceChildren(...settingsNodes.map((n) => {
@@ -758,6 +759,114 @@ async function runSpeedTune(n, url, model, version) {
     actions.firstChild?.remove(); // Stop
     actions.append(el('button', { class: 'ghost', text: 'Close', onclick: () => box.classList.add('hidden') }));
     renderNodesSettings();
+  }
+}
+
+// ---------- The helper model (v0.76, helper.js) ----------
+const helperNodes = () => Nodes.normalizeNodes(state.settings).filter((n) => n.enabled && !n.kind);
+// What the everyday model is loaded with on a computer, and which card that holds it to.
+const everydayOptions = (url) => SpeedTune.optionsFor(state.settings.speedTune, url, state.settings.model, state.settings.contextLength);
+function helperState() {
+  const h = state.settings.helper;
+  $('#helper-state').textContent = Helper.describe(h);
+  $('#helper-off').classList.toggle('hidden', !(h?.on && !h.off));
+  $('#helper-test').textContent = h?.on && !h.off ? 'Test and use this one' : 'Test and turn on';
+}
+async function fillHelper() {
+  const nodes = helperNodes();
+  const h = state.settings.helper;
+  const pickNode = $('#helper-node');
+  const status = $('#helper-status');
+  const was = pickNode.value || h?.nodeId;
+  pickNode.replaceChildren(...nodes.map((n) => el('option', { value: n.id, text: n.name })));
+  if (nodes.some((n) => n.id === was)) pickNode.value = was;
+  const node = nodes.find((n) => n.id === pickNode.value);
+  if (state.settings.provider !== 'ollama' || !node) {
+    status.textContent = 'This needs Ollama as the everyday provider.';
+    $('#helper-test').disabled = true;
+    return;
+  }
+  const [info] = await api.nodesCheck([{ id: node.id, baseUrl: node.baseUrl }]).catch(() => []);
+  // One copy per model: the everyday one cannot be its own helper.
+  const models = (info?.models || []).filter((m) => !Nodes.sameModel(m, state.settings.model));
+  $('#helper-model').replaceChildren(...models.map((m) => el('option', { value: m, text: m })));
+  if (models.includes(h?.model)) $('#helper-model').value = h.model;
+  $('#helper-test').disabled = !models.length;
+  const tunes = Object.entries(state.settings.speedTune || {}).filter(([k]) => k.startsWith(SpeedTune.tuneKey(node.baseUrl, 'x').replace(/x:latest$/, '')));
+  const names = Object.assign({}, ...tunes.map(([, e]) => e.cards || {}), h?.nodeId === node.id && h.cardName ? { [h.options.main_gpu]: h.cardName } : {});
+  const busyCard = everydayOptions(node.baseUrl).main_gpu;
+  const count = node.id === Nodes.THIS_PC_ID && state.specs?.gpus?.length ? state.specs.gpus.filter((g) => g.vendor === state.specs.gpu?.vendor && !g.unified && g.vramGB >= 2).length : 2;
+  const cards = Array.from({ length: Math.max(2, count) }, (_, i) => i);
+  $('#helper-card').replaceChildren(...cards.map((i) => el('option', { value: String(i), text: `${names[i] || `Card #${i}`}${i === busyCard ? ` (used by ${state.settings.model})` : ''}` })));
+  $('#helper-card').value = String(h?.nodeId === node.id ? h.options?.main_gpu ?? 1 : cards.find((i) => i !== busyCard) ?? 1);
+  if (!models.length) status.textContent = info?.up ? `${node.name} has no other model. Get a small one in the model menu first, for example qwen3:8b.` : `${node.name} is not answering.`;
+  else if (h?.on && !h.off && h.nodeId === node.id) status.textContent = `On: ${h.model} ${SpeedTune.speedText(h)} with a window of ${h.numCtx}.`;
+  else status.textContent = busyCard == null ? `${state.settings.model} may use all cards here. If the test says so, tune it for speed first and choose a result with one card.` : '';
+}
+
+async function testHelper() {
+  if (tuning) return flash('A speed test is already running');
+  const node = helperNodes().find((n) => n.id === $('#helper-node').value);
+  const model = $('#helper-model').value;
+  const card = Number($('#helper-card').value);
+  const status = $('#helper-status');
+  if (!node || !model) return;
+  const url = node.baseUrl;
+  const everyday = state.settings.model;
+  const mine = everydayOptions(url);
+  if (mine.main_gpu === card) {
+    status.textContent = `${everyday} already uses that card. Pick the other one.`;
+    return;
+  }
+  const run = { stop: false };
+  tuning = run;
+  $('#helper-test').disabled = true;
+  try {
+    const [info] = await api.nodesCheck([{ id: node.id, baseUrl: url }]).catch(() => []);
+    const shares = Nodes.nodeHasModel(info, everyday); // does the everyday model run on that computer too?
+    const facts = (await api.ollamaFitInfo(url, model).catch(() => null)) || {};
+    const specs = node.id === Nodes.THIS_PC_ID ? state.specs : null;
+    // The card's size, where its name is known and says which it is.
+    const label = $('#helper-card').selectedOptions[0]?.textContent || '';
+    const cardGB = (specs?.gpus || []).find((g) => label.startsWith(g.name.replace(/^NVIDIA\s+/i, '').replace(/^GeForce\s+/i, '')))?.vramGB || 0;
+    const tries = Helper.windows({ fileSize: facts.fileSize, info: facts.modelInfo, cardGB, want: state.settings.contextLength });
+    if (!tries.length) {
+      status.textContent = `${model} is too big for that card with a window an agent can use. Pick a smaller one. Nothing was changed.`;
+      return;
+    }
+    let text = '';
+    const seen = []; // the memory in use per card, try by try: names the card
+    for (const numCtx of tries) {
+      let before = null;
+      if (shares) {
+        status.textContent = `Loading ${everyday} first, to see that both stay loaded…`;
+        before = await api.ollamaMeasure(url, everyday, { numCtx: state.settings.contextLength, options: mine, loadOnly: true }).catch((e) => ({ error: cleanError(e), fatal: true }));
+        if (before.error) {
+          status.textContent = `${everyday} could not be loaded: ${SpeedTune.errorText(before.error)}. Nothing was changed.`;
+          return;
+        }
+      }
+      status.textContent = `Testing ${model} next to it with a window of ${numCtx}…`;
+      if (before) seen.push({ options: {}, cards: before.cards });
+      const options = { ...SpeedTune.optionsFor(state.settings.speedTune, url, model, numCtx), main_gpu: card };
+      const result = await api.ollamaMeasure(url, model, { numCtx, options }).catch((e) => ({ error: cleanError(e), fatal: true }));
+      const v = Helper.verdict({ result, everyday, wasLoaded: shares, everydayCard: mine.main_gpu, sameModel: Nodes.sameModel });
+      if (v.ok) {
+        // Named by the memory that filled up, as in the speed tuner.
+        const cardName = SpeedTune.nameCards([...seen, { options, cards: result.cards }])[card];
+        state.settings = await api.setSettings({ helper: { on: true, nodeId: node.id, baseUrl: url, model, numCtx, options: SpeedTune.cleanOptions(options), ...(cardName ? { cardName } : {}), promptTps: result.promptTps, genTps: result.genTps, at: Date.now() } });
+        await fillHelper();
+        status.textContent = `On: ${Helper.describe(state.settings.helper)}${shares ? `, next to ${everyday}: both stayed loaded` : ''}. ${SpeedTune.speedText(result)}, with a window of ${numCtx}.`;
+        return;
+      }
+      text = v.text;
+      if (!v.retry) break;
+    }
+    status.textContent = `${model}: ${text}. Nothing was changed.`;
+  } finally {
+    tuning = null;
+    $('#helper-test').disabled = false;
+    helperState();
   }
 }
 
@@ -1210,7 +1319,7 @@ async function pickDefaultModel() {
     /* hardware probe failed */
   }
   model = model || 'qwen2.5-coder:7b';
-  state.settings = await api.setSettings({ model, modelPicked: true });
+  state.settings = await api.setSettings({ model, modelPicked: true }, { ifNoModel: true });
   applySettingsToUi();
 }
 

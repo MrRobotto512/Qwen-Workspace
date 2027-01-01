@@ -236,6 +236,18 @@
         <button id="node-add-btn" class="ghost"><span data-icon="plus"></span>Add computer</button>
       </div>
       <div id="node-add-result" class="hint"></div>
+      <details id="helper-box">
+        <summary>Helper model: <span id="helper-state">off</span></summary>
+        <div class="hint">A small second model for simple subtasks, on a graphics card your everyday model does not use. Qwen gives it mechanical work (small edits, searches, boilerplate) while the everyday model works on the harder subtasks, then checks the result. It helps when a task splits into separate parts, not for one big file. A model file of up to about 7 GB suits a 12 GB card.</div>
+        <div class="mcp-add">
+          <label>Computer <select id="helper-node"></select></label>
+          <label>Model <select id="helper-model"></select></label>
+          <label>Graphics card <select id="helper-card"></select></label>
+          <button id="helper-test" class="primary">Test and turn on</button>
+          <button id="helper-off" class="ghost">Turn off</button>
+        </div>
+        <div id="helper-status" class="hint"></div>
+      </details>
       <details id="strata-guide">
         <summary>Run a much bigger model with Strata</summary>
         <div class="hint"><a href="https://github.com/Niko1221/Strata" target="_blank">Strata</a> runs large mixture-of-experts models on a gaming PC: the busiest parts on the graphics cards, the rest in RAM. Install it on the PC that should run the model, start a model with the command below, then add that PC here with its address (<code>http://its-ip:8080</code>). QWS finds Strata on its own and uses the context it reports. A node marked ⚡ runs stuck steps there.</div>
@@ -583,6 +595,7 @@
   <script src="history.js"></script>
   <script src="stepbudget.js"></script>
   <script src="speedtune.js"></script>
+  <script src="helper.js"></script>
   <script src="tailnet.js"></script>
   <script src="agent-loop.js"></script>
   <script src="automations.js"></script>

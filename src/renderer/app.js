@@ -2506,6 +2506,14 @@ function bindUi() {
     e.preventDefault();
     addImageFiles(files);
   });
+  $('#helper-box').ontoggle = () => { if ($('#helper-box').open) fillHelper(); };
+  $('#helper-node').onchange = fillHelper;
+  $('#helper-test').onclick = testHelper;
+  $('#helper-off').onclick = async () => {
+    state.settings = await api.setSettings({ helper: { ...state.settings.helper, on: false } });
+    helperState();
+    $('#helper-status').textContent = 'Off. Simple subtasks run as before.';
+  };
   $('#node-diag-copy').onclick = () => {
     navigator.clipboard.writeText($('#node-diag').textContent).then(() => flash('Report copied'), () => flash('Copy failed — select the text instead'));
   };

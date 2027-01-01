@@ -1,6 +1,6 @@
 {
   "name": "qwen-workspace",
-  "version": "0.75.0",
+  "version": "0.76.0",
   "description": "Desktop coding workspace powered by Qwen (Ollama, LM Studio, or any OpenAI-compatible API)",
   "main": "src/main.js",
   "scripts": {
@@ -27,6 +27,7 @@
     "test:e2e:rmmodel": "node test/e2e-rmmodel.mjs",
     "test:e2e:stepbudget": "node test/e2e-stepbudget.mjs",
     "test:e2e:speedtune": "node test/e2e-speedtune.mjs",
+    "test:e2e:helper": "node test/e2e-helper.mjs",
     "test:e2e:plannerdown": "node test/e2e-plannerdown.mjs",
     "test:e2e:tailnet": "node test/e2e-tailnet.mjs",
     "test:e2e:usualollama": "node test/e2e-usualollama.mjs",

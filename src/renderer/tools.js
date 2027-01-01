@@ -405,8 +405,12 @@ const DELEGATE_TOOL = {
 function parallelSubagents() {
   return state.settings.provider === 'ollama' && Nodes.multiNode(state.settings);
 }
+// The helper model for light subtasks (helper.js), when it is on.
+function activeHelper() {
+  return state.settings.provider === 'ollama' ? Helper.active(state.settings, Nodes.normalizeNodes(state.settings)) : null;
+}
 function subagentsAvailable(c) {
-  return !c?.isSubagent && state.settings.subagents !== false && (parallelSubagents() || highPerfConfigured() || !!heavyOverride());
+  return !c?.isSubagent && state.settings.subagents !== false && (parallelSubagents() || !!activeHelper() || highPerfConfigured() || !!heavyOverride());
 }
 
 function toolsFor(c) {

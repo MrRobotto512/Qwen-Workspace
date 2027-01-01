@@ -66,7 +66,7 @@ function systemPrompt(c) {
       '- For tasks with 3 or more steps, keep a plan with todo_write and update it as you finish each step.',
       '- When a task looks like earlier work (a recurring error, a toolchain or app type you set up before), search_history finds how it was done. When the user states a lasting fact about themselves or their setup (their machines, OS, preferred stacks), save it with remember.',
       '- When you need several independent lookups (reads, searches, listings), request them all in the same reply; they run in parallel. Edits and commands run one at a time, in the order you give them.',
-      subagentsAvailable(c) ? `- delegate_tasks hands subtasks to fresh agents${parallelSubagents() ? ' (at the same time, on your other machines)' : ''}. Give each its own files and all the context it needs; do dependent steps yourself. Pick each one's tier: "strong" for work that needs the best model or fresh eyes (writing or reviewing a spec, design, a bug you could not fix, verifying finished work), "light" for simple mechanical work, else "mid".` : null,
+      subagentsAvailable(c) ? `- delegate_tasks hands subtasks to fresh agents${parallelSubagents() ? ' (at the same time, on your other machines)' : activeHelper() ? ' (a "light" one runs on a second, smaller model at the same time as the others)' : ''}. Give each its own files and all the context it needs; do dependent steps yourself. Pick each one's tier: "strong" for work that needs the best model or fresh eyes (writing or reviewing a spec, design, a bug you could not fix, verifying finished work), "light" for simple mechanical work, else "mid".` : null,
       '- Install what the task needs instead of asking the user to do it by hand: when a command fails because a program is "not found" or "not recognized" (a compiler, SDK, CLI or build tool), install the missing tool with install_app (a winget id like "OpenJS.NodeJS" or "Rustlang.Rustup", or a plain name) — or install_git for Git — then retry.',
       '- A build or install that takes long is normal: pass timeout_seconds (up to 3600) to run_command instead of splitting the build or giving up when the 2-minute default cuts it off.',
       '- Windows "permission" errors usually are not about rights: "Filename too long" means long paths — run `git config --global core.longpaths true` (the app enables this when git is available) and retry, or clone to a short path like D:/dev. "Access is denied" during a build usually means the folder is protected (never work in Program Files or C:/Windows — use the project folder), synced by OneDrive, or a file is locked by a previous build (retry, or kill leftover MSBuild/cmake processes with taskkill). You already run with the user\'s full rights and cannot elevate a command; if something genuinely needs administrator rights, say so and ask the user to run that one step.',
@@ -489,9 +489,11 @@ async function afterWrite(c, p, before, out, { edit = false, after = null } = {}
 
 // A long tool output, fitted to the result budget (toolbudget.js): its start and its end, and
 // the whole of it saved to .qwen/output/ for read_file when anything was cut.
+// The window a conversation's requests ask for: the helper model has one of its own.
+const windowOf = (c) => Number(c?.fixedOverride?.contextLength) || Number(state.settings.contextLength) || 0;
 async function fitResult(c, text, label) {
   const s = String(text ?? '');
-  const max = ToolBudget.budgetFor(state.settings.contextLength);
+  const max = ToolBudget.budgetFor(windowOf(c));
   if (s.length <= max) return s;
   let file = null;
   if (state.ws) file = await api.saveOutput(label, s).catch(() => null);
@@ -1415,8 +1417,14 @@ async function subagentTargets(parent, tasks) {
   let health = {};
   let mids = null;
   if (ollama) {
-    await refreshNodeHealth();
-    health = state.nodeHealth.byId;
+    if (Nodes.multiNode(state.settings)) {
+      await refreshNodeHealth();
+      health = state.nodeHealth.byId;
+    } else {
+      // This PC alone is not watched: ask it now, or every subtask would seem to have no computer.
+      const only = Nodes.normalizeNodes(state.settings).filter((n) => n.enabled);
+      health = Object.fromEntries((await api.nodesCheck(only.map((n) => ({ id: n.id, baseUrl: n.baseUrl }))).catch(() => [])).map((r) => [r.id, r]));
+    }
     mids = Subagents.assignNodes(Nodes.normalizeNodes(state.settings), health, state.settings.model, tasks.length, Nodes.sameModel);
   }
   const midTarget = (i, note = '') => {
@@ -1443,6 +1451,15 @@ async function subagentTargets(parent, tasks) {
         continue;
       }
       targets.push(midTarget(i, 'asked for "strong", but no ⚡ node or planner model is set up — it ran on the everyday model'));
+      continue;
+    }
+    const helper = tier === 'light' && ollama ? activeHelper() : null;
+    if (helper && health[helper.node.id]?.up && Nodes.nodeHasModel(health[helper.node.id], helper.model)) {
+      targets.push({
+        tier, key: `helper:${helper.node.id}`, pinNodeId: helper.node.id, label: `${helper.model} (helper)`,
+        override: { ...(Nodes.nodeOverride(helper.node, health[helper.node.id], helper.model) || {}), provider: 'ollama', baseUrl: helper.node.baseUrl, apiKey: '', model: helper.model, contextLength: helper.numCtx, helper: true },
+        note: 'done by the smaller helper model: check its work before you rely on it'
+      });
       continue;
     }
     if (tier === 'light' && ollama && mids) {
@@ -2308,10 +2325,10 @@ function forgetFitChecks(model) {
 }
 // The main process found that tuned settings no longer load and went on without them, for
 // whichever request it was (a chat, a model check, a summary).
-api.onSpeedTuneOff?.(async ({ model, reason }) => {
+api.onSpeedTuneOff?.(async ({ model, reason, helper }) => {
   state.settings = await api.getSettings();
   forgetFitChecks(model);
-  const text = `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
+  const text = helper ? `The helper model ${model} no longer loads on its card, so it was turned off: the everyday model does those subtasks. Test it again in Settings → Ollama nodes → Helper model.` : `The speed settings tuned for ${model} no longer load, so it runs with Ollama's own again. Tune it again in Settings → Ollama nodes.`;
   if (state.conv) DebugLog.add(state.conv, 'notice', { text: `${text} (${reason})` });
   toast({ key: `tune-off-${model}`, icon: 'alert', timeout: 30000, text });
 });
@@ -2506,7 +2523,7 @@ async function runConversation(c) {
         continue;
       }
       keptAliveUsers.delete(key);
-      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, Number(state.settings.contextLength) || 0).catch(() => {});
+      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, k.numCtx || Number(state.settings.contextLength) || 0).catch(() => {});
     }
   }
 }
@@ -2953,7 +2970,7 @@ async function runConversationInner(c) {
     const speedKey = `${CacheKeep.serverKey(override?.baseUrl || state.settings.baseUrl)}|${stepModel}`;
     const stepTools = () => (!useTools ? undefined : planTurn ? Escalation.planningTools(toolsFor(c)) : architectTurn ? Escalation.architectTools(toolsFor(c)) : toolsFor(c));
     // Another window loads the model anew, and the tools come first in the prompt: all of it is new then.
-    const sentKey = `${speedKey}|${Number(state.settings.contextLength) || 0}|${CacheKeep.fingerprint(JSON.stringify((stepTools() || []).map((t) => t.function.name)))}`;
+    const sentKey = `${speedKey}|${Number(override?.contextLength) || Number(state.settings.contextLength) || 0}|${CacheKeep.fingerprint(JSON.stringify((stepTools() || []).map((t) => t.function.name)))}`;
     const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), newTokens: c.sentTo?.key === sentKey ? Progress.newTokens(c.sentTo.messages, reqMessages) : null, mayGuess: !!c.readKeys?.[speedKey], readRate: state.speeds[speedKey]?.read, writeRate: state.speeds[speedKey]?.write, model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
     // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
@@ -2974,7 +2991,8 @@ async function runConversationInner(c) {
     };
     paintProgress();
     const progTimer = setInterval(paintProgress, 1000);
-    if ((override?.provider || state.settings.provider) === 'ollama') {
+    // (The helper's window was tested on its card: nothing to predict, and no window to lower.)
+    if ((override?.provider || state.settings.provider) === 'ollama' && !override?.helper) {
       const fitBase = override?.baseUrl || state.settings.baseUrl;
       const everyday = !esc && !escLocal && Nodes.sameModel(stepModel, state.settings.model);
       const fitted = await predictGpuFit(c, fitBase, stepModel, !override?.baseUrl || fitBase === state.settings.baseUrl, { auto: everyday }).catch(() => false);
@@ -3025,7 +3043,7 @@ async function runConversationInner(c) {
         if (longer !== override.keepAlive) {
           const kaKey = `${CacheKeep.serverKey(override.baseUrl)}|${stepModel}`;
           if (!c.keptAlive.has(kaKey)) keptAliveUsers.set(kaKey, (keptAliveUsers.get(kaKey) || 0) + 1);
-          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive });
+          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive, numCtx: override.contextLength });
           override = { ...override, keepAlive: longer };
         }
       }
@@ -3089,7 +3107,7 @@ async function runConversationInner(c) {
       continue;
     }
     if (res.ok && !res.aborted) view.setFinal(res.content || '', res.reasoning || '');
-    if (res.ok && !res.aborted && (override?.provider || state.settings.provider) === 'ollama') {
+    if (res.ok && !res.aborted && (override?.provider || state.settings.provider) === 'ollama' && !override?.helper) {
       checkGpuSpill(c, override?.baseUrl || state.settings.baseUrl, override?.model || state.settings.model);
     }
     // Cloud responses report prompt/completion tokens; feed the cost meter. Local providers
@@ -4017,7 +4035,7 @@ function estimateTokens(messages) {
 // prompt was larger than the window) — when the estimate of the whole prompt exceeds the
 // window, the estimate wins, so compaction and the overflow warning still fire.
 function contextUse(c) {
-  const size = Number(c.usage?.contextLength) || Number(state.settings.contextLength) || 32768;
+  const size = Number(c.usage?.contextLength) || windowOf(c) || 32768;
   const estimate = estimateTokens([{ content: systemPrompt(c) }, ...c.history]);
   if (c.usage?.promptTokens && c.usageAt <= c.history.length) {
     const measured = c.usage.promptTokens + estimateTokens(c.history.slice(c.usageAt));

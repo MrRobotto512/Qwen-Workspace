@@ -2,7 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('api', {
   getSettings: () => ipcRenderer.invoke('settings:get'),
-  setSettings: (patch) => ipcRenderer.invoke('settings:set', patch),
+  setSettings: (patch, opts) => ipcRenderer.invoke('settings:set', patch, opts),
 
   pickWorkspace: () => ipcRenderer.invoke('workspace:pick'),
   setWorkspace: (dir) => ipcRenderer.invoke('workspace:set', dir),
