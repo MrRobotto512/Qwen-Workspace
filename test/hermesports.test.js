@@ -151,3 +151,14 @@ test('secrets are hidden with stable placeholders and restored for writes', () =
   const pem = RD.redactText('-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----', RD.createVault());
   assert.match(pem.text, /^«redacted secret #1 \(private key…\)»$/);
 });
+
+test('an old read leaves an outline with line numbers, so only the part needed is read again', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  const call = { function: { name: 'read_file', arguments: '{"path":"modules/a.js"}' } };
+  const body = ['// head', 'const PAL = {};', 'function wall(a){', '    const inner = 1;', '        let deep = 2;', '}', 'REGISTRY["glass-tower"] = function create(){', '};'].join('\n');
+  const t = T.summarizeResult(call, `modules/a.js (260 lines), showing lines 101-108:\n${body}\n[152 more lines. Call read_file with start_line=109 to continue.]`);
+  assert.match(t, /lines 101-108 of 260.*PAL 102, wall 103, inner 104, REGISTRY\["glass-tower"\] 107\. Read again only the lines you need/);
+  assert.ok(/^\[Earlier result of /.test(t));
+  const many = T.summarizeResult(call, `a.js (400 lines):\n${Array.from({ length: 400 }, (_, i) => `function f${i}(){}`).join('\n')}`);
+  assert.ok(/and 370 more/.test(many) && many.length < 900);
+});

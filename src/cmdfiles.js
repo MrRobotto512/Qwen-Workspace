@@ -21,11 +21,9 @@ const LEFT = 0.4; // less than this share left: most of the file is gone
 
 // Files that programs rightly rewrite or empty: locks, logs, generated output.
 const MACHINE = /(?:^|\/)(?:package-lock\.json|[^/]*[.-]lock(?:\.\w+)?|[^/]*\.(?:log|map|tmp|csv|tsv|out|min\.\w+|snap))$/i;
-// git commands that bring in other versions of files on purpose.
-const VERSIONS = /(?:^|[&|;\n(]\s*)git(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i;
 // A script written out in the command that writes files.
-const INLINE = /(?:\bnode(?:\.exe)?\s+(?:-e|--eval|-p)|\bpy(?:thon3?)?(?:\.exe)?\s+-c|\bpowershell|\bpwsh|\bsed\s+-i|\bperl\s+-\w*[pi]e?)\b/i;
-const WRITES = /writeFile|Set-Content|Out-File|Add-Content|WriteAll(?:Text|Lines)|\bsed\s+-i|\bperl\s+-\w*i|\bopen\([^)]*['"][wa]b?['"]|write_text|[^=\s>]\s*>\s*["']?[\w./\\ -]+\.\w+/i;
+const INLINE = /(?:\bnode(?:\.exe)?\b[^&|;"']*?\s(?:-e|--eval|-p)|\bpy(?:thon[\d.]*)?(?:\.exe)?\b[^&|;"']*?\s-c|\bpowershell|\bpwsh|\bsed\s+-i|\bperl\s+-\w*[pi]e?)\b/i;
+const WRITES = /writeFile|Set-Content|Out-File|Add-Content|WriteAll(?:Text|Lines)|\bsed\s+-i|\bperl\s+-\w*i|\bopen\([^)]*['"][wa]b?\\?['"]|write_text|\|\s*(?:sc|ac)\s|[^=\s>]\s*>\s*["']?[\w./\\ -]+\.\w+/i;
 
 // UTF-8, or the UTF-16 that Windows PowerShell's ">" and Out-File write; null for other data.
 function decode(buf) {
@@ -80,12 +78,29 @@ async function snapshot(root, ignored, known = null, now = Date.now) {
 function oneOff(command, own = []) {
   if (INLINE.test(command) && WRITES.test(command)) return true;
   if (/\bsed\s+-i/.test(command) || /^\s*(?:type|echo|cat|findstr|more|head|tail)\b[^|&]*[^=]>\s*\S/i.test(command)) return true;
+  return !!ownScript(command, own);
+}
+// The script Qwen created in this task that the command runs, or undefined.
+function ownScript(command, own) {
   const c = command.replace(/\\/g, '/');
-  return own.some((p) => /\.(?:[cm]?js|py|ps1|bat|cmd|sh|rb|pl|ts)$/i.test(p) && new RegExp(`\\b(?:node|py|python3?|powershell|pwsh|bash|sh|ruby|perl|cmd|tsx|call)\\b[^&|;]*(?:^|[\\s"'./])${p.replace(/[^\w]/g, '\\$&')}(?=$|[\\s"'&|;])`, 'i').test(c));
+  const moves = /\b(?:cd|pushd|Set-Location)\s/i.test(c);
+  const esc = (p) => p.replace(/[^\w]/g, '\\$&');
+  return own.find((p) => {
+    if (!/\.(?:[cm]?js|py|ps1|bat|cmd|sh|rb|pl|ts)$/i.test(p)) return false;
+    return (moves ? [p, p.split('/').pop()] : [p]).some((n) => new RegExp(`\\b(?:node|py|python3?|powershell|pwsh|bash|sh|ruby|perl|cmd|tsx|call)\\b[^&|;]*(?:^|[\\s"'./])${esc(n)}(?=$|[\\s"'&|;])`, 'i').test(c)
+      || (/\.(?:bat|cmd|ps1|sh)$/i.test(n) && new RegExp(`(?:^|[&|;])\\s*["']?(?:\\./)?${esc(n)}(?=$|[\\s"'&|;])`, 'i').test(c)));
+  });
+}
+// A program Qwen wrote may rightly write a short file: data it keeps, a page it generates from
+// other sources. It is an edit only when its text both reads and writes that very file.
+const DATA = /\.(?:jsonl?|db|sqlite3?|xml|ya?ml|txt|ini|toml|html?\.gz)$/i;
+function editsIt(text, rel) {
+  const name = rel.split('/').pop();
+  return !DATA.test(rel) && text.includes(name) && /readFile|\bopen\(|read_text|Get-Content|\bgc\b|ReadAll/i.test(text) && /writeFile|\bopen\([^)]*["'][wa]|write_text|Set-Content|Out-File|WriteAll|>/i.test(text);
 }
 // Whether a command wiped a file rather than changed it.
 function wiped(rel, before, after, command, own) {
-  if (MACHINE.test(rel) || VERSIONS.test(command) || !oneOff(command, own)) return false;
+  if (MACHINE.test(rel) || !oneOff(command, own)) return false; // a git command alone is no one-off script
   return before.length >= BIG && after.length < before.length * LEFT;
 }
 // Most of what left the file is in other files the command changed: split up, not lost.
@@ -97,6 +112,7 @@ function moved(before, after, others) {
   return gone.filter((l) => there.has(l)).length > gone.length / 2;
 }
 
+const backupOf = (c, rel, before) => c.rel.startsWith(`${rel}.`) || /\.(?:bak|orig|old|backup)\w*$|backup/i.test(c.rel) || (c.before === null && c.after === before && c.rel.split('.').pop() === rel.split('.').pop() && /copy|backup|old|orig|save/i.test(c.rel));
 // Compare two looks; wiped files are written back. Returns { files: [{ path, before, after,
 // restored, left, plain }], more, touched }: `before`/`after` are texts, null for a file that did
 // not exist; `plain` false when the old text can't be written back as it was (another encoding);
@@ -120,10 +136,13 @@ async function settle(root, a, b, command, { own = [], mine = () => false, resto
     changed.push({ rel, x, before, after });
   }
   for (const { rel, x, before, after } of changed) {
-    const wipe = before !== null && after !== null && wiped(rel, before, after, command, own) && !moved(before, after, changed.filter((c) => c.rel !== rel && c.after).map((c) => c.after));
+    const wipe = before !== null && after !== null && wiped(rel, before, after, command, own) && !moved(before, after, changed.filter((c) => c.rel !== rel && c.after && !backupOf(c, rel, before)).map((c) => c.after));
+    const script = wipe && !INLINE.test(command) ? ownScript(command, own) : undefined;
+    const source = script && (b.files.get(script)?.buf || a.files.get(script)?.buf);
+    const edit = !script || (!!source && editsIt(source.toString('utf8'), rel));
     if (!wipe && files.length >= MAX_REPORT) { more++; continue; }
     let restored = false;
-    if (wipe && restore) {
+    if (wipe && restore && edit) {
       const abs = path.join(root, rel);
       try {
         // Only if nobody saved it again since.
@@ -139,7 +158,7 @@ async function settle(root, a, b, command, { own = [], mine = () => false, resto
     }
     files.push({ path: rel, before, after: restored ? before : after, restored, left: wipe ? lines(after) : undefined, plain: !x || faithful(x.buf, before) });
   }
-  return { files, more, touched };
+  return { files, more, touched, oneOff: oneOff(command, own) };
 }
 
 module.exports = { snapshot, settle, wiped, oneOff, decode };

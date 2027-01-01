@@ -62,9 +62,19 @@ test('what PowerShell leaves as UTF-16 is seen too, and git beside an edit does 
 
 test('a script Qwen wrote in this task is one-off; splitting a file is no loss', async () => {
   const cut = (p) => p.put('page.html', 'x');
-  assert.ok((await after({ 'page.html': big }, 'node fix.js', cut, { own: ['fix.js'] })).by['page.html'].restored);
-  assert.ok((await after({ 'page.html': big }, 'cd . && node "tools\\fix.js"', cut, { own: ['tools/fix.js'] })).by['page.html'].restored);
+  const fix = "const s=fs.readFileSync('page.html','utf8');fs.writeFileSync('page.html',s.slice(1,2))";
+  assert.ok((await after({ 'page.html': big, 'fix.js': fix }, 'node fix.js', cut, { own: ['fix.js'] })).by['page.html'].restored);
+  assert.ok((await after({ 'page.html': big, 'tools/fix.js': fix }, 'cd . && node "tools\\fix.js"', cut, { own: ['tools/fix.js'] })).by['page.html'].restored);
   assert.ok(!(await after({ 'page.html': big }, 'node prefix.js', cut, { own: ['fix.js'] })).by['page.html'].restored);
+  assert.ok((await after({ 'page.html': big, 'tools/fix.js': fix }, 'cd tools && node fix.js', cut, { own: ['tools/fix.js'] })).by['page.html'].restored);
+  assert.ok(F.oneOff('.\\fix.bat', ['fix.bat']) && !F.oneOff('npm run build', ['build.js']));
+  const gen = await after({ 'page.html': big, 'gen.js': "fs.writeFileSync('page.html', make())" }, 'node gen.js', cut, { own: ['gen.js'] });
+  assert.ok(!gen.by['page.html'].restored && gen.by['page.html'].left === 1, 'a generator: shown with a warning');
+  assert.ok(!(await after({ 'data.json': big, 'app.js': fix.replace(/page\.html/g, 'data.json') }, 'node app.js', (p) => p.put('data.json', '[]'), { own: ['app.js'] })).by['data.json'].restored);
+  for (const c of [`copy page.html page.html.bak && ${INLINE}`, `git stash && ${INLINE}`, 'py -3 -c "open(\\"page.html\\",\\"w\\").write(s)"', 'powershell -Command "(gc page.html)[1..20] | sc page.html"', 'node --input-type=module -e "writeFileSync(\'page.html\', s)"']) {
+    const t = await after({ 'page.html': big }, c, (p) => { p.put('page.html', 'x'); if (/copy/.test(c)) p.put('page.html.bak', big); });
+    assert.ok(t.by['page.html'].restored && t.r.oneOff, c);
+  }
   const many = Array.from({ length: 300 }, (_, i) => `const value${i} = ${i};`).join('\n');
   const split = await after({ 'big.js': many }, INLINE, (p) => { p.put('big.js', "export * from './a.js';\n"); p.put('a.js', many); });
   assert.ok(!split.by['big.js'].restored && split.by['a.js'].before === null);
@@ -115,6 +125,7 @@ test('an outcome is the same only if nothing but times and addresses differs', (
   assert.strictEqual(o(0, 'done in 1.2s at 12:01:02, port http://localhost:3000'), o(0, 'done in 3 s at 12:05:44,  port http://localhost:4123'));
   assert.notStrictEqual(o(0, 'Imported 1-500, 1500 left'), o(0, 'Imported 501-1000, 1000 left'));
   assert.notStrictEqual(o(1, 'x'), o(0, 'x'));
+  assert.strictEqual(o(0, '(node:12) Warning: x'), o(0, '(node:3456) Warning: x'));
 });
 
 test('a command that should have changed a file says when it did not', () => {
@@ -132,6 +143,8 @@ test('editing by script is not kept as a lesson', () => {
   const got = L.parseLessons('- This project\'s page is edited via `node -e` read/replace/write one-liners\n- Build with npm run build before testing\n- Run node -e "require(\'./x\')" to check the module loads');
   assert.deepStrictEqual(got.map((x) => x.slice(0, 7)), ['- Build', '- Run n']);
   assert.strictEqual(L.parseLessons('- Never edit files with node -e scripts; use edit_file\n- After changing the schema, run python -c "import app" to check it loads').length, 2);
+  assert.strictEqual(L.parseLessons('- Use `sed -i` to replace text in index.html\n- Use node -e to edit files').length, 0);
+  assert.strictEqual(L.parseLessons('- Replace `&&` with `;` in PowerShell commands; 5.1 does not support it\n- Change directories with cd /d; PowerShell needs Set-Location').length, 2);
   assert.strictEqual(L.parseLessons('- The page is edited via node -e one-liners', 9, { all: true }).length, 1, 'what the user keeps already');
 });
 

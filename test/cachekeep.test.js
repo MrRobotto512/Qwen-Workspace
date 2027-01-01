@@ -6,26 +6,21 @@ const TB = require('../src/renderer/toolbudget.js');
 
 const tool = (name, description = '') => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties: {} } } });
 
-test('shouldPrune: first prune at 60%, then only after 15% more growth', () => {
+test('shouldPrune: first prune at 78%, then only after 15% more growth', () => {
   const W = 32768;
-  assert.equal(TB.shouldPrune(0.59 * W, W, 0), false);
-  assert.equal(TB.shouldPrune(0.6 * W, W, 0), true);
-  // after a prune left 0.5W, the next waits for 0.65W, though 60% is passed earlier
-  const mark = 0.5 * W;
-  assert.equal(TB.shouldPrune(0.61 * W, W, mark), false);
-  assert.equal(TB.shouldPrune(0.64 * W, W, mark), false);
-  assert.equal(TB.shouldPrune(0.65 * W, W, mark), true);
-  // a prune that left 0.4W: the 60% line comes first
-  assert.equal(TB.shouldPrune(0.59 * W, W, 0.4 * W), false);
-  assert.equal(TB.shouldPrune(0.6 * W, W, 0.4 * W), true);
-  // a prune that could not get below 60% (mark 0.65W) waits for 0.8W
-  assert.equal(TB.shouldPrune(0.7 * W, W, 0.65 * W), false);
-  assert.equal(TB.shouldPrune(0.8 * W, W, 0.65 * W), true);
+  assert.equal(TB.shouldPrune(0.77 * W, W, 0), false, 'eight files needed side by side stay (v0.81)');
+  assert.equal(TB.shouldPrune(0.78 * W, W, 0), true);
+  // a prune that left 0.5W: the 78% line comes first
+  assert.equal(TB.shouldPrune(0.77 * W, W, 0.5 * W), false);
+  assert.equal(TB.shouldPrune(0.78 * W, W, 0.5 * W), true);
+  // one that left 0.68W waits for 0.83W
+  assert.equal(TB.shouldPrune(0.8 * W, W, 0.68 * W), false);
+  assert.equal(TB.shouldPrune(0.84 * W, W, 0.68 * W), true);
   assert.equal(TB.shouldPrune(1000, 0, 0), false);
   // a mark from another window, or above the current size (history rewound), no longer applies
-  assert.equal(TB.shouldPrune(0.62 * W, W, { tokens: 0.6 * W, window: W }), false);
-  assert.equal(TB.shouldPrune(0.62 * W, W, { tokens: 0.6 * W, window: 2 * W }), true);
-  assert.equal(TB.shouldPrune(0.62 * W, W, { tokens: 0.7 * W, window: W }), true);
+  assert.equal(TB.shouldPrune(0.8 * W, W, { tokens: 0.7 * W, window: W }), false);
+  assert.equal(TB.shouldPrune(0.8 * W, W, { tokens: 0.7 * W, window: 2 * W }), true);
+  assert.equal(TB.shouldPrune(0.8 * W, W, { tokens: 0.82 * W, window: W }), true);
   // before compaction a prune is always tried
   assert.equal(TB.shouldPrune(0.86 * W, W, { tokens: 0.75 * W, window: W }, 0.85), true);
 });

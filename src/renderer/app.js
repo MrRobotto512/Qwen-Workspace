@@ -1127,7 +1127,7 @@ async function buildAttachments() {
     // 60,000 characters open): its start goes along, the rest is there to be read.
     // Without tools it can't, so much more goes along; the window setting is about local models.
     const tools = state.settings.agentMode && !!state.ws;
-    const local = state.settings.provider === 'ollama';
+    const local = Strata.isLocalProvider(state.settings.provider);
     const room = local ? Math.max(4000, Math.min(MAX_ATTACH, Math.floor(((windowOf(state.conv) || 32_768) * 3.5 * (tools ? 0.15 : 0.5)) / files.size))) : MAX_ATTACH;
     if (text.length > room) {
       const all = text.split('\n').length;

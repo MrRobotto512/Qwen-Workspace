@@ -934,7 +934,8 @@ async function executeTool(c, call, row) {
         termWrite(`\n❯ ${cmd}  (Qwen)\n`, 'term-cmd');
         setActivity(c, `Running ${cmd}`);
         const r = await api.runCommand(cmd, timeoutMs, c.id, { watch: !isReadOnlyCommand(cmd), own: [...c.changes].filter(([, x]) => x.original === null).map(([f]) => f) });
-        c.cmdOutcome = CmdRepeat.outcome(r.code, r.output);
+        // A failing command is the stop rule's business (failstreak.js).
+        c.cmdOutcome = r.code !== 0 && state.settings.stopRule !== false ? null : CmdRepeat.outcome(r.code, r.output);
         c.cmdChanged = noteCommandFiles(c, cmd, r.change);
         termWrite(`[exit code ${r.code}]\n`, 'term-exit');
         row.setBody(r.output || '(no output)');
@@ -3975,7 +3976,7 @@ async function runOrSkip(c, call, row, seen, step) {
 // or may have.
 function noteCommandFiles(c, cmd, change) {
   if (!change) return !isReadOnlyCommand(cmd); // not known: it may have
-  const git = /\bgit(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i.test(cmd); // other versions of files, not the task's work
+  const git = !change.oneOff && /\bgit(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i.test(cmd); // other versions of files, not the task's work
   const odd = [];
   let changed = change.touched > 0 || !change.complete;
   for (const f of change.files) {

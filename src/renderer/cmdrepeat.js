@@ -31,7 +31,7 @@ function note(watch, command, print, changed) {
 // What a run came out as. Only what differs from run to run by itself is masked: times, dates,
 // addresses, ports. "500 left" after "1000 left" is another outcome.
 function outcome(code, output) {
-  return `${code}\n${String(output || '').replace(/0x[0-9a-f]{4,}/gi, '#').replace(/\d{4}-\d\d-\d\d[T ]?|\b\d{1,2}:\d\d(?::\d\d)?(?:[.,]\d+)?(?:\s*[AP]M)?|\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|seconds|µs|min)\b|(?<=localhost:|127\.0\.0\.1:)\d+/gi, '#').replace(/\s+/g, ' ').trim()}`;
+  return `${code}\n${String(output || '').replace(/\(node:\d+\)/g, '(node:#)').replace(/\bpid[\s:=#]*\d+/gi, 'pid #').replace(/0x[0-9a-f]{4,}/gi, '#').replace(/\d{4}-\d\d-\d\d[T ]?|\b\d{1,2}:\d\d(?::\d\d)?(?:[.,]\d+)?(?:\s*[AP]M)?|\b\d+(?:[.,]\d+)?\s*(?:ms|s|sec|seconds|µs|min)\b|(?<=localhost:|127\.0\.0\.1:)\d+/gi, '#').replace(/\s+/g, ' ').trim()}`;
 }
 // A file was changed by an edit, the user answered, something was installed: what ran before may come out differently now.
 function worked(watch) {

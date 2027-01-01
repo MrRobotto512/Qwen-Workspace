@@ -38,7 +38,10 @@ function headTail(text, max, headShare = 0.4) {
 const savedNote = (file, lines) => `[The full output (${lines} lines) is saved in ${file}: read_file it with start_line to see the part that was cut.]`;
 
 // ---------- pruning old results ----------
-const PRUNE_AT = 0.6; // share of the window at which old results are pruned
+// Share of the window at which old results are pruned. It was 0.6 until v0.81: a field test had Qwen
+// read eight modules it needed side by side (46K tokens, in a 65K window), lose them at 60%, and
+// read them again, four times over, without one edit.
+const PRUNE_AT = 0.78;
 const KEEP_RESULT = 600; // results this short are kept as they are
 
 // Prune in big, rare chunks (v0.64, from Strata's message-boundary cache): the model server
@@ -48,7 +51,7 @@ const KEEP_RESULT = 600; // results this short are kept as they are
 // keeps only the newest PRUNE_TAIL of the window whole and shortens everything before it at
 // once, and the next prune waits until the conversation has grown PRUNE_STEP of the window
 // since then, so most steps change nothing behind the newest message.
-const PRUNE_TAIL = 0.15;
+const PRUNE_TAIL = 0.3;
 const PRUNE_STEP = 0.15;
 // A prune makes the model server read the prompt again, all of it with Qwen3.5 and newer, which
 // cannot go back to a point in the middle. A field report (v0.78): one old result shortened per
@@ -86,10 +89,28 @@ function callLabel(call) {
   return `${name}${what ? ` ${String(what).replace(/\s+/g, ' ').slice(0, 80)}` : ''}`;
 }
 
+// What a file defines, with line numbers, so that only the part needed is read again.
+const DEFINES = /^\s{0,4}(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?\s+([\w$]+)|class\s+([\w$]+)|(?:const|let|var)\s+([\w$]+)\s*=|def\s+(\w+)|(?:pub\s+)?(?:fn|struct|enum|impl)\s+(\w+)|([\w$.]+\[["'][^"']+["']\])\s*=|(#{1,3}\s+\S.{0,50}))/;
+function outline(lines, first) {
+  const out = [];
+  lines.forEach((l, i) => {
+    const m = DEFINES.exec(l);
+    const name = m && m.slice(1).find(Boolean);
+    if (name) out.push(`${name.trim()} ${first + i}`);
+  });
+  if (out.length <= 30) return out.join(', ');
+  const step = out.length / 30;
+  return `${Array.from({ length: 30 }, (_, i) => out[Math.floor(i * step)]).join(', ')} and ${out.length - 30} more`;
+}
 // One line in place of an old result: what ran, how it went, how big it was.
 function summarizeResult(call, content) {
   const t = String(content || '');
   const lines = t.split('\n');
+  const read = call?.function?.name === 'read_file' && /^.{1,300} \((\d+) lines\)(?:, showing lines (\d+)-(\d+))?:$/.exec(lines[0]);
+  if (read) {
+    const has = outline(lines.slice(1), Number(read[2]) || 1);
+    return `[Earlier result of ${callLabel(call)}: ${read[2] ? `lines ${read[2]}-${read[3]} of ${read[1]}` : `${read[1]} lines`}, shortened to save room.${has ? ` It has (name and line): ${has}.` : ''} Read again only the lines you need, with start_line and end_line.]`;
+  }
   const first = lines.find((l) => l.trim()) || '';
   const exit = /^Exit code: (-?\d+)/m.exec(t);
   const errs = (t.match(/\b(error|failed|exception|traceback)\b/gi) || []).length;

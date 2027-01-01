@@ -12,7 +12,7 @@ const SECTION_CAP = 40; // lines; past this, a merge of old entries is proposed 
 
 // A lesson that files are changed with one-line scripts is a habit to drop, not to keep: it made
 // every later task do so (a field report).
-const SCRIPT_EDITS = /\b(?:edit|chang|replac|modif|rewrit)\w*\b[^.]{0,40}\b(?:with|via|using|by|through)\b[^.]{0,20}(?:node -e|python -c|sed -i|one-liner|Set-Content|PowerShell)/i;
+const SCRIPT_EDITS = /\b(?:edit|chang|replac|modif|rewrit)\w*\b[^.;]{0,40}\b(?:with|via|using|by|through)\s+(?:an?\s+|inline\s+)?(?:node -e|python -c|sed -i|(?:\w+ )?one-liners?|Set-Content|PowerShell (?:script|one-liner|command)s?)|\buse\s+(?:an?\s+)?(?:node -e|python -c|sed -i|(?:\w+ )?one-liners?|Set-Content|PowerShell (?:script|one-liner|command)s?)[^.]{0,30}\b(?:to|for)\s+(?:edit|chang|replac|modif|rewrit)/i;
 const WARNS = /\b(?:never|don't|do not|avoid|instead|not with|destroy\w*|wreck\w*)\b/i;
 const SCRIPT_LESSON = { test: (t) => SCRIPT_EDITS.test(t) && !WARNS.test(t) };
 
