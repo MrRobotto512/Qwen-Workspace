@@ -4,7 +4,7 @@ const assert = require('node:assert');
 const S = require('../src/renderer/scenecheck.js');
 
 const geo = (groups = [], array = [0, 0, 0, 1, 0, 0, 0, 1, 0]) => ({ attributes: { position: { count: array.length / 3, array } }, groups });
-const mesh = (o) => ({ isMesh: true, name: '', material: { lights: true }, geometry: geo(), matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, ...o });
+const mesh = (o) => ({ isMesh: true, name: '', material: { isMeshStandardMaterial: true }, geometry: geo(), matrixWorld: { elements: [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1] }, ...o });
 const inst = (count, room, o) => mesh({ isInstancedMesh: true, count, instanceMatrix: { count: room }, ...o });
 const page = (objects) => [{ isScene: true, traverseVisible: (f) => objects.forEach(f) }, { info: { render: { calls: 4, triangles: 350000 } }, domElement: {} }];
 
@@ -30,8 +30,18 @@ test('parts without a material and a road that faces down', () => {
   const tower = inst(3, 9, { name: 'glass-tower', material: [{}, {}, {}], geometry: geo(groups) });
   const facing = (y, side = 0) => mesh({ name: `road${y}${side}`, material: { side }, geometry: { ...geo(), attributes: { ...geo().attributes, normal: { count: 3, array: [0, y, 0, 0, y, 0, 0, y, 0] } } } });
   const r = S.report(S.inspect(page([{ isLight: true }, tower, facing(-1), facing(1), facing(-1, 2)])));
-  assert.strictEqual(r.bad, 2);
+  assert.strictEqual(r.bad, 1, 'a ceiling faces down too: only said');
   assert.match(r.text, /1 mesh has groups that point to materials that do not exist \(glass-tower\), for example materialIndex 59 with 3 materials: those parts, up to 95%/);
   assert.match(r.text, /1 mesh faces straight down \(road-10\)/);
   assert.ok(!/mergeGeometries\(list, true\) does it/.test(r.text));
+});
+
+test('what is right in many scenes is no error', () => {
+  const sky = mesh({ material: { visible: false }, geometry: geo([], [NaN, 0, 0]) });
+  const box = mesh({ material: [{}, null], geometry: geo([{ materialIndex: 0, count: 3 }, { materialIndex: 1, count: 3 }]) });
+  const pool = mesh({ matrixWorld: { elements: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1] } });
+  const scene = page([{ isLight: true }, sky, box, pool, mesh({ geometry: geo([], []) })]);
+  scene[1].info.render.calls = 1;
+  const r = S.report(S.inspect(scene));
+  assert.ok(r.bad === 0 && !/NEVER DRAWN|draw call/.test(r.text) && /scaled to zero[^]*Fine for a pool/.test(r.text), r.text);
 });

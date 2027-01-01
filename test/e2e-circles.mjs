@@ -58,7 +58,7 @@ const server = http.createServer((req, res) => {
       seen.at(-1).roles = b.messages.length;
       if (/Write the notes the agent needs/.test(last)) return send(res, { role: 'assistant', content: `f1.js provides helperOne(a, b). ${'It matters for the page. '.repeat(14)}Next: change line 256 of page.html.` });
       const took = b.messages.some((m) => /These are working notes on them/.test(String(m.content)));
-      call = took ? (seen.some((s) => s.edited) ? null : !seen.some((s) => /your notes cover f1\.js/.test(s.last)) ? ['read_file', { path: 'f1.js' }] : /Your next call must change a file/.test(last) ? edit : ['read_file', { path: `f${2 + Math.floor((looks += 1) / 2)}.js`, start_line: 1 + 125 * (looks % 2), end_line: 125 + 125 * (looks % 2) }]) : ['read_file', { path: `f${seen.length}.js` }];
+      call = took ? (seen.some((s) => s.edited) ? null : !seen.some((s) => /your notes cover f1\.js/.test(s.last)) ? ['read_file', { path: 'f1.js' }] : /Your next call must change a file/.test(last) ? edit : ['read_file', { path: `f${2 + Math.floor((looks += 1) / 2)}.js`, start_line: 1 + 125 * (looks % 2), end_line: 125 + 125 * (looks % 2) }]) : seen.length === 2 ? ['edit_file', { path: 'f1.js', old_text: 'function helper1(a, b) {}', new_text: 'function helper1(a, b, EDITED) {}' }] : ['read_file', { path: `f${seen.length}.js` }];
       if (call === edit) seen.at(-1).edited = true;
       seen.at(-1).all = JSON.stringify(b.messages);
     }
@@ -75,6 +75,7 @@ const server = http.createServer((req, res) => {
       else call = again === 1 && !seen.some((s) => s.planned) ? plan(1) : null;
       if (call && call[0] === 'todo_write' && n > 1) seen.at(-1).planned = true;
     }
+    if (mode === 'plan only') call = seen.length === 1 ? ['todo_write', { todos: [{ content: 'add the marker', status: 'pending' }] }] : null;
     if (mode === 'undo') {
       const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
       call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
@@ -140,8 +141,12 @@ try {
   const help = seen.findIndex((s) => /same lookups in circles[^]*Go on with the plan: add the marker/.test(s.last));
   if (help < 0 || help > 7) fail(`two searches in turn: helped at request ${help + 1}; ${JSON.stringify(plan).slice(0, 300)}`);
   const open = seen.filter((s) => /your plan has open steps/.test(s.last));
-  if (open.length !== 2 || !/- check the page/.test(open[1].last) || /- add the marker/.test(open[1].last)) fail(`asked to go on ${open.length} times: ${open.map((s) => s.last.slice(0, 200)).join(' | ')}`);
+  if (open.length !== 1 || !/- add the marker\n- check the page/.test(open[0].last)) fail(`asked to go on ${open.length} times: ${open.map((s) => s.last.slice(0, 200)).join(' | ')}`);
   if (!/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`the plan's change was not made: ${JSON.stringify(plan).slice(0, 300)}`);
+
+  // A plan that was asked for, and nothing more, is an answer.
+  const only = await run('plan only');
+  if (seen.length !== 2 || only.status !== 'done') fail(`a plan only: ${seen.length} requests, ${JSON.stringify(only).slice(0, 200)}`);
 
   // 6. two edits that undo each other
   const undo = await run('undo');
@@ -155,6 +160,7 @@ try {
   const next = seen[asked + 1];
   if (asked < 3 || seen.filter((s) => /Write the notes the agent needs/.test(s.last)).length !== 1) fail(`notes asked at request ${asked + 1}`);
   else if (!/some text of file 1 that/.test(seen[asked].last) || !/some text of file 3 that/.test(seen[asked].last) || !/<task>\nput the marker in/.test(seen[asked].last) || seen[asked].tools || seen[asked].roles !== 2 || !seen[asked].brief) fail(`the question for notes: ${seen[asked].last.slice(0, 300)} ${seen[asked].tools} tools`);
+  else if (!/helper1\(a, b, EDITED\)/.test(seen[asked].last) || /helper1\(a, b\)/.test(seen[asked].last) || !/Files changed so far: f1\.js/.test(seen[asked].last)) fail('the notes were made from the old text of a changed file');
   else if (!/helperOne\(a, b\)[^]*Work from these notes/.test(next.last) || !/It has \(name and line\): helper1 1/.test(next.all) || /some text of file \d that/.test(next.all) || next.brief) fail(`the request after the notes: ${next.last.slice(0, 300)}`);
   else if (!/your notes cover f1\.js \(332 lines\)[^]*helper1 1/.test(seen[asked + 2].last)) fail(`a whole file again: ${seen[asked + 2].last.slice(0, 300)}`);
   if (looks < 6 || looks > 13 || !seen.some((s) => s.edited)) fail(`${looks} lookups before the change`);

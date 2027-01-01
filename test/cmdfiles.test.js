@@ -71,6 +71,9 @@ test('a script Qwen wrote in this task is one-off; splitting a file is no loss',
   const gen = await after({ 'page.html': big, 'gen.js': "fs.writeFileSync('page.html', make())" }, 'node gen.js', cut, { own: ['gen.js'] });
   assert.ok(!gen.by['page.html'].restored && gen.by['page.html'].left === 1, 'a generator: shown with a warning');
   assert.ok(!(await after({ 'data.json': big, 'app.js': fix.replace(/page\.html/g, 'data.json') }, 'node app.js', (p) => p.put('data.json', '[]'), { own: ['app.js'] })).by['data.json'].restored);
+  const build = await after({ 'public/index.html': big, 'build.js': "const s=fs.readFileSync('src/index.html','utf8');fs.writeFileSync('public/index.html', min(s))" }, 'node build.js', (p) => p.put('public/index.html', 'x'), { own: ['build.js'] });
+  assert.ok(!build.by['public/index.html'].restored, 'from one folder into another');
+  for (const c of ["git checkout v1 -- page.html && node -e \"fs.writeFileSync('v.txt', '1')\"", 'powershell -Command "git show HEAD~1:page.html | Set-Content page.html"']) assert.ok(!(await after({ 'page.html': big }, c, cut)).by['page.html'].restored, c);
   for (const c of [`copy page.html page.html.bak && ${INLINE}`, `git stash && ${INLINE}`, 'py -3 -c "open(\\"page.html\\",\\"w\\").write(s)"', 'powershell -Command "(gc page.html)[1..20] | sc page.html"', 'node --input-type=module -e "writeFileSync(\'page.html\', s)"']) {
     const t = await after({ 'page.html': big }, c, (p) => { p.put('page.html', 'x'); if (/copy/.test(c)) p.put('page.html.bak', big); });
     assert.ok(t.by['page.html'].restored && t.r.oneOff, c);

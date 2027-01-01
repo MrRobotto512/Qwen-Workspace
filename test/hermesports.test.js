@@ -162,3 +162,11 @@ test('an old read leaves an outline with line numbers, so only the part needed i
   const many = T.summarizeResult(call, `a.js (400 lines):\n${Array.from({ length: 400 }, (_, i) => `function f${i}(){}`).join('\n')}`);
   assert.ok(/and 370 more/.test(many) && many.length < 900);
 });
+
+test('notes cover the lines they were made from, and no others', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  assert.ok(T.covers([[200, 400], [1, 200]], 1, 390) && !T.covers([[1, 40]], 1, 200) && !T.covers([[1, 40], [60, 90]], 30, 80) && !T.covers([], 1, 1));
+  const call = (id, path) => ({ role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'read_file', arguments: JSON.stringify({ path }) } }] });
+  const v = T.filesInView([call('1', 'a.js'), { role: 'tool', tool_call_id: '1', content: 'a.js (900 lines), showing lines 41-80:\nx' }, call('2', 'b.js'), { role: 'tool', tool_call_id: '2', content: 'b.js (3 lines):\ny' }]);
+  assert.deepStrictEqual(v.map((f) => [f.path, f.from, f.to, f.total, f.text]), [['a.js', 41, 80, 900, 'x'], ['b.js', 1, 3, 3, 'y']]);
+});

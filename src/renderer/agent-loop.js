@@ -905,6 +905,7 @@ async function executeTool(c, call, row) {
       case 'todo_write': {
         const todos = todosFromArgs(args, c.todos);
         c.todos = todos;
+        c.planNow = true;
         if (c === state.conv) renderTodoBar();
         // Escalation suggestion (optional, off by default): a plan touching many files is
         // usually planner work. Asked once per conversation, never switched silently.
@@ -2584,6 +2585,9 @@ async function runConversationInner(c) {
   c.fileNotes = null;
   c.repeatSkips = 0;
   c.repeatSigs = null;
+  c.callCycle = [];
+  c.circlingEdits = c.lookedEnough = false;
+  c.lookedUp = c.lookRefused = 0;
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2611,8 +2615,10 @@ async function runConversationInner(c) {
   let cloudDead = false; // the planner is given up for this task (unreachable, or every sibling busy)
   let pickDead = false; // the model picked for this conversation itself failed: finish on the default one
   let planNudges = 0;
-  let planNudgedAt = -1; // how much work there was then
-  const goesOn = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i.test(Honesty.userWords(c.history, { clip: 200 }).at(-1) || '');
+  let planNudgedAt = 0; // how much work there was then
+  const goesOn = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i.test((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
+  c.planNow = goesOn; // whether the plan is this run's: written in it, or gone on with
+  let workDone = 0; // changes and commands, without lookups and plan updates
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
   const nodeRetried = new Set(); // Ollama nodes that already got one retry after not answering
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
@@ -2732,6 +2738,7 @@ async function runConversationInner(c) {
       c.rereads = { files: {} };
       c.cmdRuns = {};
       note('Your message reached Qwen.');
+      c.lookedUp = c.lookRefused = 0;
     }
     const cu = contextUse(c);
     const fixed = fixedPromptTokens(c, useTools);
@@ -3572,9 +3579,11 @@ async function runConversationInner(c) {
       // wrote a fine report after two of five steps and stopped). It goes on as long as there was
       // work since the last time; a question to the user, or nothing new done, ends the turn.
       const open = (c.todos || []).filter((t) => t.status !== 'completed');
-      if (useTools && open.length && (c.todos !== todosAtStart || goesOn) && planNudges < 12 && !/\?\s*$/.test(String(msg.content || '').trim())) {
-        const did = workSeen.size;
-        if (did > planNudgedAt || (planNudgedAt < 0 && did === 0)) {
+      // (Only after changes were made: a plan that was asked for, and nothing more, is an answer.)
+      const asks = /\?/.test(String(msg.content || '').trim().split(/\n\s*\n/).pop());
+      if (useTools && open.length && (c.todos !== todosAtStart || goesOn) && planNudges < (stepPaid ? 3 : 12) && !asks && step < budget.limit - 1) {
+        const did = workDone;
+        if (did > planNudgedAt) {
           planNudges++;
           planNudgedAt = did;
           stall = 0;
@@ -3712,7 +3721,10 @@ async function runConversationInner(c) {
             stepFresh = true;
             // A change is an edit, a write, a plan update or a command that is not a lookup;
             // test_app and run_program only look at the project, however new their output.
-            if (!READ_ONLY_TOOLS.has(name) && name !== 'test_app' && name !== 'run_program' && !(name === 'run_command' && isReadOnlyCommand(commandOf(call)))) stepChange = true;
+            if (!READ_ONLY_TOOLS.has(name) && name !== 'test_app' && name !== 'run_program' && !(name === 'run_command' && isReadOnlyCommand(commandOf(call)))) {
+              stepChange = true;
+              if (!['todo_write', 'ask_user', 'remember', 'load_skill', 'tool_search'].includes(name)) workDone++;
+            }
           }
         }
         if (outs[i].failed && !outs[i].rejected) roundFailed = true;
@@ -3818,16 +3830,17 @@ async function runConversationInner(c) {
       c.circledNow = false;
       c.circling = (c.circling || 0) + 1;
       if (c.circling === 1) unstick(c, c.circlingPath, c.circlingCmd);
-      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : !c.circlingPath ? 'Qwen keeps repeating the same lookups' : 'Qwen keeps reading the same lines');
+      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : !c.circlingPath ? c.circlingEdits ? 'Qwen keeps changing the same lines back and forth' : 'Qwen keeps looking things up instead of going on' : 'Qwen keeps reading the same lines');
     } else if (stepChange) c.circling = 0;
     const circles = c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4);
     if (circles || stall >= STALL_LIMIT * 3) {
       const text = circles
         ? c.circlingCmd ? `Qwen kept running the same command (${CmdRepeat.short(c.circlingCmd)}) with the same outcome, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.`
-          : !c.circlingPath ? 'Qwen kept repeating the same searches, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.'
+          : !c.circlingPath && c.circlingEdits ? 'Qwen kept changing the same lines back and forth, so the task was stopped to save your time. Tell it which version is right.'
+          : !c.circlingPath ? 'Qwen kept looking things up instead of going on, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.'
           : `Qwen kept reading the same part of ${c.circlingPath} without changing anything, so the task was stopped to save your time. Tell it the exact next change, for example which script to fix or what to insert where.`
         : 'Qwen took many steps without getting anywhere, so the task was stopped. Tell it the exact next change.';
-      DebugLog.add(c, 'notice', { text: `stopped: ${circles ? c.circlingCmd ? 'the same command in circles' : !c.circlingPath ? 'the same lookups in circles' : 'reading in circles' : `${stall} steps without progress`}` });
+      DebugLog.add(c, 'notice', { text: `stopped: ${circles ? c.circlingCmd ? 'the same command in circles' : !c.circlingPath ? c.circlingEdits ? 'the same edits in circles' : 'the same lookups in circles' : 'reading in circles' : `${stall} steps without progress`}` });
       c.circling = 0;
       addStopNotice(c, budget, text);
       return true;
@@ -3926,6 +3939,7 @@ async function runOrSkip(c, call, row, seen, step) {
     // Two spellings of one search in turn, eighteen times (a field test): helped like other circles.
     c.repeatSkips = (c.repeatSkips || 0) + 1;
     (c.repeatSigs ||= new Set()).add(sig);
+    c.circlingEdits = false;
     if (c.repeatSkips >= 3) {
       c.circledNow = true;
       c.circlingPath = c.circlingCmd = null;
@@ -3950,16 +3964,19 @@ async function runOrSkip(c, call, row, seen, step) {
   // With notes on the files there is room for looking up details, not for reading everything again
   // in small pieces (a field test: three rounds of it, and no change). A change gives new room.
   const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && isReadOnlyCommand(String(safeArgs(call).command || '')));
-  if (looks && c.fileNotes && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
+  // Only for a task that changes things: one that explains or reviews may read on.
+  const building = !!c.runBefore?.size || (c.planNow && (c.todos || []).some((t) => t.status !== 'completed'));
+  if (looks && c.fileNotes && building && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
     seen.delete(sig);
     c.lookRefused = (c.lookRefused || 0) + 1;
-    if (c.lookRefused > 1) { c.circledNow = true; c.circlingPath = c.circlingCmd = null; }
+    if (c.lookRefused > 1) { c.circledNow = c.lookedEnough = true; c.circlingPath = c.circlingCmd = null; }
     row.setBody('(not run — enough was looked up; a change comes first)');
     DebugLog.add(c, 'tool', { name, meta: 'refused: a change comes first', failed: true });
     return { result: ToolBudget.lookupRefusal(nextStep(c)), meta: 'a change first', failed: true, progress: false };
   }
   // The notes cover this file: single parts of it, not all of it again.
-  if (read && c.fileNotes?.prints[read.path] === read.print && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
+  const noted = read && c.fileNotes?.prints[read.path];
+  if (noted?.print === read?.print && noted && ToolBudget.covers(noted.ranges, read.start, Math.min(read.end || read.lines, read.lines)) && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
     seen.delete(sig);
     row.setBody('(not run — the notes cover this file)');
     DebugLog.add(c, 'tool', { name, what: read.path, meta: 'refused: in the notes', failed: true });
@@ -4001,7 +4018,11 @@ async function runOrSkip(c, call, row, seen, step) {
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
   const write = c.lastWrite;
   if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
-  else if (looks && c.fileNotes && !out.failed) c.lookedUp = (c.lookedUp || 0) + String(out.result || '').length;
+  else if (looks && c.fileNotes && !out.failed) {
+    const was = c.lookedUp || 0;
+    c.lookedUp = was + String(out.result || '').length;
+    if (!building && was <= ToolBudget.LOOKUP_ROOM && c.lookedUp > ToolBudget.LOOKUP_ROOM) out.result += ToolBudget.lookupHint;
+  }
   // An edit that missed, or a write that wants the file read first, asks for a read.
   if (callPath && !write && ['edit_file', 'write_file'].includes(name)) Rereads.ease((c.rereads ||= { files: {} }), callPath, out.meta === 'read it first' ? 0 : undefined);
   if (callPath && ['edit_file', 'write_file', 'delete_file', 'move_file'].includes(name)) {
@@ -4108,10 +4129,10 @@ function unstick(c, path, command) {
     c.usageAt = Number.MAX_SAFE_INTEGER;
     c.pruneMark = 0;
   }
-  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs && c.circlingEdits ? `You were changing the same lines back and forth, so the repeats were taken out of this conversation. Keep the file as it is now; both versions were tried.${nextStep(c)} If you can't tell which version is right, run test_app and decide by what it shows.` : sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)} Make that change now with one edit_file or write_file call; do not search again first.` : key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
+  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs && c.circlingEdits ? `You were changing the same lines back and forth, so the repeats were taken out of this conversation. Keep the file as it is now; both versions were tried.${nextStep(c)} If you can't tell which version is right, run test_app and decide by what it shows.` : sigs && c.lookedEnough ? `You have looked up enough to begin, and more lookups are not run until a file changes.${nextStep(c)} Make one change now with edit_file or write_file, or, if something keeps you from it, tell the user what.` : sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)}` :  key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
   c.freerSteps = 3;
   DebugLog.add(c, 'notice', { text: `${sigs ? c.circlingEdits ? 'the same edits' : 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
-  c.circlingEdits = false;
+  c.lookedEnough = false;
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real
@@ -4333,17 +4354,38 @@ function prunePlan(c, size, tokens) {
 async function notesBeforePrune(c, size, tokens) {
   const { from, worth } = prunePlan(c, size, tokens);
   if (!worth || ToolBudget.filesGoing(c.history, from).length < ToolBudget.NOTES_FROM) return null;
-  const files = ToolBudget.filesInView(c.history);
+  const override = conversationOverride(c) || (await everydayOverride());
+  const provider = override?.provider || state.settings.provider;
+  const paid = isPaidTarget(provider, override?.provider ? override.baseUrl : state.settings.baseUrl, override?.model || state.settings.model);
+  if (paid && !c.capApproved && Costs.capReached(state.settings.spend, state.settings.prices, state.settings.monthlyCapUSD)) return null;
+  // The files as they are now: some were changed since they were read.
+  const files = [];
+  const prints = { ...(c.fileNotes?.prints || {}) };
+  for (const f of ToolBudget.filesInView(c.history)) {
+    const p = normPath(f.path);
+    const now = await api.read(p).catch(() => null);
+    if (now == null) continue;
+    const all = now.split(/\r?\n/);
+    const to = f.from === 1 && f.to >= f.total ? all.length : Math.min(f.to, all.length);
+    const print = LoopGuard.fingerprint(now);
+    if (prints[p]?.print !== print) prints[p] = { print, ranges: [] };
+    prints[p].ranges.push([f.from, to]);
+    files.push({ path: p, head: `${p} (${all.length} lines), lines ${f.from}-${to}`, text: all.slice(f.from - 1, to).join('\n') });
+  }
+  if (!files.length) return null;
   setActivity(c, `Writing notes on ${files.length} files before they leave the window`);
   const id = `n${Date.now()}`;
   c.chatId = id;
   const t0 = Date.now();
-  const task = c.history.filter((m) => m.role === 'user').map((m) => String(m.content).replace(/<system-reminder>[^]*?<\/system-reminder>/g, '').trim()).filter(Boolean).slice(-3).join('\n\n');
+  // What the user asked, the newest first, without the files that were attached to it.
+  const task = c.history.filter((m) => m.role === 'user').map((m) => String(m.content).replace(/<system-reminder>[^]*?<\/system-reminder>/g, '').split('\n\n---\nAttached context:')[0].trim()).filter(Boolean).slice(-3).reverse().map((t) => t.slice(0, 2600)).join('\n\n(before that:)\n');
+  const done = [c.runBefore?.size ? `Files changed so far: ${[...c.runBefore.keys()].slice(0, 30).join(', ')}` : '', c.todos?.length ? todoLines(c.todos) : ''].filter(Boolean).join('\n');
   const res = await api.chatStream(id, {
-    messages: ToolBudget.notesRequest({ task, before: c.fileNotes?.text, files, room: Math.floor(size * 3.2 * 0.78) - task.length - (c.fileNotes?.text.length || 0) }),
+    messages: ToolBudget.notesRequest({ task, done, before: c.fileNotes?.text, files, room: Math.max(8000, Math.floor(size * 3.2 * 0.78) - task.length - (c.fileNotes?.text.length || 0)) }),
     brief: 2500,
-    override: { ...((await everydayOverride()) || {}), maxResponseTokens: 3000 }
+    override: { ...(override || {}), maxResponseTokens: 3000 }
   }).catch((e) => ({ ok: false, error: cleanError(e) }));
+  if (paid && res.usage) recordSpend(c, res.model || override?.model || state.settings.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
   c.chatId = null;
   const text = res.ok && !res.aborted ? stripThink(res.content || '').trim() : '';
   const good = text.length >= 300;
@@ -4351,8 +4393,6 @@ async function notesBeforePrune(c, size, tokens) {
   if (!good) return null;
   c.noteUser?.(`Making room: Qwen wrote down what it needs from ${files.length} files.`);
   const notes = text.slice(0, 10_000);
-  const prints = { ...(c.fileNotes?.prints || {}) };
-  for (const p of new Set(files.map((f) => normPath(f.path)))) prints[p] = LoopGuard.fingerprint(await api.read(p).catch(() => ''));
   c.fileNotes = { text: notes, prints };
   c.lookedUp = c.lookRefused = 0;
   return notes;

@@ -93,14 +93,20 @@ function ownScript(command, own) {
 }
 // A program Qwen wrote may rightly write a short file: data it keeps, a page it generates from
 // other sources. It is an edit only when its text both reads and writes that very file.
+const VERSIONS = /\bgit(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i;
 const DATA = /\.(?:jsonl?|db|sqlite3?|xml|ya?ml|txt|ini|toml|html?\.gz)$/i;
 function editsIt(text, rel) {
   const name = rel.split('/').pop();
-  return !DATA.test(rel) && text.includes(name) && /readFile|\bopen\(|read_text|Get-Content|\bgc\b|ReadAll/i.test(text) && /writeFile|\bopen\([^)]*["'][wa]|write_text|Set-Content|Out-File|WriteAll|>/i.test(text);
+  // It reads src/index.html and writes public/index.html: a build.
+  const paths = new Set((text.replace(/\\+/g, '/').match(/[\w./-]+/g) || []).filter((p) => p === name || p.endsWith(`/${name}`)).map((p) => p.replace(/^\.?\//, '')));
+  return !DATA.test(rel) && paths.size === 1 && /readFile|\bopen\(|read_text|Get-Content|\bgc\b|ReadAll/i.test(text) && /writeFile|\bopen\([^)]*["'][wa]|write_text|Set-Content|Out-File|WriteAll/i.test(text);
 }
 // Whether a command wiped a file rather than changed it.
 function wiped(rel, before, after, command, own) {
   if (MACHINE.test(rel) || !oneOff(command, own)) return false; // a git command alone is no one-off script
+  // Another version brought in on purpose, beside a script that is about something else.
+  if (/\bgit(?:\.exe)?\s+show\b/i.test(command)) return false;
+  if (VERSIONS.test(command) && !command.replace(new RegExp(`${VERSIONS.source}[^&|;]*`, 'gi'), '').includes(rel.split('/').pop())) return false;
   return before.length >= BIG && after.length < before.length * LEFT;
 }
 // Most of what left the file is in other files the command changed: split up, not lost.

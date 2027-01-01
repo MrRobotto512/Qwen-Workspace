@@ -209,13 +209,14 @@ function filesInView(messages) {
     if (call?.function?.name !== 'read_file' || !/^.{1,300} \(\d+ lines\)(?:, showing lines \d+-\d+)?:\n/.test(t)) continue;
     const head = t.slice(0, t.indexOf('\n') - 1);
     out.delete(head);
-    out.set(head, { path: argsOf(call).path || '', head, text: t.slice(t.indexOf('\n') + 1) });
+    const at = /showing lines (\d+)-(\d+)$/.exec(head);
+    out.set(head, { path: argsOf(call).path || '', head, total: Number(/\((\d+) lines\)/.exec(head)[1]), from: at ? Number(at[1]) : 1, to: at ? Number(at[2]) : Number(/\((\d+) lines\)/.exec(head)[1]), text: t.slice(t.indexOf('\n') + 1) });
   }
   return [...out.values()];
 }
 // A request of its own, without tools: asked within the conversation, the model called a tool
 // or thought for minutes instead. `room`: characters for all files together.
-function notesRequest({ task, before, files, room }) {
+function notesRequest({ task, before, done, files, room }) {
   const share = Math.max(2000, Math.floor(room / Math.max(1, files.length)));
   const spare = files.reduce((n, f) => n + Math.max(0, share - f.text.length), 0);
   const big = files.filter((f) => f.text.length > share).length;
@@ -223,7 +224,7 @@ function notesRequest({ task, before, files, room }) {
   const text = files.map((f) => `<file name="${f.head}">\n${headTail(f.text, max, 0.6).text}\n</file>`).join('\n');
   return [
     { role: 'system', content: 'You write working notes for a coding agent whose memory is too small to keep these files in view. The agent will have only your notes and can look up single lines. Be exact: copy names, signatures, parameter order, units and marker texts as they stand in the files. Write no code except signatures. No introduction.' },
-    { role: 'user', content: `${text}\n\n<task>\n${String(task || '').slice(0, 8000)}\n</task>${before ? `\n\n<earlier_notes>\n${before}\n</earlier_notes>` : ''}\n\nWrite the notes the agent needs to finish the task, in at most 900 words:\n1. INTERFACES: what the files expect from each other: every helper they call that is missing or shared, with its exact signature and what the callers pass and use of the result; the shape of what the modules return; how they are registered, with all registered names.\n2. WHERE: in the files to change, the functions and markers that matter, with line numbers.\n3. NEXT: the changes in order, one per line: file, place, what to do. Begin with the first one that is not done yet.` }
+    { role: 'user', content: `${text}\n\n<task>\n${String(task || '').slice(0, 8000)}\n</task>${done ? `\n\n<done_so_far>\n${done}\n</done_so_far>` : ''}${before ? `\n\n<earlier_notes>\n${before}\n</earlier_notes>` : ''}\n\nWrite the notes the agent needs to finish the task, in at most 900 words:\n1. INTERFACES: what the files expect from each other: every helper they call that is missing or shared, with its exact signature and what the callers pass and use of the result; the shape of what the modules return; how they are registered, with all registered names.\n2. WHERE: in the files to change, the functions and markers that matter, with line numbers.\n3. NEXT: the changes in order, one per line: file, place, what to do. The files are shown as they are now, with all changes made so far: leave out what is done. If the task asks for no change, write under FINDINGS instead what the files say about it.` }
   ];
 }
 const notesMessage = (notes) => `<system-reminder>
@@ -231,16 +232,24 @@ The text of the files you read was taken out to make room. These are working not
 
 ${notes}
 
-Work from these notes: make the first change under NEXT now. When a detail is missing, find it with search_code, or read only those lines with start_line and end_line. Whole files are not read again until they change.
+Work from these notes: go on with the first point under NEXT. When a detail is missing, find it with search_code, or read only those lines with start_line and end_line. Whole files are not read again until they change.
 </system-reminder>`;
 // Characters to look up between two changes once there are notes: a page of 450 lines and a module.
 const LOOKUP_ROOM = 36_000;
+// For a task that may ask for no change at all: said once, nothing is refused.
+const lookupHint = `\n[QWS: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens. If that is enough, answer the user or make the first change now.]`;
 const lookupRefusal = (next) => `Not run: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens and changed nothing. That is enough to begin. Your next call must change a file: make the first change under NEXT in your notes with edit_file or write_file, even if a detail is open; test_app will show what is wrong. After each change you can look up again.${next}`;
+// Whether lines from..to lie within what the notes were made from: [[from, to], ...].
+function covers(ranges, from, to) {
+  let at = from;
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) if (a <= at && b >= at) at = b + 1;
+  return at > to;
+}
 // Reading a whole file again that the notes cover: this many lines or fewer are fine.
 const NOTED_LINES = 130;
 const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
 
-const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();
