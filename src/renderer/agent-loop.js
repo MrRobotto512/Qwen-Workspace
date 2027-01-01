@@ -2618,6 +2618,7 @@ async function runConversationInner(c) {
   let planNudges = 0;
   let planNudgedAt = 0; // how much work there was then
   const goesOn = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i.test((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
+  c.wantsChange = ToolBudget.asksForChange((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
   c.planNow = goesOn; // whether the plan is this run's: written in it, or gone on with
   let workDone = 0; // changes and commands, without lookups and plan updates
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
@@ -3967,7 +3968,7 @@ async function runOrSkip(c, call, row, seen, step) {
   // in small pieces (a field test: three rounds of it, and no change). A change gives new room.
   const looks = ['read_file', 'search_code', 'list_files'].includes(name) || (name === 'run_command' && isReadOnlyCommand(String(safeArgs(call).command || '')));
   // Only for a task that changes things: one that explains or reviews may read on.
-  const building = !!c.runBefore?.size || (c.planNow && (c.todos || []).some((t) => t.status !== 'completed'));
+  const building = c.wantsChange || !!c.runBefore?.size || (c.planNow && (c.todos || []).some((t) => t.status !== 'completed'));
   if (looks && c.fileNotes && building && (c.lookedUp || 0) > ToolBudget.LOOKUP_ROOM) {
     seen.delete(sig);
     c.lookRefused = (c.lookRefused || 0) + 1;

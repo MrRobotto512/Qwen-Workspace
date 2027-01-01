@@ -170,3 +170,9 @@ test('notes cover the lines they were made from, and no others', () => {
   const v = T.filesInView([call('1', 'a.js'), { role: 'tool', tool_call_id: '1', content: 'a.js (900 lines), showing lines 41-80:\nx' }, call('2', 'b.js'), { role: 'tool', tool_call_id: '2', content: 'b.js (3 lines):\ny' }]);
   assert.deepStrictEqual(v.map((f) => [f.path, f.from, f.to, f.total, f.text]), [['a.js', 41, 80, 900, 'x'], ['b.js', 1, 3, 3, 'y']]);
 });
+
+test('a task that asks for a change, and one that only asks', () => {
+  const { asksForChange } = require('../src/renderer/toolbudget.js');
+  for (const t of ['Fix the login', 'NemoChunk.html is a city.\n\nFinish it:\n1. Add T', 'please add a dark mode', 'can you make the button blue?']) assert.ok(asksForChange(t), t);
+  for (const t of ['Review these modules and say what to fix', 'explain how the merge works', 'Can you explain what to change?', 'Plan how to add a login, do not change anything', 'just list what you would fix', 'hello', '']) assert.ok(!asksForChange(t), t);
+});

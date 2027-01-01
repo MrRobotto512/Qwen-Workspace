@@ -236,6 +236,15 @@ Work from these notes: go on with the first point under NEXT. When a detail is m
 </system-reminder>`;
 // Characters to look up between two changes once there are notes: a page of 450 lines and a module.
 const LOOKUP_ROOM = 36_000;
+// Whether the user's words ask for something to be made or changed, rather than explained. In
+// doubt false: then lookups are not limited.
+const DO = /\b(?:add|finish|build|implement|replace|create|write|change|update|make|refactor|remove|delete|rename|move|fix|repair|convert|merge|port|integrate|set up|clean up|optimi[sz]e|improve)\b/i;
+const ONLY_ASKS = /\b(?:don'?t|do not|without)\s+(?:\w+\s+){0,2}(?:change|changing|edit|editing|modify|modifying|touch|touching|write|writing|start)\b|\bonly (?:explain|review|plan|tell|list|describe)|\bjust (?:explain|review|plan|tell|list|describe)/i;
+function asksForChange(text) {
+  const t = String(text || '').trim();
+  if (!DO.test(t) || ONLY_ASKS.test(t)) return false;
+  return !/^(?:please\s+|can you\s+|could you\s+)?(?:explain|review|describe|summari[sz]e|list|compare|analy[sz]e|audit|what|why|how|where|which|who|when|is|are|does|do)\b/i.test(t);
+}
 // For a task that may ask for no change at all: said once, nothing is refused.
 const lookupHint = `\n[QWS: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens. If that is enough, answer the user or make the first change now.]`;
 const lookupRefusal = (next) => `Not run: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens and changed nothing. That is enough to begin. Your next call must change a file: make the first change under NEXT in your notes with edit_file or write_file, even if a detail is open; test_app will show what is wrong. After each change you can look up again.${next}`;
@@ -249,7 +258,7 @@ function covers(ranges, from, to) {
 const NOTED_LINES = 130;
 const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
 
-const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, asksForChange, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();
