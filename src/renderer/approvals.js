@@ -33,6 +33,8 @@ function isCommandAllowed(cmd, allowed) {
 }
 
 
+const PsReader = typeof module !== 'undefined' && module.exports ? require('./psread.js') : window.PsRead;
+
 // ---- Read-only commands that run without an approval card ----
 // Ported from Strata's agent gate (github.com/Niko1221/Strata, apps/host/server/agent/plugins/
 // strata-gate.mjs, MIT). Safe by construction: a command is listed WITH the options known to
@@ -211,7 +213,13 @@ function isReadOnlyCommand(command) {
 
 // Pure approval decision for a command, so it can be unit-tested without the UI. A command
 // that provably only reads runs without a card in every mode; dangerous ones still always ask.
-function commandNeedsApproval(mode, command, allowed) {
+// `platform`: PowerShell is only judged on Windows (psread.js). `psRoot`: the open project, when
+// the user chose "Don't ask again for PowerShell in this project"; it counts in Full auto only.
+function commandNeedsApproval(mode, command, allowed, { platform, psRoot } = {}) {
+  if (platform === 'win32' && PsReader.isPowerShell(command)) {
+    if (PsReader.readOnly(command)) return false;
+    if (mode === 'auto' && psRoot && !PsReader.asksWhy(command, psRoot)) return false;
+  }
   if (DANGEROUS_COMMAND.test(command)) return true;
   if (isReadOnlyCommand(command)) return false;
   if (mode === 'auto') return false;

@@ -55,30 +55,46 @@ function verdict({ result, everyday, wasLoaded, everydayCard, sameModel }) {
   return { ok: true };
 }
 
+// Why a helper that is on does not run now: the test held for the everyday model, card and window
+// it was made with. Another one could be unloaded for the helper, which is what the test rules out.
+function paused(settings) {
+  const h = settings?.helper;
+  if (!h?.on || h.off) return '';
+  const now = settings.model;
+  if (ST.tuneKey('x', now) === ST.tuneKey('x', h.model)) return `${now} is your everyday model now`;
+  const was = h.everyday;
+  if (!was) return ''; // the everyday model ran on another computer
+  if (ST.tuneKey('x', now) !== ST.tuneKey('x', was.model)) return `tested next to ${was.model}; test it again with ${now}`;
+  if (Number(settings.contextLength) > Number(was.numCtx)) return 'your context window is larger than in the test; test it again';
+  if ((ST.optionsFor(settings.speedTune, h.baseUrl, now, settings.contextLength).main_gpu ?? null) !== (was.card ?? null)) return `${now} uses other graphics cards now; test it again`;
+  return '';
+}
+
 // The saved helper, when it is on and its computer still has the address it was tested at.
 function active(settings, nodes) {
   const h = settings?.helper;
-  if (!h?.model || !h.on || h.off || !(h.numCtx > 0)) return null;
+  if (!h?.model || !h.on || h.off || !(h.numCtx > 0) || paused(settings)) return null;
   const node = (nodes || []).find((n) => n.id === h.nodeId);
   return node && node.enabled && !node.kind && ST.tuneKey(node.baseUrl, h.model) === ST.tuneKey(h.baseUrl, h.model) ? { ...h, node } : null;
 }
 
-// The load settings for a request, or null when it is not the helper's (another window is the
-// user running that model in a chat of its own).
+// The load settings for a request made for the helper, or null when it is off or was changed
+// meanwhile: then the request must not go out.
 function optionsFor(helper, baseUrl, model, numCtx) {
   if (!helper?.on || helper.off || Number(numCtx) !== Number(helper.numCtx)) return null;
   const key = ST.tuneKey(helper.baseUrl, helper.model);
   return key && key === ST.tuneKey(baseUrl, model) ? ST.cleanOptions(helper.options) : null;
 }
 
-function describe(h) {
+function describe(h, settings) {
   if (!h?.model) return 'off';
   const card = h.cardName || (h.options?.main_gpu != null ? `card #${h.options.main_gpu}` : 'its card');
   if (h.off) return `turned off: ${h.model} no longer loaded on ${card}`;
-  return h.on ? `${h.model} on ${card}` : 'off';
+  const why = settings ? paused(settings) : '';
+  return !h.on ? 'off' : why ? `paused (${why})` : `${h.model} on ${card}`;
 }
 
-const HelperExports = { MIN_CTX, kvPerToken, windows, verdict, active, optionsFor, describe };
+const HelperExports = { MIN_CTX, kvPerToken, windows, verdict, paused, active, optionsFor, describe };
 if (typeof module !== 'undefined' && module.exports) module.exports = HelperExports;
 if (typeof window !== 'undefined') window.Helper = HelperExports;
 })();

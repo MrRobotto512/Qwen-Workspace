@@ -601,8 +601,9 @@ function normPath(p) {
 }
 
 // A long result keeps its start and its end (toolbudget.js): errors and test failures are at the end.
-function truncate(s) {
-  const max = Math.min(MAX_TOOL_RESULT, ToolBudget.budgetFor(state.settings?.contextLength));
+// Sized for the window of the conversation it goes to: the helper model's is smaller.
+function truncate(s, c) {
+  const max = Math.min(MAX_TOOL_RESULT, ToolBudget.budgetFor(c ? windowOf(c) : state.settings?.contextLength));
   return ToolBudget.headTail(String(s ?? ''), max).text;
 }
 

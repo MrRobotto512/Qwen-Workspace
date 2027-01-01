@@ -33,7 +33,7 @@ test('the test passes only when both models stayed loaded and the helper is whol
 test('the helper applies to its server, model and window only, and not when off', () => {
   const h = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 24576, options: { main_gpu: 1, num_gpu: 9 } };
   assert.deepStrictEqual(H.optionsFor(h, 'http://127.0.0.1:11434/v1', 'qwen3:8b', 24576), { main_gpu: 1 });
-  assert.strictEqual(H.optionsFor(h, 'http://localhost:11434', 'qwen3:8b', 32768), null, 'a chat of its own with that model');
+  assert.strictEqual(H.optionsFor(h, 'http://localhost:11434', 'qwen3:8b', 32768), null, 'not the tested window');
   assert.strictEqual(H.optionsFor(h, 'http://localhost:11434', 'qwen4:35b-a3b', 24576), null);
   assert.strictEqual(H.optionsFor({ ...h, off: 'oom' }, 'http://localhost:11434', 'qwen3:8b', 24576), null);
   assert.strictEqual(H.optionsFor(null, 'http://localhost:11434', 'qwen3:8b', 24576), null);
@@ -44,4 +44,21 @@ test('the helper applies to its server, model and window only, and not when off'
   assert.strictEqual(H.active({ helper: h }, [{ ...nodes[0], enabled: false }]), null);
   assert.strictEqual(H.describe(h), 'qwen3:8b on card #1');
   assert.strictEqual(H.describe(null), 'off');
+});
+
+test('the helper pauses when what it was tested next to has changed', () => {
+  const key = 'http://localhost:11434|qwen4:35b-a3b';
+  const tuned = { [key]: { options: { main_gpu: 0 }, numCtx: 32000 } };
+  const helper = { on: true, nodeId: 'this-pc', baseUrl: 'http://localhost:11434', model: 'qwen3:8b', numCtx: 16384, options: { main_gpu: 1 }, everyday: { model: 'qwen4:35b-a3b', card: 0, numCtx: 32000 } };
+  const s = { helper, model: 'qwen4:35b-a3b', contextLength: 32000, speedTune: tuned };
+  const nodes = [{ id: 'this-pc', enabled: true, baseUrl: 'http://localhost:11434' }];
+  assert.ok(H.active(s, nodes));
+  assert.ok(H.active({ ...s, contextLength: 16000 }, nodes), 'a smaller window takes less');
+  for (const change of [{ model: 'qwen3:8b' }, { model: 'qwen3-coder:30b' }, { contextLength: 64000 }, { speedTune: {} }]) {
+    assert.strictEqual(H.active({ ...s, ...change }, nodes), null, JSON.stringify(change));
+    assert.match(H.describe(helper, { ...s, ...change }), /^paused \(/);
+  }
+  const elsewhere = { ...s, helper: { ...helper, everyday: null }, model: 'other:70b' };
+  assert.ok(H.active(elsewhere, nodes));
+  assert.strictEqual(H.active({ ...elsewhere, model: 'qwen3:8b' }, nodes), null);
 });

@@ -190,7 +190,16 @@ function needsApproval(kind, command) {
   const mode = approvalMode();
   if (kind === 'edit') return mode === 'ask';
   // commandNeedsApproval, DANGEROUS_COMMAND: globals from approvals.js.
-  return commandNeedsApproval(mode, command, state.settings.allowedCommands);
+  return commandNeedsApproval(mode, command, state.settings.allowedCommands, { platform: state.appInfo?.platform, psRoot: psAllowedHere() ? state.ws.root : null });
+}
+
+// "Don't ask again for PowerShell in this project" (psread.js).
+const psAllowedHere = () => !!(state.ws?.root && state.settings.powershellProjects?.[state.ws.root]);
+// Whether a card for this command may offer that: only where it would have made a difference.
+const psOffer = (cmd) => approvalMode() === 'auto' && state.appInfo?.platform === 'win32' && !!state.ws?.root && !psAllowedHere() && PsRead.isPowerShell(cmd) && !PsRead.asksWhy(cmd, state.ws.root);
+async function allowPowerShellHere() {
+  state.settings = await api.setSettings({ powershellProjects: { ...(state.settings.powershellProjects || {}), [state.ws.root]: true } });
+  flash('PowerShell runs without asking in this project while Full auto is on. Undo it in Settings → Agent.');
 }
 
 async function allowCommandPrefix(prefix) {
@@ -573,8 +582,8 @@ async function executeTool(c, call, row) {
       if (browser) {
         const url = BrowserCtl.pageUrlFrom(r.text);
         if (url) c.browserUrl[label] = url;
-        r.text = BrowserCtl.wrapUntrusted(truncate(r.text), c.browserUrl[label]);
-      } else if (untrusted) r.text = BrowserCtl.wrapUntrusted(truncate(r.text), null, label);
+        r.text = BrowserCtl.wrapUntrusted(truncate(r.text, c), c.browserUrl[label]);
+      } else if (untrusted) r.text = BrowserCtl.wrapUntrusted(truncate(r.text, c), null, label);
       const imgs = r.images || [];
       for (const img of imgs) row.setImage?.(`data:${img.mime};base64,${img.data}`);
       // Images go to the model the way test_app screenshots do; a model that can't see them is told so.
@@ -616,7 +625,7 @@ async function executeTool(c, call, row) {
         FileState.noteRead((c.files ||= {}), p, whole, start, end);
         row.setBody(text);
         if (follow) openFile(p, { preview: true, focus: false, line: start > 1 ? start : null });
-        return { result: `${header}:\n${truncate(text)}${more}`, meta: paged ? `lines ${start}–${end} of ${lineCount}` : `${lineCount} lines` };
+        return { result: `${header}:\n${truncate(text, c)}${more}`, meta: paged ? `lines ${start}–${end} of ${lineCount}` : `${lineCount} lines` };
       }
       case 'search_code': {
         const hits = await api.search(args.query, { regex: !!args.regex, limit: 80 });
@@ -769,12 +778,12 @@ async function executeTool(c, call, row) {
         const where = !args.file && r.folder ? `\n\n${SkillRun.folderNote(r.folder)}` : '';
         const heavy = SkillPicks.loadNote(String(r.content || '').length, contextUse(c).window);
         if (heavy) DebugLog.add(c, 'notice', { text: `skill ${skill.name}: ${SkillPicks.sizeLabel(String(r.content || '').length, contextUse(c).window)}` });
-        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content), r.folder, args.file)}${more}${where}${heavy}`, meta: args.file || `${skill.scope} skill` };
+        return { result: `${SkillRun.skillBlock(skill.name, truncate(r.content, c), r.folder, args.file)}${more}${where}${heavy}`, meta: args.file || `${skill.scope} skill` };
       }
       case 'semantic_search': {
         const r = await api.semSearch(String(args.query || ''));
         row.setBody(r.text);
-        return { result: truncate(r.text), meta: r.hits ? `${r.hits} hits` : 'no hits', failed: !!r.failed };
+        return { result: truncate(r.text, c), meta: r.hits ? `${r.hits} hits` : 'no hits', failed: !!r.failed };
       }
       case 'delegate_tasks': {
         if (c.isSubagent) return { result: 'Error: a subagent cannot delegate further. Do the subtask yourself.', failed: true };
@@ -783,7 +792,7 @@ async function executeTool(c, call, row) {
         if (parsed.error) return { result: `Error: ${parsed.error}`, failed: true };
         const r = await runSubagents(c, parsed.tasks);
         row.setBody(r.text);
-        return { result: truncate(r.text), meta: r.meta, failed: r.failed };
+        return { result: truncate(r.text, c), meta: r.meta, failed: r.failed };
       }
       case 'consult_planner': {
         c.consultedDuringStreak = true;
@@ -808,7 +817,7 @@ async function executeTool(c, call, row) {
         if (res.usage && !['ollama', 'lmstudio', 'openai-local'].includes(override.provider)) recordSpend(c, res.model || override.model, (res.usage.billedPromptTokens ?? res.usage.promptTokens) || 0, res.usage.completionTokens || 0);
         if (!answer) return { result: `The planner model did not answer${res.error ? `: ${res.error}` : '.'}`, failed: true };
         row.setBody(answer);
-        return { result: `<planner_advice model="${res.model || override.model}">\n${truncate(answer)}\n</planner_advice>\nUse this advice to continue the work yourself.`, meta: res.model || override.model };
+        return { result: `<planner_advice model="${res.model || override.model}">\n${truncate(answer, c)}\n</planner_advice>\nUse this advice to continue the work yourself.`, meta: res.model || override.model };
       }
       case 'tool_search': {
         // Loads only the best few matches (v0.64): each load changes the tool list at the top
@@ -916,7 +925,7 @@ async function executeTool(c, call, row) {
         if (!cmd) return { result: 'Error: empty command.' };
         if (streakBlocked(c, 'cmd', cmd)) return { result: FailStreak.REFUSAL, meta: 'stop rule', failed: true };
         if (needsApproval('command', cmd)) {
-          const ok = await row.requestApproval({ kind: 'command', question: 'Run this command?', command: cmd, dangerous: DANGEROUS_COMMAND.test(cmd) });
+          const ok = await row.requestApproval({ kind: 'command', question: 'Run this command?', command: cmd, dangerous: DANGEROUS_COMMAND.test(cmd), psOffer: psOffer(cmd) });
           if (!ok) return { result: 'The user declined to run this command. Do not retry it; ask the user how they would like to proceed.', rejected: true };
         }
         const timeoutMs = Math.min(3600, Math.max(10, Number(args.timeout_seconds) || 120)) * 1000;
@@ -936,7 +945,7 @@ async function executeTool(c, call, row) {
         const r = await api.checkApi(args.names, args.language);
         row.setBody(r.text);
         const bad = (r.results || []).filter((x) => !x.ok).length;
-        return { result: truncate(r.text), meta: r.results?.length ? (bad ? `${bad} not found` : 'all exist') : 'failed', failed: /^Error/.test(r.text) };
+        return { result: truncate(r.text, c), meta: r.results?.length ? (bad ? `${bad} not found` : 'all exist') : 'failed', failed: /^Error/.test(r.text) };
       }
       case 'test_app': {
         const cmd = String(args.command || '').trim();
@@ -970,7 +979,7 @@ async function executeTool(c, call, row) {
           if (r.shot) row.setImage?.(`data:image/png;base64,${r.shot.png}`);
           const errs = (r.errors || []).length;
           return {
-            result: truncate(text),
+            result: truncate(text, c),
             meta: r.error ? 'error' : !r.loaded ? 'not loaded' : errs ? `${errs} console error${errs === 1 ? '' : 's'}` : blank ? 'blank screen' : st?.failed ? 'self-test failed' : st && r.selfTest ? 'self-test passed' : 'no errors',
             failed: !!r.error || !r.loaded || !!r.crashed || errs > 0 || blank || !!st?.failed,
             images: r.shot && vision ? [{ mime: 'image/png', data: r.shot.png, note: `Screenshot of the page "${r.title || web.file || web.url}" (${r.shot.width}×${r.shot.height} px).` }] : null
@@ -1014,7 +1023,7 @@ async function executeTool(c, call, row) {
         const failed = !!r.error || !r.windowFound || !r.alive || !!r.actionError || blank || stFailed;
         const streak = streakAfter(c, 'app', cmd, !failed, text);
         return {
-          result: truncate(text) + (streak ? `\n${streak}` : ''),
+          result: truncate(text, c) + (streak ? `\n${streak}` : ''),
           meta: r.error ? 'error' : !r.windowFound ? (r.exitCode != null ? 'crashed' : 'no window') : !r.alive ? 'exited' : 'ran',
           failed,
           images: r.shot && vision ? [{ mime: 'image/png', data: r.shot.png, note: `Screenshot from test_app: the "${r.windowTitle}" window (${r.shot.width}×${r.shot.height} px).` }] : null
@@ -1059,8 +1068,8 @@ async function executeTool(c, call, row) {
           paint();
           const result = [
             r.ok ? `Program finished (${r.calls || 0} tool calls).` : `Program failed after ${r.calls || 0} tool calls: ${r.error}`,
-            r.logs?.length ? `console output:\n${truncate(r.logs.join('\n'))}` : '',
-            r.value ? `Returned: ${truncate(r.value)}` : ''
+            r.logs?.length ? `console output:\n${truncate(r.logs.join('\n'), c)}` : '',
+            r.value ? `Returned: ${truncate(r.value, c)}` : ''
           ].filter(Boolean).join('\n');
           return { result, meta: `${r.calls || 0} calls`, failed: !r.ok };
         } finally {
@@ -1123,15 +1132,15 @@ async function executeTool(c, call, row) {
           return { result: "winget isn't available on this PC. Install \"App Installer\" from the Microsoft Store (or update Windows) to enable app installs. For Git specifically, use the install_git tool instead, which doesn't need winget.", failed: true };
         }
         if (mac && /No available formula|No casks found|Did you mean/i.test(r.output)) {
-          return { result: `Homebrew couldn't match "${target}".\n${truncate(r.output)}\nRetry with the exact formula or cask name (set cask: true for GUI apps), or search with run_command: brew search ${q(target)}.`, failed: true };
+          return { result: `Homebrew couldn't match "${target}".\n${truncate(r.output, c)}\nRetry with the exact formula or cask name (set cask: true for GUI apps), or search with run_command: brew search ${q(target)}.`, failed: true };
         }
         if (!mac && /No package found|Multiple packages found/i.test(r.output)) {
-          return { result: `winget couldn't uniquely match "${target}".\n${truncate(r.output)}\nRetry install_app with an exact winget id (e.g. "Kitware.CMake").`, failed: true };
+          return { result: `winget couldn't uniquely match "${target}".\n${truncate(r.output, c)}\nRetry install_app with an exact winget id (e.g. "Kitware.CMake").`, failed: true };
         }
         if (r.code === 0) {
-          return { result: `Exit code: 0\n${truncate(r.output || '(no output)')}\nThe install succeeded. PATH is refreshed automatically, so the installed command works in your next run_command. If it still is not found, use its full install path instead of reinstalling.`, meta: 'installed' };
+          return { result: `Exit code: 0\n${truncate(r.output || '(no output)', c)}\nThe install succeeded. PATH is refreshed automatically, so the installed command works in your next run_command. If it still is not found, use its full install path instead of reinstalling.`, meta: 'installed' };
         }
-        return { result: `Exit code: ${r.code}\n${truncate(r.output || '(no output)')}`, meta: `exit ${r.code}`, failed: true };
+        return { result: `Exit code: ${r.code}\n${truncate(r.output || '(no output)', c)}`, meta: `exit ${r.code}`, failed: true };
       }
       default:
         return { result: `Error: unknown tool "${name}". Available tools: ${toolsFor(c).map((t) => t.function.name).join(', ')}.` };
@@ -1465,11 +1474,13 @@ async function subagentTargets(parent, tasks) {
     if (tier === 'light' && ollama && mids) {
       const node = mids[i];
       const lm = Subagents.lighterModel(state.settings.model, health[node.id]?.models || []);
-      if (lm) {
+      // A helper that is paused or stopped loading must not come back this way, without its card.
+      const wasHelper = state.settings.helper?.on && lm && Nodes.sameModel(lm, state.settings.helper.model);
+      if (lm && !wasHelper) {
         targets.push({ tier, key: `node:${node.id}`, pinNodeId: node.id, override: Nodes.nodeOverride(node, health[node.id], lm) || { provider: 'ollama', baseUrl: node.baseUrl, apiKey: '', model: lm, keepAlive: node.keepAlive }, label: `${lm} on ${node.name}` });
         continue;
       }
-      targets.push(midTarget(i, `asked for "light", but ${node.name} has no smaller ${String(state.settings.model).split(':')[0]} installed — it ran on ${state.settings.model}`));
+      targets.push(midTarget(i, wasHelper ? `asked for "light", but the helper model is not available now — it ran on ${state.settings.model}` : `asked for "light", but ${node.name} has no smaller ${String(state.settings.model).split(':')[0]} installed — it ran on ${state.settings.model}`));
       continue;
     }
     targets.push(midTarget(i));
@@ -2523,7 +2534,7 @@ async function runConversation(c) {
         continue;
       }
       keptAliveUsers.delete(key);
-      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, k.numCtx || Number(state.settings.contextLength) || 0).catch(() => {});
+      api.ollamaKeepAlive(k.baseUrl, k.model, k.keepAlive, k.numCtx || Number(state.settings.contextLength) || 0, k.helper).catch(() => {});
     }
   }
 }
@@ -3043,7 +3054,7 @@ async function runConversationInner(c) {
         if (longer !== override.keepAlive) {
           const kaKey = `${CacheKeep.serverKey(override.baseUrl)}|${stepModel}`;
           if (!c.keptAlive.has(kaKey)) keptAliveUsers.set(kaKey, (keptAliveUsers.get(kaKey) || 0) + 1);
-          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive, numCtx: override.contextLength });
+          c.keptAlive.set(kaKey, { baseUrl: override.baseUrl, model: stepModel, keepAlive: override.keepAlive, numCtx: override.contextLength, helper: !!override.helper });
           override = { ...override, keepAlive: longer };
         }
       }
@@ -3785,6 +3796,13 @@ function noopCall(c, call) {
 async function runOrSkip(c, call, row, seen, step) {
   const sig = callSignature(call);
   const name = call.function.name;
+  // Old results were shortened or summarized: what they said is gone from the conversation, so a
+  // second look is no repeat. (Refusing it sent a model to PowerShell for the same lines.)
+  if (c.resultsGone) {
+    c.resultsGone = false;
+    seen.clear();
+    seen.readsByPath = null;
+  }
   // Calls that do nothing are answered without running and never count as progress.
   const noop = noopCall(c, call);
   if (noop === 'print') {
@@ -4014,6 +4032,7 @@ function pruneOldResults(c, size) {
     return false;
   }
   c.history.splice(0, c.history.length, ...p.messages);
+  c.resultsGone = true; // read-only calls may run again (runOrSkip)
   Reminders.dropBefore(c.history, from);
   c.usageAt = Number.MAX_SAFE_INTEGER; // the last measured prompt size is stale now: estimate until the next request
   c.pruneMark = { tokens: contextUse(c).tokens, window: size };
@@ -4124,6 +4143,7 @@ async function compactConversation(c, { manual } = {}) {
         : m
     );
   }
+  c.resultsGone = true;
   c.history = tail[0].role === 'user' ? [{ ...tail[0], content: `${block}\n\n${tail[0].content}` }, ...tail.slice(1)] : [{ role: 'user', content: block }, ...tail];
   c.pruneMark = 0; // a new, short history: prune by the normal rule again
   c.usage = null;

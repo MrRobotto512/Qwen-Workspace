@@ -28,6 +28,7 @@
     "test:e2e:stepbudget": "node test/e2e-stepbudget.mjs",
     "test:e2e:speedtune": "node test/e2e-speedtune.mjs",
     "test:e2e:helper": "node test/e2e-helper.mjs",
+    "test:e2e:powershell": "node test/e2e-powershell.mjs",
     "test:e2e:plannerdown": "node test/e2e-plannerdown.mjs",
     "test:e2e:tailnet": "node test/e2e-tailnet.mjs",
     "test:e2e:usualollama": "node test/e2e-usualollama.mjs",

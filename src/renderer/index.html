@@ -311,6 +311,7 @@
         <input id="s-allowedCommands" placeholder="e.g. npm test, cmake, git status" spellcheck="false" />
         <span class="hint">Commands starting with these run without asking in Auto-edit mode. Separate with commas.</span>
       </label>
+      <div id="ps-projects"></div>
 
       <div class="section-title">Planner (heavy model) handoff</div>
       <div class="hint">Let your local Qwen do the grunt work and hand the hard parts to a stronger model. When it stalls, the next step runs on the planner automatically, and Qwen can also ask the planner for help with a <code>consult_planner</code> tool. The planner's answers are sent to that provider.</div>
@@ -547,6 +548,7 @@
 
   <script src="icons.js"></script>
   <script src="models.js"></script>
+  <script src="psread.js"></script>
   <script src="approvals.js"></script>
   <script src="schedule.js"></script>
   <script src="diffblocks.js"></script>

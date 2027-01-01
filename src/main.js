@@ -54,6 +54,7 @@ const DEFAULT_SETTINGS = {
   lessonsEnabled: true,
   subagents: true, // with 2+ Ollama nodes, the agent may run independent subtasks in parallel on them
   checksGate: true, // run the project's approved .qwen/checks.json before and after agent tasks
+  powershellProjects: {}, // project root -> true: PowerShell runs there without a card in Full auto, except what psread.js lists (v0.76)
   checksApproved: {}, // project root -> the exact checks.json text the user allowed to run
   skillWriter: true, // after a long task that worked, propose a reusable skill (approval card)
   reviewPass: false, // planner reviews each task's diff and hands fixes back (2 rounds max) // after a task that ran commands, propose lessons for QWEN.md (always behind the diff card)
@@ -1515,9 +1516,11 @@ function toOllamaMessages(messages) {
 // model and window (speedtune.js). When they no longer load (another program took GPU memory, a
 // card was removed) but Ollama's own do, they are turned off and the renderer is told: the
 // request goes on instead of failing.
-async function postTuned(root, model, numCtx, post) {
+// `helper`: a request for the helper model, with its own load settings (helper.js).
+async function postTuned(root, model, numCtx, post, { helper } = {}) {
   const now = loadSettings();
-  const help = Helper.optionsFor(now.helper, root, model, numCtx);
+  const help = helper ? Helper.optionsFor(now.helper, root, model, numCtx) : null;
+  if (helper && !help) return new Response(HELPER_GONE, { status: 409 });
   const tuned = help || SpeedTune.optionsFor(now.speedTune, root, model, numCtx);
   const res = await post(tuned);
   if (res.ok || res.status < 500 || !Object.keys(tuned).length) return res;
@@ -1544,12 +1547,12 @@ async function postTuned(root, model, numCtx, post) {
   return plain;
 }
 
+// Without its card and window the helper would push the everyday model out of memory.
+const HELPER_GONE = 'The helper model was turned off or changed, so this was not run.';
+
 async function streamOllama(s, payload, signal, send) {
   const root = ollamaRoot(s);
   const contextLength = Number(s.contextLength) || DEFAULT_SETTINGS.contextLength;
-  // A subtask for the helper model whose helper was turned off meanwhile: without its card and
-  // window it would push the everyday model out of memory.
-  if (payload.override?.helper && !Helper.optionsFor(loadSettings().helper, root, s.model, contextLength)) throw new Error('The helper model is turned off, so this subtask was not run.');
   const body = {
     model: s.model,
     messages: toOllamaMessages(payload.messages),
@@ -1565,7 +1568,7 @@ async function streamOllama(s, payload, signal, send) {
     body: JSON.stringify({ ...body, options: { ...body.options, ...tuned } }),
     signal,
     dispatcher: modelDispatcher
-  }));
+  }), { helper: !!payload.override?.helper });
   if (!res.ok) throw new Error(`HTTP ${res.status} from ${root}: ${(await res.text()).slice(0, 600)}`);
 
   let content = '';
@@ -2057,16 +2060,18 @@ const NodeRules = require('./renderer/nodes.js');
 // generate request only loads or keeps the model). Used at the end of a task to give a node its
 // own keep-alive back after the task kept the model loaded longer.
 // It carries the window and tuned load settings the task used: other ones would reload the model.
-ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx) => {
+ipcMain.handle('ollama:keepAlive', async (_e, baseUrl, model, keepAlive, numCtx, helper) => {
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return false;
+  const help = helper ? Helper.optionsFor(loadSettings().helper, root, model, numCtx) : null;
+  if (helper && !help) return false;
   try {
     // Only a model that is still loaded: an empty generate would load an evicted one again (and
     // could push out the model in use). If the check fails, skip rather than risk a load.
     const ps = await fetch(`${root}/api/ps`, { signal: AbortSignal.timeout(5000) }).then((x) => (x.ok ? x.json() : null)).catch(() => null);
     const norm = (x) => (String(x).includes(':') ? String(x) : `${x}:latest`);
     if (!(ps?.models || []).some((m) => norm(m.name) === norm(model) || norm(m.model) === norm(model))) return false;
-    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...(Helper.optionsFor(loadSettings().helper, root, model, numCtx) || SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx)) } } : {}) }), signal: AbortSignal.timeout(15_000) });
+    const r = await fetch(`${root}/api/generate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model, keep_alive: parseKeepAlive(keepAlive), ...(Number(numCtx) > 0 ? { options: { num_ctx: Number(numCtx), ...(help || SpeedTune.optionsFor(loadSettings().speedTune, root, model, numCtx)) } } : {}) }), signal: AbortSignal.timeout(15_000) });
     return r.ok;
   } catch {
     return false;
@@ -2085,7 +2090,7 @@ ipcMain.handle('model:probe', async (_e, baseUrl, model, opts = {}) => {
       // model and drop its prompt cache, and the next agent step reloads it again at the real size.
       body: JSON.stringify({ model, messages, tools, stream: false, keep_alive: parseKeepAlive(opts.keepAlive ?? '5m'), options: { num_ctx: probeCtx, temperature: 0, ...tuned } }),
       signal: AbortSignal.timeout(240_000)
-    }));
+    }), { helper: !!opts.helper });
     if (!r.ok) throw new Error(`HTTP ${r.status}: ${(await r.text()).slice(0, 160)}`);
     return (await r.json()).message || {};
   };
@@ -2107,7 +2112,7 @@ ipcMain.handle('ollama:measure', async (_e, baseUrl, model, { numCtx, options, l
   const root = String(baseUrl || '').trim().replace(/\/+$/, '').replace(/\/v1$/, '');
   if (!/^https?:\/\//.test(root) || !model) return { error: 'Not an http(s) node URL or no model.', fatal: true };
   if (tuneRun) return { error: 'Another speed test is running.', fatal: true };
-  const busy = { error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
+  const busy = { busy: true, error: 'A chat started, so the figures would mean nothing. Tune again when nothing is running.', fatal: true };
   if (chatControllers.size) return busy;
   const run = new AbortController();
   tuneRun = run;
