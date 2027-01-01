@@ -844,6 +844,23 @@ async function guiActions(source, actions, shot) {
 // file); clicks and keys go straight to the page as input events, so no OS automation is needed.
 const PAGE_W = 1024;
 const PAGE_H = 768;
+// The line of code of each call, for files of the project.
+async function withCode(traces) {
+  const texts = new Map();
+  for (const t of traces) {
+    for (const f of t.frames) {
+      f.file = path.basename(decodeURIComponent(new URL(f.url).pathname));
+      if (!f.url.startsWith('file:')) continue;
+      if (!texts.has(f.url)) {
+        const abs = fileURLToPath(f.url.replace(/[?#].*$/, ''));
+        resolveInWorkspace(abs); // throws outside the project
+        texts.set(f.url, (await fsp.readFile(abs, 'utf8')).split(/\r?\n/));
+      }
+      f.code = (texts.get(f.url)[f.line - 1] || '').trim().slice(0, 160);
+    }
+  }
+  return traces;
+}
 ipcMain.handle('gui:testPage', async (_e, opts) => {
   const parsed = GuiTest.parseActions(opts?.actions);
   if (parsed.error) return { error: parsed.error };
@@ -909,6 +926,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
   });
   const errors = new Map(); // message -> count
   const logs = [];
+  const traces = []; // calls that led to an error
   let crashed = null;
   let loadError = null;
   const wc = win.webContents;
@@ -948,8 +966,16 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
   try {
     await win.loadURL('about:blank'); // there is nothing to attach to before a first page
     wc.debugger.attach('1.3');
+    // Who called what: the console names only the line that failed, and the mistake is often in
+    // the call before it (a field test: "rng is not a function", passed in three calls earlier).
+    wc.debugger.on('message', (_ev, method, params) => {
+      const d = method === 'Runtime.exceptionThrown' && params.exceptionDetails;
+      if (!d || traces.length >= 3) return;
+      const frames = (d.stackTrace?.callFrames || []).filter((f) => /^(?:file|https?):/.test(f.url)).slice(0, 6);
+      if (frames.length > 1) traces.push({ message: String(d.exception?.description || d.text || '').split('\n')[0].slice(0, 200), frames: frames.map((f) => ({ name: f.functionName || '(top level)', url: f.url, line: f.lineNumber + 1 })) });
+    });
     await Promise.race([
-      wc.debugger.sendCommand('Page.enable').then(() => wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: SceneCheck.LISTEN })),
+      wc.debugger.sendCommand('Page.enable').then(() => wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: SceneCheck.LISTEN })).then(() => wc.debugger.sendCommand('Runtime.enable')),
       sleep(2000)
     ]);
   } catch {
@@ -1064,6 +1090,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
     out.crashed = crashed;
     out.errors = [...errors].map(([m, n]) => (n > 1 ? `${m} ×${n}` : m));
     out.logs = logs.slice(-20);
+    out.traces = await withCode(traces).catch(() => []);
     if (!win.isDestroyed()) win.destroy();
   }
   return out;

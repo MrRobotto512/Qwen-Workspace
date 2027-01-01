@@ -2589,7 +2589,7 @@ async function runConversationInner(c) {
   c.repeatSigs = null;
   c.callCycle = [];
   c.circlingEdits = c.lookedEnough = c.editDone = false;
-  c.doneEdits = 0;
+  c.doneEdits = [];
   c.lookedUp = c.lookRefused = 0;
   c.circling = 0;
   c.circledNow = false;
@@ -4023,14 +4023,17 @@ async function runOrSkip(c, call, row, seen, step) {
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
   // An edit that is in the file already, sent again and again (a field test: nine times in a row).
   if (out.meta === 'already applied' || (out.meta === 'no change' && ['edit_file', 'write_file'].includes(name))) {
-    c.doneEdits = (c.doneEdits || 0) + 1;
-    (c.repeatSigs ||= new Set()).add(sig);
-    if (c.doneEdits >= 2) {
+    // The same one twice, or four in a row in one file; eight files that are right already are no circle.
+    c.doneEdits = [...(c.doneEdits || []), { sig, path: callPath }].slice(-12);
+    const same = c.doneEdits.filter((x) => x.sig === sig).length;
+    const here = c.doneEdits.slice(-4).filter((x) => x.path === callPath).length;
+    if (same >= 2 || here >= 4) {
+      c.repeatSigs = new Set([...(c.repeatSigs || []), ...c.doneEdits.filter((x) => x.path === callPath).map((x) => x.sig)]);
       c.circledNow = c.editDone = true;
       c.circlingPath = c.circlingCmd = null;
       c.circlingEdits = false;
     }
-  } else if (c.lastWrite) c.doneEdits = 0;
+  } else if (c.lastWrite) c.doneEdits = [];
   const write = c.lastWrite;
   if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
   else if (looks && c.fileNotes && !out.failed) {
