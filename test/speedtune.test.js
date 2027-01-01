@@ -68,7 +68,7 @@ test('noise, failures and a default that was only slow the first time change not
   assert.strictEqual(near.calls.length, 1, 'no second check without a winner');
   const failed = await searchWith({ '{}': M(200, 10) }, { cards: 2, sizeGB: 5, largestCardGB: 12 });
   assert.deepStrictEqual(failed.best.options, {});
-  assert.match(T.resultText(failed), /already the fastest.*Nothing was changed/);
+  assert.match(T.resultText(failed), /No setting was clearly faster.*noise\): writes 10 tok\/s.*Nothing was changed/);
   const table = { '{}': () => M(200, 13), [id({ num_batch: 2048 })]: M(200, 13) };
   const cold = await T.search({ facts: { cards: 1 }, first: M(200, 10), measure: async (o) => (typeof table[id(o)] === 'function' ? table[id(o)]() : table[id(o)]) });
   assert.deepStrictEqual(cold.best.options, {});
@@ -210,7 +210,7 @@ test('when one card wins with bigger batches, all cards are timed with them too'
   const tries = T.triesOf(r.rows);
   assert.strictEqual(tries.filter((t) => !Object.keys(t.options).length).length, 1, 'the default is listed once');
   assert.ok(tries.some((t) => t.error));
-  assert.match(T.whyOneCard(tries, one, { 0: 'RTX 4070' }), /^Why only the RTX 4070: with all cards, a typical agent step takes 8\.9 s instead of 8\.2 s \(7% slower\)\.$/);
+  assert.match(T.whyOneCard(tries, one, { 0: 'RTX 4070' }), /^Why only the RTX 4070: with Ollama's own choice of cards, a typical agent step takes 8\.9 s instead of 8\.2 s \(7% slower\)\.$/);
   assert.strictEqual(T.whyOneCard(tries, both), '');
   const other = await searchWith({ ...table, [id(both)]: M(1500, 70) }, { cards: 2, moe: true, spilled: true });
   assert.deepStrictEqual(other.best.options, both, 'and win when they are clearly faster');

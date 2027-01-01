@@ -614,25 +614,30 @@ async function saveSpeedTune(key, entry) {
   state.settings = await api.setSettings({ speedTune: all });
 }
 
+// Measured with a smaller window than the one set now: such a tuning is not applied.
+const windowGrew = (e) => e.numCtx < (Number(state.settings.contextLength) || 0);
 // Every setting that was timed, with a button to use another one than the fastest.
 function drawTries(box, { n, model, key, status }) {
   const entry = state.settings.speedTune?.[key];
   if (!entry) return box.replaceChildren();
+  const tooSmall = windowGrew(entry);
   const use = async (t) => {
-    await saveSpeedTune(key, { ...state.settings.speedTune[key], options: t.options, after: { promptTps: t.promptTps, genTps: t.genTps }, off: undefined });
+    await saveSpeedTune(key, { ...state.settings.speedTune[key], options: t.options, picked: true, off: undefined }); // `after` stays the best of the run: the next one is compared with it
     forgetFitChecks(model);
-    status.textContent = `${model} on ${n.name} now uses: ${SpeedTune.describeOptions(t.options, entry.cards)}. It takes effect with the next message, which loads the model again.`;
+    status.textContent = `${model} on ${n.name} now uses: ${SpeedTune.describeOptions(t.options, entry.cards)}. ${tooSmall ? `That applies up to a window of ${entry.numCtx}; yours is larger now, so tune again to use it` : 'It takes effect with the next message, which loads the model again'}.`;
     drawTries(box, { n, model, key, status });
     renderNodesSettings();
   };
   const why = entry.off ? '' : SpeedTune.whyOneCard(entry.tries, entry.options, entry.cards);
-  const fastest = Math.min(...(entry.tries || []).filter((t) => !t.error).map((t) => SpeedTune.stepSeconds(t)));
+  // Only when it is clearly so: the same margin the tuner needs to prefer a setting.
+  const timed = (entry.tries || []).filter((t) => !t.error);
+  const fastest = timed.find((t) => timed.every((x) => x === t || SpeedTune.better(t, x)));
   box.replaceChildren(...(entry.tries || []).map((t) => {
     const inUse = !entry.off && SpeedTune.sameOptions(t.options, entry.options);
     return el('div', { class: `tune-row${inUse ? ' best' : ''}` },
       el('span', { text: SpeedTune.describeOptions(t.options, entry.cards) }),
-      el('span', { text: t.error || `${SpeedTune.speedText(t)} · ${SpeedTune.stepSeconds(t).toFixed(1)} s a step${SpeedTune.stepSeconds(t) === fastest ? ' (fastest)' : ''}` }),
-      t.error ? el('span', { class: 'tune-use' }) : inUse ? el('span', { class: 'tune-use', text: 'In use' }) : el('button', { class: 'ghost tune-use', text: 'Use this', onclick: () => (tuning ? flash('Wait until the speed test is done') : use(t)) }));
+      el('span', { text: t.error || `${SpeedTune.speedText(t)} · ${SpeedTune.stepSeconds(t).toFixed(1)} s a step${t === fastest ? ' (fastest)' : ''}` }),
+      t.error ? el('span', { class: 'tune-use' }) : inUse ? el('span', { class: 'tune-use', text: tooSmall ? 'Chosen' : 'In use' }) : el('button', { class: 'ghost tune-use', text: 'Use this', onclick: () => (tuning ? flash('Wait until the speed test is done') : use(t)) }));
   }), ...(why ? [el('div', { class: 'hint tune-why', text: why })] : []));
 }
 
@@ -645,7 +650,7 @@ function openSpeedTune(n, url, model, version) {
   const tries = el('div');
   $('#speed-tune').classList.remove('hidden');
   $('#speed-tune-title').textContent = `Tune for speed: ${model} on ${n.name}`;
-  status.textContent = `${e.off ? 'Turned off, because these settings no longer loaded' : 'In use'}: ${SpeedTune.describeOptions(e.options, e.cards)}. Measured ${new Date(e.at).toLocaleDateString()} with a window of ${e.numCtx}.${e.tries ? '' : ' That version did not keep the other results: tune again to compare them and choose.'}`;
+  status.textContent = `${e.off ? 'Turned off, because these settings no longer loaded' : windowGrew(e) ? 'Not in use, because your context window is larger now (tune again)' : 'In use'}: ${SpeedTune.describeOptions(e.options, e.cards)}. Measured ${new Date(e.at).toLocaleDateString()} with a window of ${e.numCtx}.${e.tries ? '' : ' That version did not keep the other results: tune again to compare them and choose.'}`;
   $('#speed-tune-rows').replaceChildren(tries);
   drawTries(tries, { n, model, key, status });
   $('#speed-tune-actions').replaceChildren(
@@ -717,7 +722,9 @@ async function runSpeedTune(n, url, model, version) {
     const entry = { options: SpeedTune.cleanOptions(r.best.options), numCtx, before: speed(r.base), after: speed(r.best), moe: facts.moe, spilled: facts.spilled || !!(facts.moe && prev?.spilled), tries: SpeedTune.triesOf(r.rows), cards: SpeedTune.nameCards(r.rows), ...(Object.keys(runs).length ? { runs } : {}), at: Date.now() };
     await saveSpeedTune(key, entry);
     forgetFitChecks(model);
-    status.textContent = SpeedTune.resultText(r, prev && !prev.off ? prev.options : null, entry.cards, prev?.cards);
+    const replaced = prev?.picked && !prev.off && !SpeedTune.sameOptions(prev.options, entry.options);
+    status.textContent = SpeedTune.resultText(r, prev && !prev.off && !replaced ? prev.options : null, entry.cards, prev?.cards)
+      + (replaced ? ` Your own choice (${SpeedTune.describeOptions(prev.options, prev.cards)}) was replaced; pick it again below if you prefer it.` : '');
     const tries = el('div');
     list.replaceChildren(tries);
     drawTries(tries, { n, model, key, status });

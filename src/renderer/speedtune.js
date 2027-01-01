@@ -129,7 +129,8 @@ function triesOf(rows) {
   }
   return out;
 }
-// Why one card, or what it costs: the same settings with every card available, when timed.
+// Why one card, or what it costs: the same settings with the cards left to Ollama, when timed.
+// (It spreads a model that does not fit one card, and may use a single card for one that does.)
 function whyOneCard(tries, options, names) {
   const o = cleanOptions(options);
   if (o.main_gpu == null) return '';
@@ -138,7 +139,7 @@ function whyOneCard(tries, options, names) {
   const all = (tries || []).find((t) => !t.error && sameOptions(t.options, rest));
   const c = one && all ? compare(all, one) : null;
   if (!c) return '';
-  return `${c.verdict === 'slower' ? `Why only ${names?.[i] ? `the ${names[i]}` : `card #${i}`}: with all cards` : 'With all cards'}, ${c.text}.`;
+  return `${c.verdict === 'slower' ? `Why only ${names?.[i] ? `the ${names[i]}` : `card #${i}`}: with Ollama's own choice of cards` : 'With Ollama\'s own choice of cards'}, ${c.text}.`;
 }
 
 // `names`: nameCards()'s answer, where the cards could be told apart.
@@ -173,7 +174,7 @@ async function search({ facts, first, measure, onRow = () => {}, stopped = () =>
     }
     best = top;
   }
-  // One card won before the bigger batches were added: time all cards with them too, which is
+  // One card won before the bigger batches were added: time Ollama's choice with them too, which is
   // both the fair comparison and a setting the user may prefer.
   if (best.options.main_gpu != null && best.options.num_batch) {
     if (stopped()) return { stopped: true, rows };
@@ -240,7 +241,7 @@ const speedText = (m) => `writes ${rate(m.genTps)} tok/s · reads ${rate(m.promp
 function resultText(r, kept, names, keptNames) {
   if (!Object.keys(r.best.options).length) {
     const had = Object.keys(cleanOptions(kept)).length > 0;
-    return `Ollama's own settings are already the fastest of those tried (${speedText(r.base)}). ${had ? `The settings kept before (${describeOptions(kept, keptNames)}) no longer win, so they were removed.` : 'Nothing was changed.'}`;
+    return `No setting was clearly faster than Ollama's own (at least ${Math.round(MIN_GAIN * 100)}% is needed, less is noise): ${speedText(r.base)}. ${had ? `The settings kept before (${describeOptions(kept, keptNames)}) no longer win, so they were removed.` : 'Nothing was changed.'}`;
   }
   return `Kept: ${describeOptions(r.best.options, names)}. A typical agent step takes ${stepSeconds(r.best).toFixed(1)} s instead of ${stepSeconds(r.base).toFixed(1)} s (${r.faster.toFixed(2)}× as fast): ${speedText(r.best)}, before: ${speedText(r.base)}.`;
 }

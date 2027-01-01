@@ -170,7 +170,7 @@ try {
   const won = await text('#speed-tune-status');
   if (!/^Kept: drafts 2 tokens ahead \+ RTX 4070 only \+ reads 2048/.test(won)) fail(`one card: ${won}`);
   const listed = await text('#speed-tune-rows');
-  if (!/Why only the RTX 4070: with all cards, a typical agent step takes .* slower/.test(listed) || !/RTX 3060 only/.test(listed)) fail(`reason: ${listed}`);
+  if (!/Why only the RTX 4070: with Ollama's own choice of cards, a typical agent step takes .* slower/.test(listed) || !/RTX 3060 only/.test(listed)) fail(`reason: ${listed}`);
   if (process.env.SHOT) {
     await win.evaluate(() => { document.querySelector('#speed-tune').scrollIntoView(); });
     await win.waitForTimeout(300);
