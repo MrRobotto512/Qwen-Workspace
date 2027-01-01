@@ -2950,7 +2950,9 @@ async function runConversationInner(c) {
     // everyday model, maybe under that server's own name for it.
     const blind = !!c.noImages?.has(stepModel) || (!node && stepModel !== (conversationOverride(c)?.model || state.settings.model) && modelIsBlind(stepModel));
     let reqMessages = requestMessages(c, { blind });
-    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), readRate: c.readRates?.[stepModel], model: stepModel, spill: spillSeen.get(stepModel) };
+    const speedKey = `${CacheKeep.serverKey(override?.baseUrl || state.settings.baseUrl)}|${stepModel}`;
+    const sentKey = `${speedKey}|${Number(state.settings.contextLength) || 0}`; // another window loads the model anew: all of it is new then
+    const prog = { startedAt: Date.now(), firstAt: 0, tokens: 0, phase: 'prompt', promptTokens: Progress.estimateTokens(reqMessages), newTokens: c.sentTo?.key === sentKey ? Progress.newTokens(c.sentTo.messages, reqMessages) : null, readRate: state.speeds[speedKey]?.read, writeRate: state.speeds[speedKey]?.write, model: stepModel, spill: spillSeen.get(stepModel) };
     const handoff = esc ? `Handing off to ${esc.model}` : null;
     // A model that is not loaded yet is loaded first, which can take a minute: say so instead of
     // calling it reading. (Asked before the request goes out, and never waited for long.)
@@ -3061,7 +3063,12 @@ async function runConversationInner(c) {
       : { ok: false, error: String(res.error || '').slice(0, 400) });
     if (res.ok && res.usage?.promptMs > 0 && res.usage.cachedTokens != null) { // without that count the speed would be far too high
       const read = CacheKeep.reread(res.usage.promptTokens, res.usage.cachedTokens);
-      if (read >= 300) (c.readRates ||= {})[stepModel] = read / (res.usage.promptMs / 1000);
+      // A short read says little about the speed: then the figure before it stays.
+      if (read >= 300) (state.speeds[speedKey] ||= {}).read = read / (res.usage.promptMs / 1000);
+    }
+    if (res.ok && !res.aborted) {
+      if (res.usage?.genTokPerSec > 0) (state.speeds[speedKey] ||= {}).write = res.usage.genTokPerSec;
+      c.sentTo = { key: sentKey, messages: reqMessages.map((m) => JSON.stringify(m)) };
     }
     if (res.redacted) DebugLog.add(c, 'notice', { text: `hid ${res.redacted} secret${res.redacted === 1 ? '' : 's'} (API keys, tokens, passwords) from the cloud model` });
     if (loopCaught) {

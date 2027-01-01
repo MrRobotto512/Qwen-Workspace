@@ -49,12 +49,28 @@ function pastReading(p, now) {
   if (p.loading || !(p.readRate > 0) || !p.promptTokens) return false;
   return now - p.startedAt > (p.promptTokens / p.readRate) * 1300 + 4000;
 }
+// The speeds measured on the last step with this model on this computer. Ollama says nothing
+// while it reads, only how fast it was once the step is done, so this is the newest real figure.
+const fmtRate = (r) => (r >= 10 ? Math.round(r).toLocaleString('en-US') : r.toFixed(1));
+function lastSpeeds(p) {
+  const parts = [p.readRate > 0 ? `read ${fmtRate(p.readRate)}` : '', p.writeRate > 0 ? `wrote ${fmtRate(p.writeRate)}` : ''].filter(Boolean);
+  return parts.length ? ` · last step: ${parts.join(', ')} tok/s` : '';
+}
+// How much of a request the server has not seen: everything from the first message that differs
+// from the last request to the same model. Null without one, or when nothing is the same.
+function newTokens(sent, messages) {
+  if (!sent?.length || !messages?.length) return null;
+  let same = 0;
+  while (same < messages.length && same < sent.length && sent[same] === JSON.stringify(messages[same])) same++;
+  return same ? estimateTokens(messages.slice(same)) : null;
+}
 function statusLine(p, now) {
   const clock = fmtClock(now - p.startedAt);
   const who = p.model ? ` (${p.model})` : '';
   if (!p.firstAt || p.phase === 'prompt') {
-    if (pastReading(p, now)) return `Probably writing a file or another tool call (it shows when it is finished)${who} · ${clock}`;
-    return `${p.loading ? 'Loading the model, then reading' : 'Reading'} the prompt${p.promptTokens ? ` (~${fmtTokens(p.promptTokens)} tokens)` : ''}${who} · ${clock}`;
+    if (pastReading(p, now)) return `Probably writing a file or another tool call (it shows when it is finished)${who} · ${clock}${lastSpeeds(p)}`;
+    const fresh = !p.loading && p.newTokens != null && p.newTokens < p.promptTokens ? `~${fmtTokens(p.newTokens)} new of ` : '';
+    return `${p.loading ? 'Loading the model, then reading' : 'Reading'} the prompt${p.promptTokens ? ` (${fresh}~${fmtTokens(p.promptTokens)} tokens)` : ''}${who} · ${clock}${lastSpeeds(p)}`;
   }
   const label = p.phase === 'thinking' ? 'Thinking' : p.phase === 'tool' ? 'Writing a tool call' : 'Writing';
   const r = rate(p, now);
@@ -90,6 +106,6 @@ function timingText(ev) {
   return parts.length ? ` · ${parts.join(' · ')}` : '';
 }
 
-const ProgressExports = { pastReading, SLOW_TOK_PER_SEC, fmtClock, fmtTokens, estimateTokens, statusLine, ollamaStats, timingText };
+const ProgressExports = { lastSpeeds, newTokens, pastReading, SLOW_TOK_PER_SEC, fmtClock, fmtTokens, estimateTokens, statusLine, ollamaStats, timingText };
 if (typeof module !== 'undefined' && module.exports) module.exports = ProgressExports;
 if (typeof window !== 'undefined') window.Progress = ProgressExports;

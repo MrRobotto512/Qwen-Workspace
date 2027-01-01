@@ -31,15 +31,17 @@ const server = http.createServer((req, res) => {
   const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
   if (req.url === '/api/version') return json({ version: '0.40.26' });
   if (req.url === '/api/tags') return json({ models: [{ name: 'mock:35b', size: 1e9 }] });
-  if (req.url === '/api/ps') return json({ models: [] });
+  if (req.url === '/api/ps') return json({ models: [{ name: 'mock:35b', size: 1e9, size_vram: 1e9, context_length: 65536 }] });
   let body = '';
   req.on('data', (d) => (body += d));
   req.on('end', () => {
     if (req.url !== '/api/chat') return json({});
     const message = steps[Math.min(bodies.length, steps.length - 1)];
     bodies.push(JSON.parse(body));
+    setTimeout(() => {
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-    res.end(`${JSON.stringify({ message, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 500, eval_count: 5 })}\n`);
+    res.end(`${JSON.stringify({ message, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 5000, prompt_eval_cached_count: 4000, prompt_eval_duration: 2e9, eval_count: 50, eval_duration: 1e9 })}\n`);
+    }, 350); // long enough to see the progress line
   });
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -55,6 +57,8 @@ try {
     state.settings = await api.setSettings({ provider: 'ollama', baseUrl: u, model: 'mock:35b', modelPicked: true, agentMode: true, approvalMode: 'auto', contextLength: 65536, followAgent: true, testBeforeDone: false, skillWriter: false, lessonsEnabled: false, checksGate: false, maxSteps: 40 });
     await openWorkspace(dir);
     newChat();
+    window.__lines = [];
+    setInterval(() => { const t = document.querySelector('#activity-text').textContent; if (t && window.__lines.at(-1) !== t) window.__lines.push(t); }, 40);
     document.querySelector('#prompt').value = 'write out0.txt, out1.txt and out2.txt';
     document.querySelector('#btn-send').onclick();
   }, { u: `http://127.0.0.1:${server.address().port}/v1`, dir: ws });
@@ -68,6 +72,18 @@ try {
     if (JSON.stringify(a.tools) !== JSON.stringify(b.tools)) { fail(`request ${i + 1} changed the tools`); break; }
     if (JSON.stringify(a.options) !== JSON.stringify(b.options)) { fail(`request ${i + 1} changed the options`); break; }
   }
+  // The progress line: how much is new, and the speeds measured on the step before (v0.75).
+  const lines = await win.evaluate(() => window.__lines);
+  if (!lines.some((l) => /^Reading the prompt \(~[\d.]+K? new of ~[\d.]+K tokens\) \(mock:35b\) · 0:00 · last step: read 500, wrote 50 tok\/s$/.test(l))) fail(`no speeds on the progress line: ${JSON.stringify(lines.filter((l) => /Reading/.test(l)).slice(0, 4))}`);
+  // A long line wraps, so nothing is cut off.
+  const cut = await win.evaluate(() => {
+    const box = document.querySelector('#activity');
+    const t = document.querySelector('#activity-text');
+    box.classList.remove('hidden');
+    t.textContent = window.__lines.find((l) => /last step/.test(l)).repeat(3);
+    return t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1;
+  });
+  if (cut) fail('a long progress line is cut off');
   const all = JSON.stringify(bodies.at(-1).messages);
   for (let n = 0; n < 3; n++) if (!all.includes(`Current step: out${n}.txt`)) fail(`step ${n}'s details never reached the model`);
   if (bodies.some((b) => b.messages.some((m) => 'reminder' in m))) fail('an internal field was sent');

@@ -62,6 +62,7 @@ const state = {
   discover: {}, // DISCOVER_CATALOG id -> what the library check found ({ status, id, sizeGB, source })
   modelInfo: null, // { contextLength, rope } of the model in use, from Ollama
   mcp: [], // connected MCP servers and their tools
+  speeds: {}, // 'server|model' -> { read, write }: tokens a second on the last step there, for the progress line
   nodeHealth: { at: 0, byId: {} }, // Ollama node health: id -> { up, models, error }
   warned: new Set() // one-time notices already shown this session
 };
@@ -1279,7 +1280,8 @@ function renderRunControls() {
     : c?.busy ? 'Steer Qwen — it reads your message at its next step…' : 'Ask Qwen to build, fix or explain something…';
   const text = c?.busy ? c.activity : '';
   $('#activity').classList.toggle('hidden', !text);
-  $('#activity-text').textContent = text ? `${text}…` : '';
+  // The dots only where the line says nothing more: after figures they looked like a cut-off line.
+  $('#activity-text').textContent = text ? (text.includes(' · ') ? text : `${text}…`) : '';
 }
 
 function updateCtxMeter() {
