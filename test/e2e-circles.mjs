@@ -91,6 +91,14 @@ const server = http.createServer((req, res) => {
       const page = `<p>city</p><script>const o = { isMesh: true, name: 'road', material: { side: 0 }, geometry: { attributes: { position: { count: 3, array: [0, 0, 0] }, normal: { count: 3, array: [0, -1, 0, 0, -1, 0, 0, -1, 0] } } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1] } };for (const detail of [{ isScene: true, traverseVisible: (f) => f(o) }, { info: { render: { calls: 1, triangles: 1 } }, domElement: {} }]) __THREE_DEVTOOLS__.dispatchEvent(new CustomEvent('observe', { detail }));</script>`;
       call = [['write_file', { path: 'city.html', content: page }], ['test_app', { command: 'city.html' }], null, null][seen.length - 1] || null;
     }
+    if (mode === 'almost') {
+      call = [
+        ['edit_file', { path: 'page.html', old_text: '<p>line 200</p>', new_text: '// ===== MODULES:BEGIN' }],
+        ['run_command', { command: 'node merge.js' }],
+        ['test_app', { command: 'dot.png' }],
+        ['ask_user', { questions: [{ question: 'Is something rewriting the file?' }] }]
+      ][seen.length - 1] || null;
+    }
     if (mode === 'undo') {
       const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
       call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
@@ -111,11 +119,11 @@ const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(String(e)));
 win.on('dialog', (d) => d.accept().catch(() => {}));
-const run = async (m) => {
+const run = async (m, ask = 'put the marker in') => {
   mode = m;
   seen.length = 0;
   reset();
-  await win.evaluate(() => { newChat(); document.querySelector('#prompt').value = 'put the marker in'; document.querySelector('#btn-send').onclick(); });
+  await win.evaluate((text) => { newChat(); document.querySelector('#prompt').value = text; document.querySelector('#btn-send').onclick(); }, ask);
   await win.waitForFunction(() => state.conv?.display.length > 1 && !state.conv.busy, null, { timeout: 40_000 }).catch(() => fail(`${m}: still running after ${seen.length} steps`));
   return win.evaluate(() => ({ status: state.conv.status, errors: state.conv.display.filter((d) => d.t === 'error').map((d) => d.text), log: state.conv.log.filter((e) => e.kind === 'notice').map((e) => e.text) }));
 };
@@ -166,6 +174,15 @@ try {
   // 9. remarks about a 3D scene are held up once before the end
   const scene = await run('scene');
   if (seen.length !== 4 || scene.status !== 'done' || !/Before you finish[^]*1 mesh faces straight down \(road\)/.test(seen[3]?.last || '')) fail(`remarks about the scene: ${seen.length} requests, ${seen.at(-1).last.slice(0, 300)}`);
+
+  // 10. a text that is only almost there is named; a picture is shown, not started; no question when none is wanted
+  fs.writeFileSync(path.join(ws, 'merge.js'), "const s=require('fs').readFileSync(require('path').join(__dirname,'page.html'),'utf8');if(s.indexOf('// MODULES:BEGIN')<0){console.error('markers not found');process.exit(1)}");
+  fs.writeFileSync(path.join(ws, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  const almost = await run('almost', 'Add the marker. Do not ask questions: decide.');
+  if (seen.length !== 5 || almost.status !== 'done') fail(`almost: ${seen.length} requests, ${almost.status}`);
+  if (!/merge\.js looks for exactly `\/\/ MODULES:BEGIN`, which is not in page\.html\. Line 200/.test(seen[2]?.last || '')) fail(`the near text is not named: ${seen[2]?.last}`);
+  if (!/dot\.png is a picture/.test(seen[3]?.last || '')) fail(`the picture: ${seen[3]?.last.slice(0, 300)}`);
+  if (!/said to ask no questions/.test(seen[4]?.last || '')) fail(`the question: ${seen[4]?.last.slice(0, 300)}`);
 
   // 7. an edit that is done, again and again
   const again = await run('done already');

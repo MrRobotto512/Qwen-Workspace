@@ -872,6 +872,7 @@ async function executeTool(c, call, row) {
           .slice(0, 4)
           .map((q) => ({ question: String(q.question).slice(0, 500), options: (Array.isArray(q.options) ? q.options : []).map(String).filter(Boolean).slice(0, 6) }));
         if (!qs.length) return { result: 'Error: ask_user needs at least one question.' };
+        if (c.noQuestions) return { result: 'Not asked: the user said to ask no questions. Decide yourself, with the most sensible choice, and go on; name the decision in your final answer. If something in the project puzzles you, compare the exact texts or values again instead: nobody but you changes these files. Only if nothing can be done without the user, finish and say what you need.', meta: 'decides itself', progress: false };
         const answers = await row.askUser(qs);
         if (!answers) return { result: 'The user did not answer. Continue with sensible defaults and say which ones you chose, or explain what you still need.', meta: 'no answer', failed: true };
         const qa = qs.map((q, i) => `Q: ${q.question}\nA: ${answers[i] || '(no answer)'}`).join('\n\n');
@@ -942,9 +943,10 @@ async function executeTool(c, call, row) {
         row.setBody(r.output || '(no output)');
         state.fileIndex = null;
         renderTree();
+        const almost = LookFor.missed(r.code, r.output) ? await almostThere(cmd).catch(() => '') : '';
         const streak = streakAfter(c, 'cmd', cmd, r.code === 0, r.output);
         const hint = [ToolParse.cmdShellHint(cmd, r.output, state.ws?.platform), r.code !== 0 ? ToolParse.apiErrorHint(r.output) : '', r.code !== 0 && !/consult_planner|Stop now/.test(streak) && state.settings.consultFreely && heavyOverride() ? 'If the cause is not clear, ask consult_planner (paste this error) before trying another fix.' : '', streak].filter(Boolean).join('\n');
-        return { result: `Exit code: ${r.code}\n${await fitResult(c, r.output || '(no output)', cmd.split(/\s+/).slice(0, 2).join('-'))}${CmdRepeat.filesNote(cmd, r.change)}${hint ? `\n${hint}` : ''}`, meta: `exit ${r.code}`, failed: r.code !== 0 };
+        return { result: `Exit code: ${r.code}\n${await fitResult(c, r.output || '(no output)', cmd.split(/\s+/).slice(0, 2).join('-'))}${CmdRepeat.filesNote(cmd, r.change)}${almost ? `\n${almost}` : ''}${hint ? `\n${hint}` : ''}`, meta: `exit ${r.code}`, failed: r.code !== 0 };
       }
       case 'check_api': {
         const r = await api.checkApi(args.names, args.language);
@@ -961,6 +963,15 @@ async function executeTool(c, call, row) {
         // tab — nothing runs on the OS, so no approval) and report console errors + a screenshot.
         // Only pages from this PC: the window clicks and types with nobody asked, so a LAN
         // device's page or a public site is off limits here (the browser tools ask per website).
+        // A picture is looked at, not started.
+        const pic = /^["']?([^"'|&<>]+\.(?:png|jpe?g|webp|gif|bmp))["']?$/i.exec(cmd);
+        if (pic && !/^https?:/i.test(pic[1])) {
+          const img = await api.readImage(normPath(pic[1]));
+          if (img.error) return { result: `Error: ${img.error}`, failed: true };
+          row.setImage?.(`data:${img.mime};base64,${img.data}`);
+          const sees = modelSeesImages(c);
+          return { result: `${pic[1]} is a picture; ${sees ? 'it is attached' : 'the user sees it now, but the current model cannot see pictures'}. Nothing was started.`, meta: 'picture', images: sees ? [{ mime: img.mime, data: img.data, note: `The picture ${pic[1]}.` }] : null };
+        }
         const web = GuiTest.webTarget(cmd);
         if (web?.remote) {
           return { result: `Error: test_app only loads pages from this PC — a file in the project, or a dev server on localhost. ${web.url} is somewhere else. For other websites use the browser tools (Settings → Tools & MCP servers → Set up browser control), which ask the user per website.`, meta: 'not local', failed: true };
@@ -2621,9 +2632,10 @@ async function runConversationInner(c) {
   let planNudges = 0;
   let planNudgedAt = 0; // how much work there was then
   const goesOn = GO_ON.test((Honesty.userWords(c.history, { clip: 4000 }).at(-1) || '').split('\n\n---\nAttached context:')[0]);
-const said = Honesty.userWords(c.history, { clip: 4000 }).map((t) => t.split('\n\n---\nAttached context:')[0].trim());
+  const said = Honesty.userWords(c.history, { clip: 4000 }).map((t) => t.split('\n\n---\nAttached context:')[0].trim());
   const asked = said.filter((t) => !GO_ON.test(t)).at(-1) || ''; // what "Continue." goes on with
   c.wantsChange = ToolBudget.asksForChange(asked);
+  c.noQuestions = NO_QUESTIONS.test(asked);
   c.planNow = goesOn; // whether the plan is this run's: written in it, or gone on with
   let workDone = 0; // changes and commands, without lookups and plan updates
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
@@ -3890,6 +3902,7 @@ function editMissMessage(c, p, original, oldText) {
 
 // 'print' for a command that only prints text, 'plan' for a todo_write that changes nothing,
 // else null. Both are what a model does when it is "confirming" instead of working.
+const NO_QUESTIONS = /\b(?:do not|don'?t|never|without)\s+ask(?:ing)?(?:\s+me)?(?:\s+(?:any|more|further))*(?:\s+questions?\b|\s*[.,;:!]|\s*$)|\bno questions\b/im;
 const GO_ON = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i;
 // The open step to go on with, for a model that lost its way.
 const nextStep = (c) => { const t = (c.todos || []).find((x) => x.status === 'in_progress') || (c.todos || []).find((x) => x.status !== 'completed'); return t ? ` Go on with the plan: ${t.content}. If that is done, mark it completed with todo_write and begin the next step.` : ' Move on to the next step, or finish and reply to the user.'; };
@@ -4096,6 +4109,25 @@ async function runOrSkip(c, call, row, seen, step) {
 // The files a command changed are changes of the task like any other: shown, and revertible. One
 // that lost most of its text was put back (cmdfiles.js). True when something changed for good,
 // or may have.
+// A command that did not find a text: is it nearly there? (lookfor.js)
+async function almostThere(cmd) {
+  const read = async (p) => { try { return await textNow(normPath(p)); } catch { return null; } };
+  for (const who of [...LookFor.scripts(cmd), null]) {
+    const code = who ? await read(who) : cmd;
+    if (!code || code.length > 200000) continue;
+    const { texts, files } = LookFor.wants(code);
+    if (!texts.length) continue;
+    const named = [];
+    for (const f of files) {
+      const text = f === who ? null : await read(f);
+      if (text && text.length < 5e6) named.push({ path: f, text });
+    }
+    const said = LookFor.hint(LookFor.near(texts, named), who);
+    if (said) return said;
+  }
+  return '';
+}
+
 function noteCommandFiles(c, cmd, change) {
   if (!change) return !isReadOnlyCommand(cmd); // not known: it may have
   const git = !change.oneOff && /\bgit(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i.test(cmd); // other versions of files, not the task's work
