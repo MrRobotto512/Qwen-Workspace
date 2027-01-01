@@ -2586,7 +2586,8 @@ async function runConversationInner(c) {
   c.repeatSkips = 0;
   c.repeatSigs = null;
   c.callCycle = [];
-  c.circlingEdits = c.lookedEnough = false;
+  c.circlingEdits = c.lookedEnough = c.editDone = false;
+  c.doneEdits = 0;
   c.lookedUp = c.lookRefused = 0;
   c.circling = 0;
   c.circledNow = false;
@@ -3830,13 +3831,14 @@ async function runConversationInner(c) {
       c.circledNow = false;
       c.circling = (c.circling || 0) + 1;
       if (c.circling === 1) unstick(c, c.circlingPath, c.circlingCmd);
-      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : !c.circlingPath ? c.circlingEdits ? 'Qwen keeps changing the same lines back and forth' : 'Qwen keeps looking things up instead of going on' : 'Qwen keeps reading the same lines');
+      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : !c.circlingPath ? c.circlingEdits ? 'Qwen keeps changing the same lines back and forth' : c.editDone ? 'Qwen keeps sending an edit that is done' : 'Qwen keeps looking things up instead of going on' : 'Qwen keeps reading the same lines');
     } else if (stepChange) c.circling = 0;
     const circles = c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4);
     if (circles || stall >= STALL_LIMIT * 3) {
       const text = circles
         ? c.circlingCmd ? `Qwen kept running the same command (${CmdRepeat.short(c.circlingCmd)}) with the same outcome, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.`
           : !c.circlingPath && c.circlingEdits ? 'Qwen kept changing the same lines back and forth, so the task was stopped to save your time. Tell it which version is right.'
+          : !c.circlingPath && c.editDone ? 'Qwen kept sending an edit that is in the file already, so the task was stopped to save your time. Tell it the next change.'
           : !c.circlingPath ? 'Qwen kept looking things up instead of going on, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.'
           : `Qwen kept reading the same part of ${c.circlingPath} without changing anything, so the task was stopped to save your time. Tell it the exact next change, for example which script to fix or what to insert where.`
         : 'Qwen took many steps without getting anywhere, so the task was stopped. Tell it the exact next change.';
@@ -4016,6 +4018,16 @@ async function runOrSkip(c, call, row, seen, step) {
   if (command && !out.rejected) {
     if (c.cmdOutcome !== null && CmdRepeat.note(runs, command, c.cmdOutcome, c.cmdChanged) > 2) out.progress = false; // null: it did not run
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
+  // An edit that is in the file already, sent again and again (a field test: nine times in a row).
+  if (out.meta === 'already applied' || (out.meta === 'no change' && ['edit_file', 'write_file'].includes(name))) {
+    c.doneEdits = (c.doneEdits || 0) + 1;
+    (c.repeatSigs ||= new Set()).add(sig);
+    if (c.doneEdits >= 2) {
+      c.circledNow = c.editDone = true;
+      c.circlingPath = c.circlingCmd = null;
+      c.circlingEdits = false;
+    }
+  } else if (c.lastWrite) c.doneEdits = 0;
   const write = c.lastWrite;
   if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
   else if (looks && c.fileNotes && !out.failed) {
@@ -4129,10 +4141,10 @@ function unstick(c, path, command) {
     c.usageAt = Number.MAX_SAFE_INTEGER;
     c.pruneMark = 0;
   }
-  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs && c.circlingEdits ? `You were changing the same lines back and forth, so the repeats were taken out of this conversation. Keep the file as it is now; both versions were tried.${nextStep(c)} If you can't tell which version is right, run test_app and decide by what it shows.` : sigs && c.lookedEnough ? `You have looked up enough to begin, and more lookups are not run until a file changes.${nextStep(c)} Make one change now with edit_file or write_file, or, if something keeps you from it, tell the user what.` : sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)}` :  key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
+  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs && c.circlingEdits ? `You were changing the same lines back and forth, so the repeats were taken out of this conversation. Keep the file as it is now; both versions were tried.${nextStep(c)} If you can't tell which version is right, run test_app and decide by what it shows.` : sigs && c.editDone ? `The edit you keep sending is in the file already, so that change is done; the repeats were taken out of this conversation.${nextStep(c)} If the step is done with it, mark it completed with todo_write and begin the next one. To see where you stand, run test_app.` : sigs && c.lookedEnough ? `You have looked up enough to begin, and more lookups are not run until a file changes.${nextStep(c)} Make one change now with edit_file or write_file, or, if something keeps you from it, tell the user what.` : sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)}` :  key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
   c.freerSteps = 3;
-  DebugLog.add(c, 'notice', { text: `${sigs ? c.circlingEdits ? 'the same edits' : 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
-  c.lookedEnough = false;
+  DebugLog.add(c, 'notice', { text: `${sigs ? c.circlingEdits ? 'the same edits' : c.editDone ? 'an edit that is done' : 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
+  c.lookedEnough = c.editDone = false;
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real
@@ -4347,7 +4359,11 @@ function prunePlan(c, size, tokens) {
   }
   const from = Math.min(recentStart(c.history, size, ToolBudget.PRUNE_TAIL), lastTurn);
   const p = ToolBudget.pruneHistory(c.history, from);
-  return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT }) };
+  // Nearly full, it has to lead well below the limit: trimming 700 tokens a step kept the
+  // conversation just under it, with the whole prompt read again each time (a field test). When
+  // old results don't give that much, summarizing does.
+  const after = tokens - p.saved / 3.5;
+  return { from, p, worth: !!p.pruned && ToolBudget.worthIt(p.saved, size, { nearlyFull: tokens >= size * COMPACT_AT && after < size * 0.75 }) };
 }
 // Several files Qwen read are about to go: first it writes working notes from their full text, in a
 // request of its own. Null when nothing goes, or no notes came.

@@ -8,6 +8,8 @@
 //  5. two searches in turn are helped like the same read, and the work goes on while the plan
 //     has open steps, but not without end;
 //  6. so are two edits that undo each other;
+//  7. and an edit that is done and sent again;
+//  8. a nearly full conversation is summarized, not trimmed a little at every step;
 //  4. before several files it read leave the window, the model takes notes, and works from them.
 // Run under a display: xvfb-run -a npm run test:e2e:circles
 import { electron } from './launch.mjs';
@@ -76,6 +78,15 @@ const server = http.createServer((req, res) => {
       if (call && call[0] === 'todo_write' && n > 1) seen.at(-1).planned = true;
     }
     if (mode === 'plan only') call = seen.length === 1 ? ['todo_write', { todos: [{ content: 'add the marker', status: 'pending' }] }] : null;
+    if (mode === 'done already') call = seen.some((s) => /edit you keep sending is in the file already/.test(s.last)) ? null : edit;
+    if (mode === 'nearly full') {
+      // Much said and few results: trimming gives little, so it is summarized, once.
+      if (/compress coding-agent transcripts/.test(b.messages[0].content)) return send(res, { role: 'assistant', content: 'Summary: the marker goes to line 256.' });
+      prompts = Math.round(body.length / 3.5);
+      const said = Array.from({ length: 600 }, (_, i) => `w${seen.length}x${(i * 7919 * seen.length) % 9973}`).join(' ');
+      if (seen.length < 26) return send(res, { role: 'assistant', content: said, tool_calls: [{ function: { name: 'read_file', arguments: { path: 'other.txt', start_line: seen.length, end_line: seen.length + 12 } } }] });
+      call = null;
+    }
     if (mode === 'undo') {
       const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
       call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
@@ -147,6 +158,17 @@ try {
   // A plan that was asked for, and nothing more, is an answer.
   const only = await run('plan only');
   if (seen.length !== 2 || only.status !== 'done') fail(`a plan only: ${seen.length} requests, ${JSON.stringify(only).slice(0, 200)}`);
+
+  // 7. an edit that is done, again and again
+  const again = await run('done already');
+  if (seen.length > 5 || again.status !== 'done') fail(`an edit that is done: ${seen.length} requests, ${JSON.stringify(again).slice(0, 300)}`);
+
+  // 8. nearly full with little to shorten: one summary, not a little less every step
+  fs.writeFileSync(path.join(ws, 'other.txt'), Array.from({ length: 60 }, (_, i) => `row ${i} of the other file, which has some words on every line`).join('\n'));
+  const full = await run('nearly full');
+  const cuts = full.log.filter((x) => /shortened/.test(x)).length;
+  const sums = seen.filter((s) => /<transcript>/.test(s.last)).length;
+  if (cuts > 1 || sums < 1 || sums > 2) fail(`nearly full: shortened ${cuts} times, summarized ${sums} times; ${full.log.join(' | ').slice(0, 400)}`);
 
   // 6. two edits that undo each other
   const undo = await run('undo');
