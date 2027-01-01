@@ -79,7 +79,7 @@ function refusal({ path, start, end, lines, times }) {
 }
 
 // Results that hold no text of the file.
-const STUB = /^(?:Not run: you have r(?:ead|un)|You already ran this exact call|Cancelled|Error|\[Earlier result of|\[Same as a later result)/;
+const STUB = /^(?:Not run: (?:you have r(?:ead|un)|this command has failed)|You already ran this exact call|Cancelled|Error|\[Earlier result of|\[Same as a later result)/;
 
 // Take earlier copies of the same read out of a conversation: a row of identical turns is the
 // strongest hint to make one more. Only turns that did nothing but read `path`; the last copy of

@@ -12,10 +12,12 @@ const SECTION_CAP = 40; // lines; past this, a merge of old entries is proposed 
 
 // A lesson that files are changed with one-line scripts is a habit to drop, not to keep: it made
 // every later task do so (a field report).
-const SCRIPT_LESSON = /(?:edit|chang|replac|writ|modif)\w*[^.]*\b(?:node -e|python -c|sed -i|one-liner|Set-Content|PowerShell script)|(?:node -e|python -c|sed -i|one-liner|Set-Content)[^.]*(?:edit|replac|writ|modif)/i;
+const SCRIPT_EDITS = /\b(?:edit|chang|replac|modif|rewrit)\w*\b[^.]{0,40}\b(?:with|via|using|by|through)\b[^.]{0,20}(?:node -e|python -c|sed -i|one-liner|Set-Content|PowerShell)/i;
+const WARNS = /\b(?:never|don't|do not|avoid|instead|not with|destroy\w*|wreck\w*)\b/i;
+const SCRIPT_LESSON = { test: (t) => SCRIPT_EDITS.test(t) && !WARNS.test(t) };
 
 // Up to `max` clean "- " bullets from a model reply. Headers, numbering and junk drop out.
-function parseLessons(text, max = 3) {
+function parseLessons(text, max = 3, { all = false } = {}) {
   const out = [];
   for (const raw of String(text || '').split('\n')) {
     const line = raw.trim();
@@ -23,7 +25,7 @@ function parseLessons(text, max = 3) {
     const m = /^(?:[-*•]|\d+[.)])\s+(.+)$/.exec(line);
     if (!m) continue;
     const body = m[1].trim().slice(0, 300);
-    if (body.length < 8 || SCRIPT_LESSON.test(body)) continue;
+    if (body.length < 8 || (!all && SCRIPT_LESSON.test(body.replace(/`/g, '')))) continue;
     out.push(`- ${body}`);
     if (out.length >= max) break;
   }

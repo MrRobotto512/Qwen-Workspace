@@ -22,9 +22,8 @@ const fail = (msg) => {
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-wiped-'));
 const page = path.join(ws, 'page.html');
 const whole = `${Array.from({ length: 900 }, (_, i) => `<p>line ${i + 1} of the page, with some words on it</p>`).join('\n')}\nfunction place(){\n  queue(name, ()=>({x:1}));\n}\n// ==== END\n`;
-fs.writeFileSync(path.join(ws, 'cut.js'), "const fs=require('fs');let s=fs.readFileSync('page.html','utf8');const i=s.indexOf('function place');const j=s.indexOf('// ==== END');fs.writeFileSync('page.html',s.slice(i,j));console.log('ok')\n");
 fs.writeFileSync(path.join(ws, 'part.js'), "const fs=require('fs');fs.writeFileSync('page.html',fs.readFileSync('page.html','utf8').replace('<p>line 5 of','<p>line FIVE of'));console.log('ok')\n");
-const cut = ['run_command', { command: 'node cut.js' }];
+const cut = ['run_command', { command: `node -e "const fs=require('fs');let s=fs.readFileSync('page.html','utf8');const i=s.indexOf('function place');const j=s.indexOf('// ==== END');fs.writeFileSync('page.html',s.slice(i,j));console.log('ok')"` }];
 const edit = ['edit_file', { path: 'page.html', old_text: 'queue(name, ()=>({x:1}));', new_text: 'queue(name, {x:1});' }];
 const seen = [];
 let mode = '';
@@ -85,7 +84,7 @@ try {
   const before = disk();
   const bad = await run('never stops');
   if (seen.length > 8 || disk() !== before) fail(`${seen.length} steps, page ${disk() === before ? 'kept' : 'wrecked'}`);
-  if (!/kept running the same command \(node cut\.js\) with the same outcome/.test(bad.errors.join())) fail(`the message: ${JSON.stringify(bad.errors)}`);
+  if (!/kept running the same command \(node -e [^]*\) with the same outcome/.test(bad.errors.join())) fail(`the message: ${JSON.stringify(bad.errors)}`);
 
   // 3. a real change, with the page open
   await win.evaluate(() => openFile('page.html'));

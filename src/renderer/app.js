@@ -741,7 +741,10 @@ async function textNow(path) {
   const tab = findTab(path);
   if (tab && isDirty(tab)) return tab.model.getValue();
   const text = await api.read(path);
-  if (tab && tab.model.getValue().replace(/\r\n/g, '\n') !== text.replace(/\r\n/g, '\n')) syncOpenTab(path, text);
+  // The editor leaves out a byte order mark, and the user may have typed meanwhile.
+  const plain = text.replace(/^\uFEFF/, '');
+  if (tab && isDirty(tab)) return tab.model.getValue();
+  if (tab && tab.model.getValue().replace(/\r\n/g, '\n') !== plain.replace(/\r\n/g, '\n')) syncOpenTab(path, plain);
   return text;
 }
 
@@ -1122,11 +1125,14 @@ async function buildAttachments() {
     }
     // A big file would fill a small window by itself (a field report: "Continue." with a page of
     // 60,000 characters open): its start goes along, the rest is there to be read.
-    const room = Math.max(4000, Math.min(MAX_ATTACH, Math.floor((windowOf(state.conv) * 3.5 * 0.15) / files.size)));
+    // Without tools it can't, so much more goes along; the window setting is about local models.
+    const tools = state.settings.agentMode && !!state.ws;
+    const local = state.settings.provider === 'ollama';
+    const room = local ? Math.max(4000, Math.min(MAX_ATTACH, Math.floor(((windowOf(state.conv) || 32_768) * 3.5 * (tools ? 0.15 : 0.5)) / files.size))) : MAX_ATTACH;
     if (text.length > room) {
       const all = text.split('\n').length;
       const head = text.slice(0, room).split('\n').slice(0, -1).join('\n') || text.slice(0, room);
-      text = `${head}\n... [lines 1-${head.split('\n').length} of ${all}; find the rest with search_code and read_file]`;
+      text = `${head}\n... [lines 1-${head.split('\n').length} of ${all}${tools ? '; find the rest with search_code and read_file' : ' are shown, the rest did not fit'}]`;
     }
     let block = `File: ${p}\n\`\`\`${langOf(p)}\n${text}\n\`\`\``;
     if (p === state.active) {

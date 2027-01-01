@@ -355,6 +355,7 @@ ipcMain.handle('fs:exists', async (_e, rel) => {
 ipcMain.handle('fs:write', async (_e, rel, content) => {
   const abs = resolveInWorkspace(rel);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
+  savedHere(abs);
   await fsp.writeFile(abs, content, 'utf8');
   return true;
 });
@@ -509,18 +510,35 @@ ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == nul
 const CmdFiles = require('./cmdfiles.js');
 const Outflow = require('./outflow.js');
 let filesKnown = { root: null, files: null };
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch } = {}) => {
+let watching = 0; // commands running with a look before and after
+let watchId = 0;
+const savedAt = new Map(); // file -> when QWS itself last saved it (the editor, an edit, a revert)
+const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWorkspace('.'), abs).replace(/\\/g, '/'), Date.now()); };
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own } = {}) => {
   const cwd = resolveInWorkspace('.');
   if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
-  const look = () => CmdFiles.snapshot(cwd, IGNORED_DIRS, filesKnown.root === cwd ? filesKnown.files : null).catch(() => null);
-  const before = await look();
-  if (before) filesKnown = { root: cwd, files: before };
-  const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
-  const after = before && (await look());
-  if (!after) return r;
-  const change = await CmdFiles.settle(cwd, before, after, String(rawCommand || ''));
-  filesKnown = { root: cwd, files: after };
-  return { ...r, change };
+  const look = async () => {
+    const known = filesKnown.root === cwd ? filesKnown.files : null;
+    const seen = await CmdFiles.snapshot(cwd, IGNORED_DIRS, known).catch(() => null);
+    // A look that ran out of time leaves what is known of the rest, so the next one gets further.
+    if (seen) filesKnown = { root: cwd, files: seen.complete || !known ? seen.files : new Map([...known, ...seen.files]) };
+    return seen;
+  };
+  const alone = watching === 0;
+  const mine = ++watchId;
+  watching++;
+  try {
+    const before = await look();
+    const from = Date.now();
+    const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+    const after = before && (await look());
+    if (!after) return r;
+    // Another command meanwhile: whose change it is can't be told, so nothing is put back.
+    const change = await CmdFiles.settle(cwd, before, after, String(rawCommand || ''), { own: Array.isArray(own) ? own : [], restore: alone && watchId === mine, mine: (rel) => (savedAt.get(rel) || 0) >= from });
+    return { ...r, change: { ...change, complete: before.complete && after.complete } };
+  } finally {
+    if (--watching === 0) savedAt.clear();
+  }
 });
 async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
   const shimmed = await shimPython3(rawCommand, cwd);
@@ -555,12 +573,15 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
     let upAt = 0;
     const append = (d) => {
       const t = d.toString();
+      if (flooded) return;
       if (!quiet) shown.add(t); // quiet: the app's own look at git
       printed += t.length;
       if (printed > Outflow.FLOOD && !flooded && !done) {
         flooded = true;
         killTree(child);
-        finish(-1, '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]');
+        const why = '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]\n';
+        if (!quiet) shown.add(why);
+        finish(-1, why);
         return;
       }
       if (done) return; // a program left in the background still shows in the terminal

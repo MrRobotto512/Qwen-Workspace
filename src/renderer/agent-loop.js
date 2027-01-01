@@ -933,7 +933,8 @@ async function executeTool(c, call, row) {
         showTerminal(true, false);
         termWrite(`\n❯ ${cmd}  (Qwen)\n`, 'term-cmd');
         setActivity(c, `Running ${cmd}`);
-        const r = await api.runCommand(cmd, timeoutMs, c.id, { watch: !isReadOnlyCommand(cmd) });
+        const r = await api.runCommand(cmd, timeoutMs, c.id, { watch: !isReadOnlyCommand(cmd), own: [...c.changes].filter(([, x]) => x.original === null).map(([f]) => f) });
+        c.cmdOutcome = CmdRepeat.outcome(r.code, r.output);
         c.cmdChanged = noteCommandFiles(c, cmd, r.change);
         termWrite(`[exit code ${r.code}]\n`, 'term-exit');
         row.setBody(r.output || '(no output)');
@@ -1937,7 +1938,7 @@ async function proposeLessons(c) {
           { role: 'user', content: `Current lessons:\n${existing.join('\n')}\n\nNew lessons to fold in:\n${bullets.join('\n')}` }
         ]
       });
-      const mergedBullets = merged.ok ? Lessons.parseLessons(stripThink(merged.content || ''), Lessons.SECTION_CAP - 4) : [];
+      const mergedBullets = merged.ok ? Lessons.parseLessons(stripThink(merged.content || ''), Lessons.SECTION_CAP - 4, { all: true }) : [];
       if (mergedBullets.length) proposed = { content: Lessons.replaceSection(md, mergedBullets) };
     }
     if (!proposed.content || proposed.content === md) return;
@@ -3869,6 +3870,7 @@ async function runOrSkip(c, call, row, seen, step) {
     seen.clear();
     seen.readsByPath = null;
     Rereads.ease((c.rereads ||= { files: {} })); // and not refused for earlier reads of it
+    c.cmdRuns = {};
   }
   // Calls that do nothing are answered without running and never count as progress.
   const noop = noopCall(c, call);
@@ -3930,11 +3932,11 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   c.lastWrite = null;
   c.cmdChanged = false;
+  c.cmdOutcome = null;
   const out = await executeTool(c, call, row);
   if (command && !out.rejected) {
-    const n = CmdRepeat.note(runs, command, FailStreak.fingerprint(String(out.result).replace(/\n\[QWS: [^]*$/, '')), c.cmdChanged);
-    if (n > 1) out.progress = n < 3 && out.progress !== false ? undefined : false;
-  } else if (c.lastWrite) CmdRepeat.worked(runs);
+    if (c.cmdOutcome !== null && CmdRepeat.note(runs, command, c.cmdOutcome, c.cmdChanged) > 2) out.progress = false; // null: it did not run
+  } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
   const write = c.lastWrite;
   // An edit that missed, or a write that wants the file read first, asks for a read.
   if (callPath && !write && ['edit_file', 'write_file'].includes(name)) Rereads.ease((c.rereads ||= { files: {} }), callPath, out.meta === 'read it first' ? 0 : undefined);
@@ -3969,11 +3971,13 @@ async function runOrSkip(c, call, row, seen, step) {
 }
 
 // The files a command changed are changes of the task like any other: shown, and revertible. One
-// that lost most of its text was put back (cmdfiles.js). True when something changed for good.
+// that lost most of its text was put back (cmdfiles.js). True when something changed for good,
+// or may have.
 function noteCommandFiles(c, cmd, change) {
-  if (!change) return false;
-  const git = /\bgit\b/.test(cmd); // other versions of files, not the task's work
-  let changed = false;
+  if (!change) return !isReadOnlyCommand(cmd); // not known: it may have
+  const git = /\bgit(?:\.exe)?\s+(?:-\S+\s+)*(?:checkout|switch|restore|reset|pull|merge|rebase|stash|apply|am|cherry-pick|revert|clean)\b/i.test(cmd); // other versions of files, not the task's work
+  const odd = [];
+  let changed = change.touched > 0 || !change.complete;
   for (const f of change.files) {
     const tab = findTab(f.path);
     if (f.restored) {
@@ -3983,10 +3987,14 @@ function noteCommandFiles(c, cmd, change) {
     }
     changed = true;
     if (tab && !isDirty(tab) && f.after !== null) syncOpenTab(f.path, f.after);
-    if (!git) recordChange(c, f.path, f.before, f.after);
+    // A file in another encoding can't be written back as it was: it is not offered for revert.
+    if (!git && f.plain) recordChange(c, f.path, f.before, f.after);
+    else if (!git) odd.push(f.path);
     Rereads.worked((c.rereads ||= { files: {} }), f.path);
   }
-  if (change.files.some((f) => f.failed)) c.noteUser?.('A command removed most of a file and QWS could not put it back. See Changes to revert it.');
+  for (const f of change.files) if (f.left !== undefined && !f.restored) c.noteUser?.(`A command left only ${f.left} lines of ${f.path}, and QWS could not put it back by itself. Revert it under Changes.`);
+  if (odd.length) c.noteUser?.(`A command changed ${odd.slice(0, 3).join(', ')}${odd.length > 3 ? ` and ${odd.length - 3} more` : ''}. ${odd.length === 1 ? 'It is' : 'They are'} not saved as UTF-8, so QWS can't revert ${odd.length === 1 ? 'it' : 'them'}.`);
+  if (change.more) c.noteUser?.(`A command changed ${change.files.length + change.more} files. Changes lists the first ${change.files.length}; the others can't be reverted there.`);
   c.lastWrite = null; // what follows an edit (callers, syntax) is for edits
   return changed;
 }
