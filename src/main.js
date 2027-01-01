@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 const { fileURLToPath } = require('node:url');
 const net = require('node:net');
 const updater = require('./updater');
-const { liveLoad, cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
+const { liveLoad, stopDisk, cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
 // Model requests never time out on their own. Node's fetch gives up after 5 minutes without a
 // byte (undici's headers/body timeouts), and a local model spilling onto the CPU can read a long
 // prompt that long before streaming anything — a field report lost two steps to
@@ -238,6 +238,7 @@ function aboutThisPc() {
 }
 process.on('uncaughtExceptionMonitor', (e) => { log('app', `CRASH: ${e?.stack || e}`); });
 process.on('unhandledRejection', (e) => { log('app', `unhandled: ${e?.stack || e}`); });
+app.on('will-quit', () => stopDisk());
 app.on('render-process-gone', (_e, _w, d) => { log('app', `the window's process ended: ${d.reason} (${d.exitCode})`); });
 ipcMain.on('log:write', (_e, where, text) => { log(String(where || 'app').slice(0, 40), text); });
 ipcMain.handle('log:open', async () => {
@@ -1900,7 +1901,7 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 
 // ---------- hardware & local models ----------
 let loadAsked = null; // one look at a time
-ipcMain.handle('monitor:hardware', () => (loadAsked ||= liveLoad().finally(() => { loadAsked = null; })));
+ipcMain.handle('monitor:hardware', (_e, withCards) => (loadAsked ||= liveLoad({ withCards: withCards !== false }).finally(() => { loadAsked = null; })));
 ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 
 // Ollama's own address: the configured server when it is Ollama, otherwise the default local one.
@@ -3085,6 +3086,23 @@ ipcMain.handle('gimp:setup', async () => {
     });
   } catch (e) {
     return { ok: false, message: `GIMP setup failed: ${e.message}` };
+  }
+});
+// One-click Blender setup (blendersetup.js): installs the add-on with its own installer and returns
+// the server entry. Behind a confirmation in Settings, since it changes Blender's add-ons.
+ipcMain.handle('blender:setup', async () => {
+  try {
+    const { uvInstallHint } = require('./gimpsetup.js');
+    return await require('./blendersetup.js').setupBlender({
+      hasUv: async () => (await runQuiet('uvx', ['--version'])).code === 0,
+      uvHint: uvInstallHint(process.platform),
+      // The first run downloads the package, and starting Blender once in the background takes a while.
+      run: (args) => new Promise((resolve) => {
+        require('child_process').execFile('uvx', args, { timeout: 300_000, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: { ...commandEnv(), ...require('./blendersetup.js').ENV } }, (err, out, errOut) => resolve({ code: err ? err.code ?? -1 : 0, output: `${out || ''}\n${errOut || ''}` }));
+      })
+    });
+  } catch (e) {
+    return { ok: false, message: `Blender setup failed: ${e.message}` };
   }
 });
 // One-click browser control (Playwright MCP): checks Node and the chosen browser, makes QWS's

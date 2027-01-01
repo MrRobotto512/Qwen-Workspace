@@ -1,6 +1,7 @@
 // Detects the machine's memory, CPU and GPUs so the app can suggest models that will run well.
 const os = require('os');
-const { execFile } = require('child_process');
+const fs = require('fs');
+const { execFile, spawn } = require('child_process');
 
 function run(cmd, args, timeout = 8000) {
   return new Promise((resolve) => {
@@ -41,25 +42,105 @@ async function cardMemory() {
     .map(([name, used]) => ({ name, usedMB: Number(used) }));
 }
 
-// What this PC is doing right now, for the monitor: each NVIDIA card, the processor since the
-// last call, and the memory. nvidia-smi that is missing is not tried again for a minute.
+// What this PC is doing right now, for the monitor: each NVIDIA card, every processor thread since
+// the last call, the memory and the disks. nvidia-smi that is missing is not tried for a minute.
 let smiMissingUntil = 0;
 let cpuBefore = null;
+let cpuAt = 0;
+let linkAt = 0;
+let link = []; // per card: MB/s to and from it
 const field = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0); // "[N/A]" on some cards
-async function liveLoad() {
-  let cards = [];
-  if (Date.now() > smiMissingUntil) {
-    const out = await run('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw', '--format=csv,noheader,nounits'], 4000);
-    if (out == null) smiMissingUntil = Date.now() + 60_000;
-    cards = String(out || '').trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(',').map((x) => x.trim())).filter((x) => x.length >= 6)
-      .map(([name, util, used, total, temp, watts]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts) }));
+const CARD_FIELDS = ['name', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit', 'pcie.link.gen.current', 'pcie.link.width.current'];
+function parseCards(out) {
+  return String(out || '').trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(',').map((x) => x.trim())).filter((x) => x.length >= 6)
+    .map(([name, util, used, total, temp, watts, limit, gen, width]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts), limitW: field(limit), pcieGen: field(gen), pcieWidth: field(width) }));
+}
+// "Rx Throughput : 3475000 KB/s" in `nvidia-smi -q`, one pair per card in the same order. Rx is
+// what the card receives.
+function parseLink(out) {
+  return String(out || '').split(/^GPU [0-9A-Fa-f]{4,}:/m).slice(1).map((part) => {
+    const of = (k) => { const m = new RegExp(`${k} Throughput\\s*:\\s*([\\d.]+)\\s*([KMG])B/s`).exec(part); return m ? Number(m[1]) * { K: 1 / 1000, M: 1, G: 1000 }[m[2]] : null; };
+    return { toCard: of('Rx'), fromCard: of('Tx') };
+  });
+}
+async function liveCards() {
+  if (Date.now() <= smiMissingUntil) return [];
+  const ask = (fields) => run('nvidia-smi', [`--query-gpu=${fields.join(',')}`, '--format=csv,noheader,nounits'], 4000);
+  let out = await ask(CARD_FIELDS);
+  if (out == null) out = await ask(CARD_FIELDS.slice(0, 6)); // an old driver refuses fields it does not know
+  if (out == null) { smiMissingUntil = Date.now() + 60_000; return []; }
+  if (Date.now() - linkAt > 4000) { // slower to ask, so less often
+    linkAt = Date.now();
+    link = parseLink(await run('nvidia-smi', ['-q'], 4000));
   }
-  const now = os.cpus().reduce((t, c) => ({ idle: t.idle + c.times.idle, all: t.all + Object.values(c.times).reduce((a, b) => a + b, 0) }), { idle: 0, all: 0 });
-  const all = cpuBefore ? now.all - cpuBefore.all : 0;
-  const cpuPct = all > 0 ? Math.round(100 * (1 - (now.idle - cpuBefore.idle) / all)) : 0;
+  return parseCards(out).map((c, i) => ({ ...c, toCard: link[i]?.toCard ?? null, fromCard: link[i]?.fromCard ?? null }));
+}
+// The share of time each thread worked between two looks at os.cpus().
+function threadLoad(before, now) {
+  return now.map((c, i) => {
+    const sum = (t) => Object.values(t).reduce((a, b) => a + b, 0);
+    const b = before?.[i];
+    const all = b ? sum(c.times) - sum(b.times) : 0;
+    return all > 0 ? Math.max(0, Math.min(100, Math.round(100 * (1 - (c.times.idle - b.times.idle) / all)))) : 0;
+  });
+}
+
+// Disk speeds. Windows has no cheap call for them: one PowerShell stays open while the monitor is
+// on screen and prints a line every two seconds; it ends by itself when QWS does, or when nobody
+// has asked for ten seconds. Linux has them in /proc. Null elsewhere.
+let disk = { proc: null, askedAt: 0, last: null, before: null };
+let diskRetryAt = 0; // its PowerShell ended by itself or would not start: left alone for a minute
+function stopDisk() {
+  disk.proc?.kill();
+  disk = { proc: null, askedAt: 0, last: null, before: null };
+}
+const DISK_SCRIPT = (pid) => `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"; [Console]::WriteLine("$($d.DiskReadBytesPersec) $($d.DiskWriteBytesPersec)"); Start-Sleep -Seconds 2 }`;
+function diskNow(platform = process.platform) {
+  disk.askedAt = Date.now();
+  if (platform === 'win32') {
+    if (!disk.proc && Date.now() > diskRetryAt) {
+      const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', DISK_SCRIPT(process.pid)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
+      disk.proc = p;
+      const gone = () => { if (disk.proc === p) { disk.proc = null; disk.last = null; diskRetryAt = Date.now() + 60_000; } };
+      p.on('error', gone);
+      p.on('exit', gone);
+      p.stdout.on('data', (d) => {
+        const m = /(\d+) (\d+)\s*$/.exec(String(d).trim());
+        if (m) disk.last = { read: Number(m[1]) / 1e6, write: Number(m[2]) / 1e6 };
+        if (Date.now() - disk.askedAt > 10_000) stopDisk();
+      });
+    }
+    return disk.last;
+  }
+  if (platform !== 'linux') return null;
+  try {
+    const now = { at: Date.now(), read: 0, write: 0 };
+    for (const l of fs.readFileSync('/proc/diskstats', 'utf8').split('\n')) {
+      const f = l.trim().split(/\s+/);
+      if (/^(?:sd[a-z]+|nvme\d+n\d+|vd[a-z]+|mmcblk\d+)$/.test(f[2] || '')) { now.read += Number(f[5]) * 512; now.write += Number(f[9]) * 512; }
+    }
+    const b = disk.before;
+    disk.before = now;
+    const dt = b ? (now.at - b.at) / 1000 : 0;
+    return dt > 0 ? { read: Math.max(0, now.read - b.read) / 1e6 / dt, write: Math.max(0, now.write - b.write) / 1e6 / dt } : null;
+  } catch {
+    return null;
+  }
+}
+
+// `withCards` false leaves the cards out (null): asking them starts a program, the rest is cheap.
+async function liveLoad({ withCards = true } = {}) {
+  const cards = withCards ? await liveCards() : null;
+  if (!cpuBefore || Date.now() - cpuAt > 15_000) { // nothing recent to compare with
+    cpuBefore = os.cpus();
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  const now = os.cpus();
+  const cores = threadLoad(cpuBefore, now);
   cpuBefore = now;
+  cpuAt = Date.now();
   const ramGB = os.totalmem() / 1024 ** 3;
-  return { cards, cpuPct, threads: os.cpus().length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3 };
+  return { cards, cores, cpuPct: cores.length ? Math.round(cores.reduce((a, b) => a + b, 0) / cores.length) : 0, threads: cores.length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3, disk: diskNow() };
 }
 
 async function detectGpus(ramGB) {
@@ -152,4 +233,4 @@ function withGpuPlan(specs, settings = {}) {
   return { ...specs, gpu: plannedGpu(specs.gpus, { use: settings.gpuUse || 'all', customGB: settings.gpuCustomGB }), gpuLargest: specs.gpu };
 }
 
-module.exports = { liveLoad, cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };
+module.exports = { liveLoad, parseCards, parseLink, threadLoad, stopDisk, cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };

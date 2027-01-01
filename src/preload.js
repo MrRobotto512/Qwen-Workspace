@@ -21,7 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   logWrite: (where, text) => ipcRenderer.send('log:write', where, text),
   logOpen: () => ipcRenderer.invoke('log:open'),
   logShare: () => ipcRenderer.invoke('log:share'),
-  monitorHardware: () => ipcRenderer.invoke('monitor:hardware'),
+  monitorHardware: (withCards) => ipcRenderer.invoke('monitor:hardware', withCards),
   syntaxCheck: (rel, before) => ipcRenderer.invoke('syntax:check', rel, before),
   saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),
   restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),
@@ -80,6 +80,7 @@ contextBridge.exposeInMainWorld('api', {
 
   mcpList: () => ipcRenderer.invoke('mcp:list'),
   checkApi: (names, language) => ipcRenderer.invoke('api:check', names, language),
+  blenderSetup: () => ipcRenderer.invoke('blender:setup'),
   gimpSetup: () => ipcRenderer.invoke('gimp:setup'),
   benchPrepare: (runId, taskId) => ipcRenderer.invoke('bench:prepare', runId, taskId),
   benchSave: (run) => ipcRenderer.invoke('bench:save', run),

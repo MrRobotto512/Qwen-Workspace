@@ -18,7 +18,7 @@ test('the time of a task is split into writing, reading, loading and the rest', 
   add({ ms: 30_000, firstMs: 4000, aborted: true }); // stopped: the time was spent all the same
   M.account(task, { ok: false, ms: 2000 });
   M.account(task, { ok: false });
-  assert.deepStrictEqual(task, { at: 1000, steps: 2, load: 5000, read: 24_000, write: 71_000 });
+  assert.deepStrictEqual(task, { at: 1000, steps: 2, all: 5, load: 5000, read: 24_000, write: 71_000 });
   assert.deepStrictEqual(M.timeSplit(task, null, 121_000), { load: 5000, read: 24_000, write: 71_000, other: 20_000 });
   // The running step counts while it runs.
   const fresh = M.newTask(0);
@@ -26,10 +26,11 @@ test('the time of a task is split into writing, reading, loading and the rest', 
   assert.deepStrictEqual(M.timeSplit(fresh, { startedAt: 0, loading: true }, 9000), { load: 9000, read: 0, write: 0, other: 0 });
   // An old conversation: its last task, not its whole age.
   const log = [{ kind: 'request', step: 0, at: 5 }, { kind: 'response', ok: true, ms: 9, at: 14 }, { kind: 'request', step: 0, at: 1000 }, { kind: 'response', ok: true, at: 5000, ms: 4000, promptMs: 1000 }, { kind: 'request', step: 1, at: 5001 }];
-  assert.deepStrictEqual(M.taskFromLog(log), { at: 1000, steps: 1, load: 0, read: 1000, write: 3000 });
+  assert.deepStrictEqual(M.taskFromLog(log), { at: 1000, steps: 1, all: 1, load: 0, read: 1000, write: 3000 });
   assert.strictEqual(M.taskFromLog([]), null);
   const s = M.steps([{ kind: 'response', ok: true, at: 2, cachedTokens: 6, genTokPerSec: 50 }, { kind: 'tool' }, { kind: 'response', ok: true, at: 3 }], 1);
   assert.deepStrictEqual(s.map((x) => [x.at, x.reused, x.rate]), [[3, null, 0], [2, 6, 50]]);
+  assert.deepStrictEqual([{ ok: true }, { ok: false }, { ok: true, aborted: true, by: 'user' }, { ok: true, aborted: true, by: 'loop' }].map(M.outcome), ['Done', 'Failed', 'Stopped', 'Cut off']);
   assert.deepStrictEqual(M.steps(undefined), []);
 });
 
@@ -200,4 +201,31 @@ test('the fifth read of the same lines is refused, and the row of copies leaves 
 test('the log shortens long texts only, not the code between two short ones', () => {
   const c = "powershell -Command \"$c=[System.IO.File]::ReadAllLines('NemoChunk.html'); $out=@(); for($i=255;$i -lt 262;$i++){ $out += ('{0}: {1}' -f ($i+1), $c[$i]) }\"";
   assert.strictEqual(D.briefCommand(c), c);
+});
+
+test('the running step says how far it is, as far as anyone can know', () => {
+  const live = { startedAt: 0, promptTokens: 20000, newTokens: 2000, readRate: 500, tokens: 0 };
+  assert.deepStrictEqual(M.progressOf(live, 'reading', 2000), { text: 'about 1.0K of 2.0K tokens', share: 0.5 });
+  assert.strictEqual(M.progressOf(live, 'reading', 60_000).share, 0.99, 'never past the end');
+  assert.deepStrictEqual(M.progressOf({ ...live, readRate: 0, newTokens: null }, 'reading', 9), { text: '20K tokens to read', share: null });
+  assert.deepStrictEqual(M.progressOf({ ...live, tokens: 3197 }, 'writing', 9), { text: 'about 3.2K tokens written', share: null });
+  assert.strictEqual(M.progressOf(null, 'tool', 9), null);
+  assert.strictEqual(M.progressOf({ ...live, mayGuess: false }, 'reading', 60_000).share, null, 'it may be waiting behind another conversation');
+  const all = M.newTask(0);
+  for (const e of [{ ok: true, ms: 5 }, { ok: false, ms: 5 }, { ok: true, aborted: true, ms: 5 }]) M.account(all, e);
+  assert.deepStrictEqual([all.steps, all.all], [1, 3]);
+  assert.deepStrictEqual([null, 0.4, 21.3, 3475].map(M.speed), ['–', '0.4 MB/s', '21 MB/s', '3.5 GB/s']);
+});
+
+test('hardware figures: cards with and without power and link, and every processor thread', () => {
+  const H = require('../src/hardware.js');
+  const c = H.parseCards('NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20, 200.00, 4, 16\r\nNVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A], [N/A], 3, 4\r\n');
+  assert.deepStrictEqual(c.map((x) => [x.util, x.watts, x.limitW, x.pcieGen, x.pcieWidth]), [[92, 143.2, 200, 4, 16], [7, 0, 0, 3, 4]]);
+  assert.strictEqual(H.parseCards('Old Card, 1, 2, 3, 4, 5')[0].pcieGen, 0, 'an old driver gives six fields');
+  const q = 'GPU 00000000:01:00.0\n  Tx Throughput  : 21000 KB/s\n  Rx Throughput  : 3475000 KB/s\nGPU 00000000:0C:00.0\n  Tx Throughput : N/A\n  Rx Throughput : 2 MB/s\n';
+  assert.deepStrictEqual(H.parseLink(q), [{ toCard: 3475, fromCard: 21 }, { toCard: 2, fromCard: null }]);
+  assert.deepStrictEqual(H.parseLink(''), []);
+  const th = (idle, user) => ({ times: { user, nice: 0, sys: 0, idle, irq: 0 } });
+  assert.deepStrictEqual(H.threadLoad([th(100, 0), th(100, 0)], [th(125, 75), th(200, 0)]), [75, 0]);
+  assert.deepStrictEqual(H.threadLoad(null, [th(1, 1)]), [0]);
 });

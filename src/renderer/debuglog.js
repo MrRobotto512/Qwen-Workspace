@@ -140,7 +140,7 @@ function render({ conv, settings, appInfo, nodeHealth, mcp, systemPrompt }) {
     const short = (s) => s.replace(/(\\?["'])((?:(?!\1)[^])*)\1/g, (x, q, t) => (t.length > 40 ? `${q}[${t.length} characters]${q}` : x)); // every text in turn: what stands between two of them is code
     return (m ? `${m[1]}"${short(m[2].replace(/\\"/g, '"')).replace(/@["'][^]*$/, '@[text]')}"` : short(first)) + rest;
   }
-  return { LOG_CAP, add, setSink, briefCommand, redactSettings, render };
+  return { LOG_CAP, add, line, setSink, briefCommand, redactSettings, render };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = DebugLogExports;
 if (typeof window !== 'undefined') window.DebugLog = DebugLogExports;
