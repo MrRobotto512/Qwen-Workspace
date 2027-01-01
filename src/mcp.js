@@ -67,7 +67,9 @@ async function connectOne(cfg) {
     const transport = makeTransport(cfg);
     await client.connect(transport, { timeout: 20_000 });
     const { tools } = await client.listTools();
-    Object.assign(entry, { client, transport, status: 'ready', tools: tools || [] });
+    // A server set up with a list of tools shows the model only those (blendersetup.js).
+    const listed = (tools || []).filter((t) => !Array.isArray(cfg.tools) || cfg.tools.includes(t.name));
+    Object.assign(entry, { client, transport, status: 'ready', tools: listed });
     client.onclose = () => {
       if (servers.get(id) === entry && entry.status === 'ready') {
         entry.status = 'disconnected';
@@ -108,6 +110,7 @@ async function callTool(fullName, args, { timeout = 120_000 } = {}) {
   if (!parsed) throw new Error(`Not an MCP tool: ${fullName}`);
   const entry = servers.get(parsed.serverId);
   if (!entry || entry.status !== 'ready') throw new Error(`MCP server "${parsed.serverId}" is not connected.`);
+  if (Array.isArray(entry.cfg?.tools) && !entry.cfg.tools.includes(parsed.tool)) throw new Error(`The tool "${parsed.tool}" is switched off.`);
   const res = await entry.client.callTool({ name: parsed.tool, arguments: args || {} }, undefined, { timeout });
   return { ...flattenContent(res.content), isError: !!res.isError };
 }

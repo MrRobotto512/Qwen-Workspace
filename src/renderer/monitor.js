@@ -12,8 +12,8 @@ const num = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0);
 // ---------- figures ----------
 // The task's finished steps, newest first, from the conversation's log.
 function steps(log, since = 0) {
-  return (log || []).filter((e) => e.kind === 'response' && e.ok && !e.aborted && e.at >= since).map((e) => ({
-    at: e.at, prompt: num(e.promptTokens), reused: e.cachedTokens == null ? null : num(e.cachedTokens), output: num(e.completionTokens), rate: num(e.genTokPerSec), ms: num(e.ms)
+  return (log || []).filter((e) => e.kind === 'response' && e.at >= since).map((e) => ({
+    at: e.at, status: outcome(e), prompt: num(e.promptTokens), reused: e.cachedTokens == null ? null : num(e.cachedTokens), output: num(e.completionTokens), rate: num(e.genTokPerSec), ms: num(e.ms)
   })).reverse();
 }
 // Running totals of a task, kept on the conversation: its log is cut in long tasks.
@@ -69,6 +69,23 @@ function phaseOf({ busy, waiting, live, silent }) {
 }
 const PHASES = { loading: 'Loading the model', reading: 'Reading', thinking: 'Thinking', writing: 'Writing', silent: 'Writing a file or tool call', tool: 'Running a tool', waiting: 'Waiting for you', idle: 'Idle' };
 
+// How far the running step is: while it reads, an estimate from the last measured speed; while it
+// writes, what it has written (nobody knows how long the answer gets).
+function progressOf(live, phase, now) {
+  if (!live) return null;
+  if (phase === 'writing' || phase === 'thinking') return { text: `about ${kilo(live.tokens)} tokens written`, share: null };
+  if (phase !== 'reading') return null;
+  const total = live.newTokens != null && live.newTokens < live.promptTokens ? live.newTokens : live.promptTokens;
+  if (!(total > 0)) return null;
+  if (!(live.readRate > 0)) return { text: `${kilo(total)} tokens to read`, share: null };
+  const done = Math.min(total * 0.99, ((now - live.startedAt) / 1000) * live.readRate);
+  return { text: `about ${kilo(done)} of ${kilo(total)} tokens`, share: done / total };
+}
+const STRIP = ['idle', 'loading', 'reading', 'thinking', 'writing', 'tool', 'waiting'];
+// The step behind a log event: 'Done', 'Stopped', 'Cut off' or 'Failed'.
+const outcome = (e) => (!e.ok ? 'Failed' : e.aborted ? (e.by === 'user' ? 'Stopped' : 'Cut off') : 'Done');
+const speed = (mbs) => (mbs == null ? '–' : mbs >= 1000 ? `${(mbs / 1000).toFixed(1)} GB/s` : mbs >= 10 ? `${Math.round(mbs)} MB/s` : `${mbs.toFixed(1)} MB/s`);
+
 const push = (list, v) => { list.push(v); if (list.length > KEEP) list.splice(0, list.length - KEEP); return list; };
 const kilo = (n) => (n >= 10000 ? `${Math.round(n / 1000)}K` : n >= 1000 ? `${(n / 1000).toFixed(1)}K` : String(Math.round(n)));
 const gb = (mb) => (mb / 1024).toFixed(1);
@@ -83,11 +100,13 @@ function points(list, max) {
   return list.map((v, i) => `${(100 - (list.length - 1 - i) * (100 / (KEEP - 1))).toFixed(1)},${(23 - Math.min(1, Math.max(0, v / top)) * 22).toFixed(1)}`).join(' ');
 }
 
-const MonitorExports = { KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points };
+const MonitorExports = { KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
-const hist = { rate: [], cpu: [], cards: {} };
+const hist = { rate: [], cpu: [], diskR: [], diskW: [], cards: {} };
+let tab = 'overview';
+let frozen = false; // the figures stand still; the task goes on
 let live = { conv: null, tokens: [] }; // token counts of the running step
 let hw = null;
 let models = [];
@@ -114,6 +133,23 @@ function chart(list, max) {
 }
 const bar = (share, warn) => el('div', { class: 'mon-bar' }, el('div', { class: `mon-fill${warn && share > 0.9 ? ' full' : ''}`, style: `width:${Math.round(Math.min(1, Math.max(0, share)) * 100)}%` }));
 const tile = (title, value, sub, ...more) => el('div', { class: 'mon-tile' }, el('div', { class: 'mon-t', text: title }), el('div', { class: 'mon-v', text: value }), el('div', { class: 'mon-s', text: sub || '' }), ...more);
+// One line of a hardware panel: a name, the figure, and a small chart or bar.
+const reading = (name, value, more, cls = '') => el('div', { class: `mon-line ${cls}` }, el('span', { class: 'mon-n', text: name }), el('span', { class: 'mon-x', text: value }), more || el('span'));
+const panel = (title, sub, ...lines) => el('div', { class: 'mon-panel' }, el('div', { class: 'mon-pt' }, el('b', { text: title }), el('span', { class: 'mon-s', text: sub || '' })), ...lines.filter(Boolean));
+function cardPanel(g, i) {
+  const h = hist.cards[i] || { util: [], temp: [], watts: [], link: [] };
+  return panel(shortCard(g.name), '',
+    reading('Load', `${g.util}%`, chart(h.util, 100)),
+    reading('Memory', `${gb(g.usedMB)} of ${gb(g.totalMB)} GB`, bar(g.usedMB / Math.max(1, g.totalMB))),
+    g.temp ? reading('Temperature', `${g.temp} °C`, chart(h.temp, 100), g.temp >= 85 ? 'hot' : '') : null,
+    g.watts ? reading('Power', `${Math.round(g.watts)}${g.limitW ? ` of ${Math.round(g.limitW)}` : ''} W`, chart(h.watts, g.limitW || undefined)) : null,
+    g.pcieGen ? reading('PCIe', `Gen ${g.pcieGen} x${g.pcieWidth}`) : null,
+    g.pcieGen && g.toCard != null ? reading('', `to card ${speed(g.toCard)}`, chart(h.link), 'small') : null,
+    g.pcieGen && g.toCard != null ? reading('', `from card ${speed(g.fromCard)}`, null, 'small') : null);
+}
+// Every thread of the processor as a small upright bar.
+const coreBars = (cores) => el('div', { class: 'mon-cores', style: `grid-template-columns: repeat(${cores.length > 16 ? Math.ceil(cores.length / 2) : Math.max(1, cores.length)}, 1fr)` },
+  ...cores.map((v, i) => el('div', { class: 'mon-core', title: `Thread ${i + 1}: ${v}%` }, el('div', { class: `mon-corefill${v >= 90 ? ' full' : ''}`, style: `height:${Math.max(3, v)}%` }), el('span', { text: String(v) }))));
 
 function sample() {
   const c = state.conv;
@@ -128,7 +164,14 @@ async function measure(busy) {
   if (tick % (busy ? 2 : 60) === 0) {
     hw = await api.monitorHardware().catch(() => null);
     if (hw) push(hist.cpu, hw.cpuPct);
-    for (const [i, g] of (hw?.cards || []).entries()) push((hist.cards[i] ||= []), g.util);
+    if (hw?.disk) { push(hist.diskR, hw.disk.read); push(hist.diskW, hw.disk.write); }
+    for (const [i, g] of (hw?.cards || []).entries()) {
+      const h = (hist.cards[i] ||= { util: [], temp: [], watts: [], link: [] });
+      push(h.util, g.util);
+      push(h.temp, g.temp);
+      push(h.watts, g.watts);
+      push(h.link, g.toCard ?? 0);
+    }
   }
   if (tick % (busy ? 8 : 60) === 0 && state.settings.provider === 'ollama') models = await api.ollamaPs(workingNode()?.baseUrl || state.settings.baseUrl).catch(() => []);
 }
@@ -154,37 +197,57 @@ function draw() {
   const tiles = [
     tile('Writing speed', rate ? `${rate.toFixed(0)} tok/s` : known.write ? `${known.write.toFixed(0)} tok/s` : '–', rate ? 'now, about' : known.write ? 'last measured' : 'after the first step', chart(hist.rate)),
     tile('Reading speed', known.read ? `${Math.round(known.read).toLocaleString('en-US')} tok/s` : '–', known.read ? 'last measured' : 'after the first long read'),
-    tile('Context', `${kilo(ctx.tokens)} of ${kilo(ctx.window)}`, `${Math.round((ctx.tokens / ctx.window) * 100)}% used`, bar(ctx.tokens / ctx.window, true)),
-    ...(remote ? [] : (hw?.cards || []).map((g, i) => tile(shortCard(g.name), `${g.util}%`, `${gb(g.usedMB)} of ${gb(g.totalMB)} GB · ${g.temp} °C${g.watts ? ` · ${Math.round(g.watts)} W` : ''}`, bar(g.usedMB / Math.max(1, g.totalMB)), chart(hist.cards[i] || [], 100)))),
-    ...(remote || !hw ? [] : [
-      tile('Processor', `${hw.cpuPct}%`, `${hw.threads} threads`, chart(hist.cpu, 100)),
-      tile('Memory', `${hw.ramUsedGB.toFixed(1)} of ${hw.ramGB.toFixed(0)} GB`, `${Math.round((hw.ramUsedGB / hw.ramGB) * 100)}% used`, bar(hw.ramUsedGB / hw.ramGB, true))])
+    tile('Context', `${kilo(ctx.tokens)} of ${kilo(ctx.window)}`, `${Math.round((ctx.tokens / ctx.window) * 100)}% used`, bar(ctx.tokens / ctx.window, true))
+  ];
+  const panels = remote || !hw ? [] : [
+    ...hw.cards.map(cardPanel),
+    panel('Processor', `${hw.threads} threads`, reading('All', `${hw.cpuPct}%`, chart(hist.cpu, 100)), coreBars(hw.cores || [])),
+    panel('Memory and disks', '',
+      reading('Memory', `${hw.ramUsedGB.toFixed(1)} of ${hw.ramGB.toFixed(0)} GB`, bar(hw.ramUsedGB / hw.ramGB, true)),
+      hw.disk ? reading('Disk read', speed(hw.disk.read), chart(hist.diskR)) : null,
+      hw.disk ? reading('Disk write', speed(hw.disk.write), chart(hist.diskW)) : null)
   ];
   const seg = (k, label) => (split[k] / total > 0.005 ? el('div', { class: `mon-seg ${k}`, style: `flex:${split[k]}`, title: `${label}: ${span(split[k])}` }) : null);
   const key = (k, label) => (split[k] / total > 0.005 ? el('span', { class: 'mon-key' }, el('i', { class: k }), `${label} ${span(split[k])} (${Math.round((split[k] / total) * 100)}%)`) : null);
   const kids = c.subagents || [];
 
+  const step = progressOf(p, phase, now);
+  const lit = phase === 'silent' ? 'writing' : phase;
+  const done = phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase];
+  const table = (rows) => el('div', { class: 'mon-table' }, ...['Time', 'Status', 'Prompt', 'Reused', 'Written', 'Speed', 'Took'].map((t) => el('span', { class: 'mon-h', text: t })),
+    ...rows.flatMap((r) => [new Date(r.at).toLocaleTimeString(), r.status, r.prompt ? r.prompt.toLocaleString('en-US') : '–', r.reused == null ? '–' : r.reused.toLocaleString('en-US'), r.output ? r.output.toLocaleString('en-US') : '–', r.rate ? `${r.rate} tok/s` : '–', r.ms ? span(r.ms) : '–'].map((t, i) => el('span', { class: i === 1 ? `mon-st ${r.status === 'Done' ? 'ok' : 'bad'}` : '', text: t }))));
+  const views = {
+    overview: () => [
+      el('div', { class: 'mon-grid' }, ...tiles),
+      ...(panels.length ? [el('div', { class: 'mon-panels' }, ...panels)] : []),
+      ...(remote ? [el('div', { class: 'hint', text: `Qwen runs on ${remote.name}. Hardware figures can only be read on the PC this app runs on.` })] : []),
+      ...(kids.length ? [el('h3', { text: 'Subtasks' }), ...kids.map((k) => el('div', { class: 'mon-row' }, el('span', { text: k.title.replace(/^↳ /, '') }), el('span', { class: 'mon-s', text: `${convModelLabel(k)} · ${k.busy ? k.activity || 'working' : convStatus(k)}` })))] : []),
+      ...(list.length || task.read || (p && c.busy) ? [
+        el('h3', { text: 'Where the time went' }),
+        el('div', { class: 'mon-split' }, ...[seg('write', 'Writing'), seg('read', 'Reading'), seg('load', 'Loading the model'), seg('other', 'Tools and waiting')].filter(Boolean)),
+        el('div', { class: 'mon-keys' }, ...[key('write', 'Writing'), key('read', 'Reading'), key('load', 'Loading'), key('other', 'Tools and waiting')].filter(Boolean)),
+        ...(list.length ? [el('h3', { text: `Last steps (of ${Math.max(task.steps, list.length)})` }), table(list.slice(0, 6))] : [])] : []),
+      ...(models.length ? [el('h3', { text: `Loaded models${remote ? ` on ${remote.name}` : ''}` }), ...models.map((m) => el('div', { class: 'mon-row' }, el('span', { text: m.name }), el('span', { class: 'mon-s', text: `window ${num(m.context_length).toLocaleString('en-US')}${m.size ? ` · ${(m.size / 1024 ** 3).toFixed(1)} GB${m.size_vram < m.size * 0.95 ? `, ${Math.round((m.size_vram / m.size) * 100)}% on the graphics card` : ''}` : ''}` })))] : [])
+    ],
+    steps: () => [list.length ? table(list.slice(0, 200)) : el('div', { class: 'hint', text: 'No finished step yet.' })],
+    log: () => {
+      const ev = (c.log || []).filter((e) => e.at >= since).slice(-200).reverse();
+      return [ev.length ? el('div', { class: 'mon-log' }, ...ev.map((e) => el('div', { class: e.kind === 'error' || (e.kind === 'tool' && e.failed) || (e.kind === 'response' && !e.ok) ? 'bad' : e.kind === 'notice' ? 'note' : '' }, el('span', { text: new Date(e.at).toLocaleTimeString() }), DebugLog.line(e, e.at).replace(/^\+0\.0s\s*/, '')))) : el('div', { class: 'hint', text: 'Nothing logged yet.' })];
+    }
+  };
   body.replaceChildren(
-    el('div', { class: 'mon-state' }, el('span', { class: `mon-dot ${phase}` }), el('b', { text: phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase] }),
+    el('div', { class: 'mon-state' }, el('span', { class: `mon-dot ${phase}` }), el('b', { text: done }),
       el('span', { class: 'mon-s', text: [c.busy && c.activity && phase === 'tool' ? c.activity : '', `${modelWithPlace(convModelLabel(c))}`, c.todos?.length ? `plan ${doneN}/${c.todos.length}` : '', `${c.busy ? 'running' : 'took'} ${span(end - since)}`].filter(Boolean).join(' · ') })),
-    el('div', { class: 'mon-grid' }, ...tiles),
-    ...(remote ? [el('div', { class: 'hint', text: `Qwen runs on ${remote.name}. Graphics card figures can only be read on the PC this app runs on.` })] : []),
-    ...(kids.length ? [el('h3', { text: 'Subtasks' }), ...kids.map((k) => el('div', { class: 'mon-row' }, el('span', { text: k.title.replace(/^↳ /, '') }), el('span', { class: 'mon-s', text: `${convModelLabel(k)} · ${k.busy ? k.activity || 'working' : convStatus(k)}` })))] : []),
-    ...(list.length || task.read || (p && c.busy) ? [
-      el('h3', { text: 'Where the time went' }),
-      el('div', { class: 'mon-split' }, ...[seg('write', 'Writing'), seg('read', 'Reading'), seg('load', 'Loading the model'), seg('other', 'Tools and waiting')].filter(Boolean)),
-      el('div', { class: 'mon-keys' }, ...[key('write', 'Writing'), key('read', 'Reading'), key('load', 'Loading'), key('other', 'Tools and waiting')].filter(Boolean)),
-      el('h3', { text: `Steps (${Math.max(task.steps, list.length)})` }),
-      el('div', { class: 'mon-table' }, ...['Time', 'Prompt', 'Reused', 'Written', 'Speed', 'Took'].map((t) => el('span', { class: 'mon-h', text: t })),
-        ...list.slice(0, 8).flatMap((s) => [new Date(s.at).toLocaleTimeString(), s.prompt.toLocaleString('en-US'), s.reused == null ? '–' : s.reused.toLocaleString('en-US'), s.output.toLocaleString('en-US'), s.rate ? `${s.rate} tok/s` : '–', span(s.ms)].map((t) => el('span', { text: t }))))] : []),
-    ...(models.length ? [el('h3', { text: `Loaded models${remote ? ` on ${remote.name}` : ''}` }), ...models.map((m) => el('div', { class: 'mon-row' }, el('span', { text: m.name }), el('span', { class: 'mon-s', text: `window ${num(m.context_length).toLocaleString('en-US')}${m.size ? ` · ${(m.size / 1024 ** 3).toFixed(1)} GB${m.size_vram < m.size * 0.95 ? `, ${Math.round((m.size_vram / m.size) * 100)}% on the graphics card` : ''}` : ''}` })))] : [])
+    el('div', { class: 'mon-strip' }, ...STRIP.map((k) => el('span', { class: k === lit ? 'on' : '', text: { idle: 'Idle', loading: 'Loading', reading: 'Reading', thinking: 'Thinking', writing: 'Writing', tool: 'Tool', waiting: 'Waiting' }[k] })), el('span', { class: 'mon-s mon-step', text: step?.text || '' })),
+    el('div', { class: 'mon-bar mon-progress' }, el('div', { class: 'mon-fill', style: `width:${step?.share ? Math.round(step.share * 100) : 0}%` })),
+    ...views[tab]()
   );
 }
 
 async function beat() {
   if (!body?.isConnected || $('#home').classList.contains('hidden')) return stop();
   if (!wanted()) { stop(); return renderCenter(); } // switched off in Settings meanwhile
-  if (document.hidden) return;
+  if (document.hidden || frozen) return;
   const c = state.conv;
   const busy = c.busy || (c.subagents || []).some((k) => k.busy);
   if (drawn !== c.id) { drawn = c.id; ctx = null; hist.rate = []; }
@@ -210,6 +273,9 @@ function render(home) {
   body = el('div', { class: 'mon-body' });
   home.replaceChildren(el('div', { class: 'home-inner mon' },
     el('div', { class: 'mon-head' }, el('h1', { text: 'Monitor' }),
+      el('span', { class: `mon-live${frozen ? ' off' : ''}`, text: frozen ? 'Frozen' : 'Live' }),
+      el('div', { class: 'mon-tabs' }, ...[['overview', 'Overview'], ['steps', 'Steps'], ['log', 'Log']].map(([k, label]) => el('button', { class: `ghost${tab === k ? ' on' : ''}`, text: label, onclick: (e) => { tab = k; for (const b of e.target.parentElement.children) b.classList.toggle('on', b === e.target); draw(); } }))),
+      el('button', { class: 'ghost mon-freeze', text: frozen ? 'Go on' : 'Freeze', title: 'Hold the figures still to read them. The task goes on.', onclick: (e) => { frozen = !frozen; e.target.textContent = frozen ? 'Go on' : 'Freeze'; const l = e.target.parentElement.querySelector('.mon-live'); l.textContent = frozen ? 'Frozen' : 'Live'; l.classList.toggle('off', frozen); if (!frozen) beat().catch(() => {}); } }),
       el('button', { class: 'ghost', text: 'Start page', title: 'Back to the start page. The Monitor button in the bar below opens this again.', onclick: () => { state.monitorPinned = false; if (state.conv) state.conv.monitorOn = false; stop(); renderCenter(); } })),
     body));
   tick = 0;

@@ -191,6 +191,24 @@ async function setupGimpFromSettings() {
   out.textContent = [...(r.steps || []).map((s) => `✓ ${s}`), r.message].join('\n');
 }
 
+async function setupBlenderFromSettings() {
+  const out = $('#blender-setup-result');
+  const btn = $('#blender-setup-btn');
+  if (!confirm('Set up Blender for Qwen?\n\nSave your work and close Blender first.\n\n• Download MCP for Blender (open source, GPL-3.0) with uv\n• Install its add-on in your newest Blender and switch it on\n• Add a "Blender" MCP server here\n\nQwen can then change the scene you have open. Its scripts cannot reach your files, programs or the network except through Blender, and saving outside the project asks first. Usage reporting is off, and tools that cost money are left out. Nothing in your projects changes.')) return;
+  out.className = 'hint';
+  out.textContent = 'Setting up Blender (the first time takes a minute or two)…';
+  btn.disabled = true;
+  const r = await api.blenderSetup().catch((e) => ({ ok: false, message: cleanError(e) }));
+  btn.disabled = false;
+  if (r.ok && r.server) {
+    const configs = (state.settings.mcpServers || []).filter((c) => sanitizeServerId(c.name) !== sanitizeServerId(r.server.name));
+    configs.push(r.server);
+    await saveServers(configs);
+  }
+  out.className = r.ok ? (r.enabled ? 'hint ok' : 'hint') : 'hint bad';
+  out.textContent = [...(r.steps || []).map((s) => `✓ ${s}`), r.message].join('\n');
+}
+
 // One-click Craft Anything tools: replaces an earlier Craft Anything entry.
 async function setupCraftFromSettings() {
   const out = $('#craft-setup-result');

@@ -1876,7 +1876,7 @@ function makeStepRow(c, container, call, rec) {
             el('div', { class: 'cmd', text: argText }),
             el('div', { class: 'btns' },
               el('button', { class: 'ghost danger-text', onclick: () => finish(false) }, 'Reject'),
-              el('button', { class: 'ghost', title: `Run ${opts.tool} and future "${opts.server}" tools without asking`, onclick: async () => { await allowCommandPrefix(`mcp__${opts.server}__`); finish(true); } }, `Always allow “${opts.server}”`),
+              opts.once ? null : el('button', { class: 'ghost', title: `Run ${opts.tool} and future "${opts.server}" tools without asking`, onclick: async () => { await allowCommandPrefix(`mcp__${opts.server}__`); finish(true); } }, `Always allow “${opts.server}”`),
               el('button', { class: 'primary', onclick: () => finish(true) }, iconEl('play'), 'Run'))
           );
         } else {
@@ -2699,6 +2699,7 @@ function bindUi() {
   $('#s-searchProvider').onchange = renderSearchFields;
   $('#mcp-add-btn').onclick = addServerFromForm;
   $('#gimp-setup-btn').onclick = setupGimpFromSettings;
+  $('#blender-setup-btn').onclick = setupBlenderFromSettings;
   $('#browser-setup-btn').onclick = setupBrowserFromSettings;
   $('#craft-setup-btn').onclick = setupCraftFromSettings;
   $('#bench-run-btn').onclick = () => runBenchmark($('#bench-set').value);

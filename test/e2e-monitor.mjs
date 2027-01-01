@@ -21,7 +21,13 @@ const fail = (msg) => {
 };
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-monitor-'));
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-smi-'));
-fs.writeFileSync(path.join(bin, 'nvidia-smi'), `#!/bin/sh\ncase "$1" in *utilization*) printf x >> '${path.join(bin, 'asked')}'; echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A]";; *) echo "NVIDIA GeForce RTX 4070, 12282"; echo "NVIDIA GeForce RTX 3060, 12288";; esac\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(bin, 'nvidia-smi'), `#!/bin/sh
+case "$1" in
+*utilization*) printf x >> '${path.join(bin, 'asked')}'; echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20, 200.00, 4, 16"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A], [N/A], 3, 4";;
+-q) printf 'Attached GPUs : 2\nGPU 00000000:01:00.0\n    PCI\n        Tx Throughput                     : 21000 KB/s\n        Rx Throughput                     : 3475000 KB/s\nGPU 00000000:0C:00.0\n    PCI\n        Tx Throughput                     : N/A\n        Rx Throughput                     : N/A\n';;
+*) echo "NVIDIA GeForce RTX 4070, 12282"; echo "NVIDIA GeForce RTX 3060, 12288";;
+esac
+`.replace(/\n(?=[ G]|')/g, '\\n'), { mode: 0o755 });
 fs.writeFileSync(path.join(ws, 'page.html'), Array.from({ length: 200 }, (_, i) => `<p>line ${i}</p>`).join('\n'));
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 const read = (a, b) => ['read_file', { path: 'page.html', start_line: a, end_line: b }];
@@ -72,9 +78,21 @@ try {
   let go;
   hold = new Promise((r) => (go = r));
   await win.evaluate(() => { document.querySelector('#prompt').value = 'look at my purple elephant page'; document.querySelector('#btn-send').onclick(); });
-  await shows('Monitor[^]*Thinking[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+92%\\s+11\\.0 of 12\\.0 GB · 61 °C · 143 W[^]*RTX 3060\\s+7%[^]*44 °C\\n', 'live figures');
+  await shows('Monitor\\s+Live[^]*Thinking[^]*about \\d+ tokens written[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+Load\\s+92%[^]*11\\.0 of 12\\.0 GB[^]*61 °C[^]*143 of 200 W[^]*Gen 4 x16\\s+to card 3\\.5 GB/s\\s+from card 21 MB/s[^]*RTX 3060\\s+Load\\s+7%[^]*44 °C\\s+PCIe\\s+Gen 3 x4\\s+Processor', 'live figures');
+  const cores = await win.evaluate(() => [document.querySelectorAll('.mon-core').length, navigator.hardwareConcurrency]);
+  if (!cores[0] || cores[0] !== cores[1]) fail(`one bar per processor thread: ${cores}`);
   await shows('Loaded models\\s+mock:7b', 'the loaded model');
   await shot('live');
+  // Freeze holds the figures, Go on lets them run again.
+  const press = (t) => win.evaluate((x) => [...document.querySelectorAll('#home button')].find((b) => b.textContent === x).click(), t);
+  const clock = () => win.evaluate(() => /running (\d+ s)/.exec(document.querySelector('#home').innerText)?.[1]);
+  await press('Freeze');
+  const at = await clock();
+  await win.waitForTimeout(2300);
+  if ((await clock()) !== at || !/Frozen/.test(await home())) fail('Freeze did not hold the figures');
+  await press('Go on');
+  await win.waitForTimeout(1200);
+  if ((await clock()) === at) fail('the figures did not go on');
   await win.evaluate(() => [...document.querySelectorAll('#home button')].find((b) => b.textContent === 'Start page').click());
   await shows('Start from scratch', 'the start page on request');
   await win.evaluate(() => document.querySelector('#sb-monitor').click());
@@ -88,8 +106,15 @@ try {
 
   // 2. after it
   await win.waitForFunction(() => !state.conv.busy && state.conv.display.length > 2, null, { timeout: 30_000 }).catch(() => fail('still running'));
-  await shows('Finished[^]*took[^]*Where the time went[^]*(Writing|Reading) \\d+ s[^]*Steps \\(7\\)[^]*5,000\\s+4,000\\s+100\\s+50 tok/s', 'the finished task');
+  await shows('Finished[^]*took[^]*Where the time went[^]*(Writing|Reading) \\d+ s[^]*Last steps \\(of 7\\)[^]*Done\\s+5,000\\s+4,000\\s+100\\s+50 tok/s', 'the finished task');
   await shot('done');
+
+  await press('Steps');
+  if ((await win.evaluate(() => document.querySelectorAll('.mon-table .mon-st').length)) !== 7) fail('the Steps page does not list all steps');
+  await press('Log');
+  await shows('read again: page\\.html 1-110', 'the Log page');
+  await shot('log');
+  await press('Overview');
 
   // Nothing runs: the cards are left alone. And the app's own work is no task.
   const asks = () => fs.readFileSync(path.join(bin, 'asked'), 'utf8').length;
