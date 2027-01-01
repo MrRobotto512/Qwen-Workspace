@@ -2580,6 +2580,8 @@ async function runConversationInner(c) {
   c.rereads = { files: {} };
   c.cmdRuns = {};
   c.fileNotes = null;
+  c.repeatSkips = 0;
+  c.repeatSigs = null;
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2606,6 +2608,9 @@ async function runConversationInner(c) {
   let cloudWaits = 0; // waits for a resting model when the main model is cloud and every sibling rests
   let cloudDead = false; // the planner is given up for this task (unreachable, or every sibling busy)
   let pickDead = false; // the model picked for this conversation itself failed: finish on the default one
+  let planNudges = 0;
+  let planNudgedAt = -1; // how much work there was then
+  const goesOn = /^\s*(?:continue|go on|keep going|weiter|carry on|proceed)\b[\s.!]*$/i.test(Honesty.userWords(c.history, { clip: 200 }).at(-1) || '');
   const todosAtStart = c.todos; // an older task's list is not a plan for this one (todo_write makes a new array)
   const nodeRetried = new Set(); // Ollama nodes that already got one retry after not answering
   const deadNodes = new Set(); // Ollama nodes given up on for the rest of this task
@@ -3561,6 +3566,21 @@ async function runConversationInner(c) {
           continue;
         }
       }
+      // The plan of this task has open steps (a field test, v0.81: told that it was stuck, Qwen
+      // wrote a fine report after two of five steps and stopped). It goes on as long as there was
+      // work since the last time; a question to the user, or nothing new done, ends the turn.
+      const open = (c.todos || []).filter((t) => t.status !== 'completed');
+      if (useTools && open.length && (c.todos !== todosAtStart || goesOn) && planNudges < 12 && !/\?\s*$/.test(String(msg.content || '').trim())) {
+        const did = workSeen.size;
+        if (did > planNudgedAt || (planNudgedAt < 0 && did === 0)) {
+          planNudges++;
+          planNudgedAt = did;
+          stall = 0;
+          note(`The plan has ${open.length} open step${open.length === 1 ? '' : 's'} — asking Qwen to go on.`);
+          c.history.push({ role: 'user', content: `<system-reminder>\n${StepBudget.openPlanText(c.todos)}\n</system-reminder>` });
+          continue;
+        }
+      }
       // First, a file this run changed still fails its syntax check (JSON included, not only
       // code): running it would only fail, so it is fixed before any test (testgate.js, v0.58).
       const stillBroken = Object.entries(c.broken || {}).map(([path, b]) => ({ path, ...b }));
@@ -3796,15 +3816,16 @@ async function runConversationInner(c) {
       c.circledNow = false;
       c.circling = (c.circling || 0) + 1;
       if (c.circling === 1) unstick(c, c.circlingPath, c.circlingCmd);
-      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : 'Qwen keeps reading the same lines');
+      else if (c.circling === 2) escalate(c.circlingCmd ? 'Qwen keeps running the same command' : !c.circlingPath ? 'Qwen keeps repeating the same lookups' : 'Qwen keeps reading the same lines');
     } else if (stepChange) c.circling = 0;
     const circles = c.circling >= (plannerReady() || (highPerfConfigured() && !localHeavyDead) ? 6 : 4);
     if (circles || stall >= STALL_LIMIT * 3) {
       const text = circles
         ? c.circlingCmd ? `Qwen kept running the same command (${CmdRepeat.short(c.circlingCmd)}) with the same outcome, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.`
+          : !c.circlingPath ? 'Qwen kept repeating the same searches, so the task was stopped to save your time. Tell it the exact next change, for example what to insert where.'
           : `Qwen kept reading the same part of ${c.circlingPath} without changing anything, so the task was stopped to save your time. Tell it the exact next change, for example which script to fix or what to insert where.`
         : 'Qwen took many steps without getting anywhere, so the task was stopped. Tell it the exact next change.';
-      DebugLog.add(c, 'notice', { text: `stopped: ${circles ? c.circlingCmd ? 'the same command in circles' : 'reading in circles' : `${stall} steps without progress`}` });
+      DebugLog.add(c, 'notice', { text: `stopped: ${circles ? c.circlingCmd ? 'the same command in circles' : !c.circlingPath ? 'the same lookups in circles' : 'reading in circles' : `${stall} steps without progress`}` });
       c.circling = 0;
       addStopNotice(c, budget, text);
       return true;
@@ -3838,6 +3859,8 @@ function editMissMessage(c, p, original, oldText) {
 
 // 'print' for a command that only prints text, 'plan' for a todo_write that changes nothing,
 // else null. Both are what a model does when it is "confirming" instead of working.
+// The open step to go on with, for a model that lost its way.
+const nextStep = (c) => { const t = (c.todos || []).find((x) => x.status === 'in_progress') || (c.todos || []).find((x) => x.status !== 'completed'); return t ? ` Go on with the plan: ${t.content}. If that is done, mark it completed with todo_write and begin the next step.` : ' Move on to the next step, or finish and reply to the user.'; };
 // The todos a todo_write call sends, with each step's `details` (how to do it, from the planner)
 // kept: an update that only changes statuses carries the earlier details over by step text.
 function todosFromArgs(args, previous) {
@@ -3898,10 +3921,18 @@ async function runOrSkip(c, call, row, seen, step) {
   }
   if (READ_ONLY_TOOLS.has(name) && seen.has(sig)) {
     row.setBody('(skipped — identical to an earlier step)');
+    // Two spellings of one search in turn, eighteen times (a field test): helped like other circles.
+    c.repeatSkips = (c.repeatSkips || 0) + 1;
+    (c.repeatSigs ||= new Set()).add(sig);
+    if (c.repeatSkips >= 3) {
+      c.circledNow = true;
+      c.circlingPath = c.circlingCmd = null;
+    }
     DebugLog.add(c, 'tool', { name, meta: 'repeat skipped', failed: true });
-    return { result: `You already ran this exact call at step ${seen.get(sig) + 1}; the result has not changed. Do not repeat it. Move on to the next step, or finish and reply to the user.`, meta: 'repeat', failed: true, progress: false };
+    return { result: `You already ran this exact call at step ${seen.get(sig) + 1}; the result has not changed. Do not repeat it or try other spellings of it.${nextStep(c)}`, meta: 'repeat', failed: true, progress: false };
   }
   seen.set(sig, step);
+  c.repeatSkips = 0;
   // A file that was just edited (or whose edit failed and says "read the file again") must be
   // readable again: forget earlier reads of it. The repeat guard used to refuse that re-read.
   let callPath = null;
@@ -4048,15 +4079,16 @@ async function readNow(call) {
 // conversation, say what comes next, and let it choose its words more freely for a few steps.
 function unstick(c, path, command) {
   const key = command && CmdRepeat.keyOf(command);
-  const kept = Rereads.collapse(c.history, key ? (tc) => tc.function.name === 'run_command' && CmdRepeat.keyOf(safeArgs(tc).command) === key : (tc) => readOfCall(tc)?.path === path);
+  const sigs = !path && !command ? c.repeatSigs || new Set() : null; // the same lookups
+  const kept = Rereads.collapse(c.history, sigs ? (tc) => sigs.has(callSignature(tc)) : key ? (tc) => tc.function.name === 'run_command' && CmdRepeat.keyOf(safeArgs(tc).command) === key : (tc) => readOfCall(tc)?.path === path);
   if (kept) {
     c.history.splice(0, c.history.length, ...kept);
     c.usageAt = Number.MAX_SAFE_INTEGER;
     c.pruneMark = 0;
   }
-  c.history.push({ role: 'user', content: `<system-reminder>\n${key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
+  c.history.push({ role: 'user', content: `<system-reminder>\n${sigs ? `You were repeating the same lookups in circles, so the repeats were taken out of this conversation. What they found is still above, once, and it is enough to go on.${nextStep(c)} Make that change now with one edit_file or write_file call; do not search again first.` : key ? CmdRepeat.unstickText(command) : Rereads.unstickText(path)}\n</system-reminder>` });
   c.freerSteps = 3;
-  DebugLog.add(c, 'notice', { text: `${key ? 'the same command' : 'reading'} in circles: ${key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
+  DebugLog.add(c, 'notice', { text: `${sigs ? 'the same lookups' : key ? 'the same command' : 'reading'} in circles: ${sigs ? `${sigs.size} of them` : key ? DebugLog.briefCommand(command) : path} — ${kept ? 'repeats taken out of the conversation' : 'told to change something'}` });
 }
 
 // Which changed code is still untested (testgate.js): a write or edit adds the file; a real

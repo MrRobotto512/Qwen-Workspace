@@ -5,6 +5,8 @@
 //     a model that then makes the change finishes the task;
 //  2. one that never stops is stopped after a few refusals, with a message that says where;
 //  3. a long conversation is not shortened for a small gain;
+//  5. two searches in turn are helped like the same read, and the work goes on while the plan
+//     has open steps, but not without end;
 //  4. before several files it read leave the window, the model takes notes, and works from them.
 // Run under a display: xvfb-run -a npm run test:e2e:circles
 import { electron } from './launch.mjs';
@@ -57,6 +59,19 @@ const server = http.createServer((req, res) => {
       call = took ? (seen.some((s) => s.edited) ? null : seen.some((s) => /your notes cover f1\.js/.test(s.last)) ? edit : ['read_file', { path: 'f1.js' }]) : ['read_file', { path: `f${seen.length}.js` }];
       if (call === edit) seen.at(-1).edited = true;
       seen.at(-1).all = JSON.stringify(b.messages);
+    }
+    if (mode === 'plan') {
+      const plan = (a) => ['todo_write', { todos: ['add the marker', 'check the page'].map((content, i) => ({ content, status: i < a ? 'completed' : 'pending' })) }];
+      const find = (regex) => ['search_code', { query: 'line 25[0-9]', regex }];
+      const n = seen.length;
+      const helped = seen.findIndex((s) => /same lookups in circles/.test(s.last));
+      const again = seen.filter((s) => /your plan has open steps/.test(s.last)).length;
+      if (n === 1) call = plan(0);
+      else if (helped < 0) call = find(n % 2 === 0);
+      else if (!seen.some((s) => s.edited)) { call = edit; seen.at(-1).edited = true; }
+      else if (again === 0) call = null;
+      else call = again === 1 && !seen.some((s) => s.planned) ? plan(1) : null;
+      if (call && call[0] === 'todo_write' && n > 1) seen.at(-1).planned = true;
     }
     if (mode === 'long') call = seen.length <= 6 ? ['read_file', { path: 'page.html', start_line: seen.length * 50, end_line: seen.length * 50 + 45 }] : null;
     const m = call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'The marker is in.' };
@@ -113,6 +128,14 @@ try {
   prompts = 22_500;
   const long = await run('long');
   if (long.log.some((t) => /shortened/.test(t))) fail(`shortened for a small gain: ${long.log.join(' | ')}`);
+
+  // 5. two searches in turn, then a plan with open steps
+  const plan = await run('plan');
+  const help = seen.findIndex((s) => /same lookups in circles[^]*Go on with the plan: add the marker/.test(s.last));
+  if (help < 0 || help > 7) fail(`two searches in turn: helped at request ${help + 1}; ${JSON.stringify(plan).slice(0, 300)}`);
+  const open = seen.filter((s) => /your plan has open steps/.test(s.last));
+  if (open.length !== 2 || !/- check the page/.test(open[1].last) || /- add the marker/.test(open[1].last)) fail(`asked to go on ${open.length} times: ${open.map((s) => s.last.slice(0, 200)).join(' | ')}`);
+  if (!/MODULES:BEGIN/.test(fs.readFileSync(path.join(ws, 'page.html'), 'utf8'))) fail(`the plan's change was not made: ${JSON.stringify(plan).slice(0, 300)}`);
 
   // 4. more files than fit
   for (let i = 1; i <= 12; i++) fs.writeFileSync(path.join(ws, `f${i}.js`), `function helper${i}(a, b) {}\n${`// some text of file ${i} that fills it\n`.repeat(330)}`);

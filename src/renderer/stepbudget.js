@@ -100,7 +100,14 @@ function extendText(budget) {
 // Is this a stop at the step limit? For triage and history (any of the texts above).
 const STOP_TEXT = /stopped after \d+ steps|worked for \d+ steps/;
 
-const StepBudgetExports = { WINDOW, MIN_FRESH, CEILING_FACTOR, CEILING_MIN, CEILING_MAX, PAID_FACTOR, PAID_MIN, STOP_TEXT, ceilingFor, paidCeilingFor, create, record, moving, check, stopReason, stopText, extendText };
+// Qwen ended its turn with steps of its plan open.
+function openPlanText(todos) {
+  const open = (todos || []).filter((t) => t.status !== 'completed');
+  const list = open.slice(0, 8).map((t) => `- ${t.content}`).join('\n');
+  return `The task is not finished: your plan has open steps, and nobody else does them.\n${list}\nIf some of these are done, mark them completed with todo_write. Then begin the first open one now, with a tool call. End your turn only when every step is completed, or when you need a decision: then ask with ask_user.`;
+}
+
+const StepBudgetExports = { openPlanText, WINDOW, MIN_FRESH, CEILING_FACTOR, CEILING_MIN, CEILING_MAX, PAID_FACTOR, PAID_MIN, STOP_TEXT, ceilingFor, paidCeilingFor, create, record, moving, check, stopReason, stopText, extendText };
 if (typeof module !== 'undefined' && module.exports) module.exports = StepBudgetExports;
 if (typeof window !== 'undefined') window.StepBudget = StepBudgetExports;
 })();
