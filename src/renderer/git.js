@@ -3,7 +3,7 @@
 // AI-written message, push and clone - all behind the usual confirms.
 
 async function git(cmd) {
-  return api.runCommand(cmd);
+  return api.runCommand(cmd, undefined, undefined, { quiet: true }); // commands the user asked for print themselves
 }
 
 // Makes sure a working git is available before a git action. If none is found, offers to
@@ -347,7 +347,7 @@ async function pullFF() {
   if (!(await ensureGit())) return;
   showTerminal(true, false);
   termWrite('\n❯ git pull --ff-only\n', 'term-cmd');
-  const r = await git('git pull --ff-only');
+  const r = await api.runCommand('git pull --ff-only'); // the user asked for it: its output shows
   termWrite(`[exit code ${r.code}]\n`, 'term-exit');
   if (r.code === 0) flash('Pulled');
   else toast({ icon: 'alert', timeout: 0, text: [el('b', { text: 'Pull needs your attention' }), ` — the branches have diverged or there are local changes. Nothing was merged.\n${r.output.slice(0, 400)}`] });

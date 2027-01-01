@@ -635,6 +635,7 @@ async function openFile(path, { line, preview = false, focus = true } = {}) {
 }
 
 function activateTab(path, { focus = true } = {}) {
+  if (focus) state.monitorPinned = false; // the user opened a file
   const current = findTab(state.active);
   if (current) current.viewState = editor.saveViewState();
   const tab = findTab(path);
@@ -702,7 +703,7 @@ function closeTab(path, force, { keepActive } = {}) {
   state.tabs.splice(i, 1);
   if (state.active === path && !keepActive) {
     const next = state.tabs[Math.min(i, state.tabs.length - 1)];
-    activateTab(next ? next.path : null);
+    activateTab(next ? next.path : null, { focus: !force }); // closed by Qwen: not the user opening a file
   } else if (state.active === path) {
     state.active = null;
   }
@@ -834,10 +835,12 @@ function closeReview(force) {
 
 function renderCenter() {
   const showRev = !!state.review?.visible;
+  const pinned = state.monitorPinned && Monitor.wanted(); // opened from the status bar: a file Qwen opens does not cover it
+  const home = !showRev && (pinned || !state.active);
   $('#review').classList.toggle('hidden', !showRev);
-  $('#editor').classList.toggle('hidden', showRev || !state.active);
-  $('#home').classList.toggle('hidden', showRev || !!state.active);
-  if (!showRev && !state.active) renderHome();
+  $('#editor').classList.toggle('hidden', showRev || home);
+  $('#home').classList.toggle('hidden', !home);
+  if (home) renderHome();
 }
 
 // ===================================================================
@@ -853,6 +856,7 @@ const QUICK_ACTIONS = [
 
 function renderHome() {
   const home = $('#home');
+  if (Monitor.render(home)) return;
   const inner = el('div', { class: 'home-inner' });
   if (!state.ws) {
     const recent = state.settings?.recentWorkspaces || [];
@@ -1253,15 +1257,24 @@ function stopChat(c = state.conv) {
   c.pendingQuestion?.cancel();
 }
 
-function setBusy(c, b) {
+// `task` false: the app's own work (summarizing, checks), which the monitor is not about.
+function setBusy(c, b, { task = true } = {}) {
   c.busy = b;
   if (b) {
     c.stopRequested = false;
     c.status = 'running';
+    if (task) {
+      c.task = Monitor.newTask(Date.now());
+      c.taskEndedAt = null;
+      c.monitorOn = true;
+    }
   } else {
     c.activity = '';
+    c.live = null;
+    if (c.task && !c.taskEndedAt) c.taskEndedAt = Date.now();
   }
   c.updatedAt = Date.now();
+  if (b && c === state.conv && !state.active && !state.review?.visible) renderHome(); // the monitor
   if (c === state.conv) renderRunControls();
   renderHistory();
 }
@@ -1452,7 +1465,7 @@ function renderUserMessage(c, text, attached) {
 }
 
 function addError(c, text, usedTools) {
-  DebugLog.add(c, 'error', { text: String(text || '').slice(0, 500) });
+  DebugLog.add(c, 'error', { text: String(text || '').slice(0, 500) }, { text: String(text || '') });
   let hint = '';
   if (usedTools && /tool|function/i.test(text)) {
     hint = '\n\nThis model may not support tool calling (in Ollama, Gemma has it only from gemma4 on). Switch to "Chat" below the message box, or pick a tool-capable model such as qwen3-coder, qwen2.5-coder or gemma4.';
@@ -2214,7 +2227,13 @@ function showAttachMenu(anchor) {
 // Toasts
 // ===================================================================
 // text: string, node, or an array of them. Each action closes the toast unless `keep` is set.
+// Every task's events, and errors of the window itself, go to the running log (applog.js).
+DebugLog.setSink((c, text) => api.logWrite(`${c.isSubagent ? 'sub' : 'task'} ${String(c.id).slice(-6)}`, text));
+window.addEventListener('error', (e) => api.logWrite('window', `error: ${e.error?.stack || e.message}`));
+window.addEventListener('unhandledrejection', (e) => api.logWrite('window', `unhandled: ${e.reason?.stack || e.reason}`));
+
 function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key }) {
+  if (ic === 'alert' && typeof text === 'string') api.logWrite('notice', text);
   if (key) $(`#toasts .toast[data-key="${key}"]`)?.remove();
   const node = el('div', { class: 'toast', dataset: key ? { key } : {} });
   const close = () => node.remove();
@@ -2539,9 +2558,22 @@ function bindUi() {
     if (e.target.id === 'models-modal') $('#models-modal').classList.add('hidden');
   };
   $('#btn-check-updates').onclick = onUpdateButton;
+  $('#btn-log-open').onclick = () => api.logOpen();
+  $('#btn-log-share').onclick = async () => {
+    const to = await api.logShare().catch((e) => { alert(`The log could not be saved: ${cleanError(e)}`); return null; });
+    if (to) flash(`Saved: ${to}`);
+  };
   $('#sb-update').onclick = onUpdateButton;
   $$('.act[data-view]').forEach((b) => (b.onclick = () => showView(b.dataset.view, true)));
   $('#act-terminal').onclick = () => showTerminal($('#terminal').classList.contains('hidden'));
+  $('#sb-monitor').onclick = () => {
+    if (!state.ws || !state.conv) return flash('Open a project folder first');
+    const shown = !$('#home').classList.contains('hidden') && Monitor.wanted();
+    state.monitorPinned = !shown;
+    state.conv.monitorOn = !shown;
+    if (state.review) state.review.visible = false;
+    renderCenter();
+  };
   $('#sb-terminal').onclick = () => showTerminal($('#terminal').classList.contains('hidden'));
   $('#sb-follow').onclick = async () => {
     state.settings = await api.setSettings({ followAgent: !state.settings.followAgent });

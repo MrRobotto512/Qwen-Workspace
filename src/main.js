@@ -6,7 +6,7 @@ const { spawn, execFileSync } = require('child_process');
 const { fileURLToPath } = require('node:url');
 const net = require('node:net');
 const updater = require('./updater');
-const { cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
+const { liveLoad, cardMemory, detectSpecs, withGpuPlan } = require('./hardware');
 // Model requests never time out on their own. Node's fetch gives up after 5 minutes without a
 // byte (undici's headers/body timeouts), and a local model spilling onto the CPU can read a long
 // prompt that long before streaming anything — a field report lost two steps to
@@ -36,6 +36,7 @@ const DEFAULT_SETTINGS = {
   approvalMode: 'edits',
   allowedCommands: [],
   includeCurrentFile: true,
+  monitor: true, // the monitor in place of the start page during a task (v0.78)
   followAgent: true,
   contextLength: 32768,
   recentWorkspaces: [],
@@ -224,7 +225,41 @@ function createWindow() {
   });
 }
 
+// ---------- the running log (applog.js, v0.78) ----------
+const AppLog = require('./applog');
+let appLog = null;
+function log(where, text) {
+  appLog ||= AppLog.createLog({ dir: path.join(app.getPath('userData'), 'logs'), secrets: () => Redact.knownSecrets(loadSettings()) });
+  return appLog.write(where, text);
+}
+function aboutThisPc() {
+  const s = loadSettings();
+  return `Qwen Workspace ${app.getVersion()} on ${process.platform} ${os.release()} · provider ${s.provider}, model ${s.model || 'none'}, window ${s.contextLength}, approvals ${s.approvalMode}${s.workOn ? ', another computer does the work' : ''}${s.helper?.on ? `, helper ${s.helper.model}${s.helper.off ? ' (turned off)' : ''}` : ''}`;
+}
+process.on('uncaughtExceptionMonitor', (e) => { log('app', `CRASH: ${e?.stack || e}`); });
+process.on('unhandledRejection', (e) => { log('app', `unhandled: ${e?.stack || e}`); });
+app.on('render-process-gone', (_e, _w, d) => { log('app', `the window's process ended: ${d.reason} (${d.exitCode})`); });
+ipcMain.on('log:write', (_e, where, text) => { log(String(where || 'app').slice(0, 40), text); });
+ipcMain.handle('log:open', async () => {
+  await log('app', 'log folder opened');
+  return shell.openPath(appLog.dir);
+});
+// One file to hand on, saved where the user says.
+ipcMain.handle('log:share', async () => {
+  await log('app', 'log saved for sharing');
+  const specs = await detectSpecs().catch(() => null);
+  const head = `${aboutThisPc()}\nGraphics cards: ${(specs?.gpus || []).map((g) => `${g.name} ${g.vramGB.toFixed(0)} GB`).join(', ') || 'none found'} · memory ${(os.totalmem() / 1024 ** 3).toFixed(0)} GB`;
+  const text = await appLog.share({ head, home: os.homedir(), ollamaLog: AppLog.ollamaLogPath(process.platform, process.env, os.homedir()) });
+  const d = new Date();
+  const to = await dialog.showSaveDialog(mainWindow, { defaultPath: path.join(app.getPath('downloads'), `qws-log-${d.toISOString().slice(0, 10)}.txt`), filters: [{ name: 'Text', extensions: ['txt'] }] });
+  if (to.canceled || !to.filePath) return null;
+  await fsp.writeFile(to.filePath, text, 'utf8');
+  shell.showItemInFolder(to.filePath);
+  return to.filePath;
+});
+
 app.whenReady().then(() => {
+  log('app', `started · ${aboutThisPc()}`);
   createWindow();
   mcp.setOnChange(() => mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.send('mcp:changed', mcp.describe()));
   mcp.connectAll(loadSettings().mcpServers).catch(() => {});
@@ -469,7 +504,7 @@ function posixGroupAlive(pgid) {
 ipcMain.handle('cmd:background', () => backgroundList());
 ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == null || b.id === id));
 
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null) => {
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet } = {}) => {
   const cwd = resolveInWorkspace('.');
   const shimmed = await shimPython3(rawCommand, cwd);
   let { command, note } = shimmed;
@@ -500,7 +535,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
     let upAt = 0;
     const append = (d) => {
       const t = d.toString();
-      mainWindow?.webContents.send('cmd:output', t);
+      if (!quiet) mainWindow?.webContents.send('cmd:output', t); // quiet: the app's own look at git
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
       lastOutputAt = Date.now();
@@ -1864,6 +1899,8 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 });
 
 // ---------- hardware & local models ----------
+let loadAsked = null; // one look at a time
+ipcMain.handle('monitor:hardware', () => (loadAsked ||= liveLoad().finally(() => { loadAsked = null; })));
 ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 
 // Ollama's own address: the configured server when it is Ollama, otherwise the default local one.

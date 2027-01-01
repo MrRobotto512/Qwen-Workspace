@@ -706,7 +706,9 @@ async function runSpeedTune(n, url, model, version) {
       sizeGB: first.size / 1024 ** 3,
       largestCardGB: cards?.length ? Math.max(...cards.map((g) => g.vramGB)) : 0
     };
-    const r = await SpeedTune.search({ facts, first, measure, onRow: show, stopped: () => run.stop });
+    const help0 = state.settings.helper;
+    const keepCard = help0?.on && !help0.off && Nodes.sameModel(model, state.settings.model) && SpeedTune.tuneKey(help0.baseUrl, 'x') === SpeedTune.tuneKey(url, 'x') ? help0.everyday?.card : null;
+    const r = await SpeedTune.search({ keepCard, facts, first, measure, onRow: show, stopped: () => run.stop });
     if (r.stopped || run.stop) {
       status.textContent = 'Stopped. Nothing was changed.';
       return;
@@ -726,9 +728,19 @@ async function runSpeedTune(n, url, model, version) {
     const replaced = prev?.picked && !prev.off && !SpeedTune.sameOptions(prev.options, entry.options);
     status.textContent = SpeedTune.resultText(r, prev && !prev.off && !replaced ? prev.options : null, entry.cards, prev?.cards)
       + (replaced ? ` Your own choice (${SpeedTune.describeOptions(prev.options, prev.cards)}) was replaced; pick it again below if you prefer it.` : '');
+    api.logWrite('tuner', `${model} on ${n.name}, window ${numCtx}: ${status.textContent} All: ${entry.tries.map((t) => `${SpeedTune.describeOptions(t.options, entry.cards)} = ${t.error || SpeedTune.speedText(t)}`).join(' | ')}`);
     const tries = el('div');
     list.replaceChildren(tries);
     drawTries(tries, { n, model, key, status });
+    // A helper model needs its card to itself (helper.js).
+    const help = state.settings.helper;
+    if (help?.on && !help.off && Nodes.sameModel(model, state.settings.model) && SpeedTune.tuneKey(help.baseUrl, 'x') === SpeedTune.tuneKey(url, 'x') && Helper.paused(state.settings)) {
+      const card = help.everyday?.card;
+      const alone = entry.tries.filter((t) => !t.error && t.options.main_gpu != null && t.options.main_gpu === card).sort((a, b) => SpeedTune.stepSeconds(a) - SpeedTune.stepSeconds(b))[0];
+      // Only then is another result the way to keep it; else the reason is another one.
+      const spread = entry.options.main_gpu == null && Number(state.settings.contextLength) <= Number(help.everyday?.numCtx);
+      list.append(el('div', { class: 'hint tune-helper', text: !spread ? `The helper ${help.model} is paused: ${Helper.paused(state.settings)}.` : `These settings let ${model} use every card, so the helper ${help.model} is paused.${alone ? ` To keep the helper, use "${SpeedTune.describeOptions(alone.options, entry.cards)}": a step takes ${SpeedTune.stepSeconds(alone).toFixed(1)} s instead of ${SpeedTune.stepSeconds(entry.after).toFixed(1)} s.` : ''}` }));
+    }
     if (prev?.after?.genTps > 0 && prev.numCtx === numCtx) {
       line(`Last time (${new Date(prev.at).toLocaleDateString()})`, SpeedTune.speedText(prev.after));
       const c = SpeedTune.compare(r.best, prev.after);
@@ -882,6 +894,7 @@ async function testHelper() {
     }
     status.textContent = `${model}: ${text}. Nothing was changed.`;
   } finally {
+    api.logWrite('helper', `test of ${model}, card #${card}: ${status.textContent}`);
     tuning = null;
     $('#helper-test').disabled = false;
     helperState();
@@ -1106,7 +1119,7 @@ function openSettings() {
   $('#s-allowPrivateFetch').checked = !!s.allowPrivateFetch;
   renderSearchFields();
   $('#s-planWith').value = ['node', 'planner', 'auto'].includes(s.planWith) ? s.planWith : 'node';
-  for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) $(`#s-${k}`).checked = !!s[k];
+  for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'monitor', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) $(`#s-${k}`).checked = !!s[k];
   $('#s-stopRule').checked = s.stopRule !== false;
   $('#s-describeScreens').checked = s.describeScreens !== false;
   $('#s-readBeforeWrite').checked = s.readBeforeWrite !== false;
@@ -1203,7 +1216,7 @@ async function saveSettingsFromUi() {
   }
   patch.allowedCommands = $('#s-allowedCommands').value.split(',').map((x) => x.trim()).filter(Boolean);
   patch.maxSteps = Math.min(1000, Math.max(10, parseInt($('#s-maxSteps').value, 10) || DEFAULT_MAX_STEPS));
-  for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) patch[k] = $(`#s-${k}`).checked;
+  for (const k of ['agentMode', 'planFirst', 'includeCurrentFile', 'followAgent', 'monitor', 'autoCheckUpdates', 'branchPerTask', 'lessonsEnabled', 'skillWriter', 'checksGate', 'subagents', 'reviewPass', 'consultFreely']) patch[k] = $(`#s-${k}`).checked;
   patch.stopRule = $('#s-stopRule').checked;
   patch.describeScreens = $('#s-describeScreens').checked;
   patch.readBeforeWrite = $('#s-readBeforeWrite').checked;
@@ -1259,6 +1272,7 @@ async function saveSettingsFromUi() {
   }
   $('#settings-modal').classList.add('hidden');
   applySettingsToUi();
+  renderCenter(); // the monitor may have been switched on or off
   checkConnection();
 }
 

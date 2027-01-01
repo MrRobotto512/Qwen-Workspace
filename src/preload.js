@@ -17,7 +17,11 @@ contextBridge.exposeInMainWorld('api', {
   search: (query, opts) => ipcRenderer.invoke('fs:search', query, opts),
   reveal: (rel) => ipcRenderer.invoke('shell:reveal', rel),
 
-  runCommand: (command, timeoutMs, owner) => ipcRenderer.invoke('cmd:run', command, timeoutMs, owner),
+  runCommand: (command, timeoutMs, owner, opts) => ipcRenderer.invoke('cmd:run', command, timeoutMs, owner, opts),
+  logWrite: (where, text) => ipcRenderer.send('log:write', where, text),
+  logOpen: () => ipcRenderer.invoke('log:open'),
+  logShare: () => ipcRenderer.invoke('log:share'),
+  monitorHardware: () => ipcRenderer.invoke('monitor:hardware'),
   syntaxCheck: (rel, before) => ipcRenderer.invoke('syntax:check', rel, before),
   saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),
   restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),
