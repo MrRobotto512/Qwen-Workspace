@@ -1724,6 +1724,17 @@ function toOllamaMessages(messages) {
   });
 }
 
+// One line of a streamed reply as JSON, or null when it is not JSON (a proxy's keep-alive
+// comment, a truncated last flush). The OpenAI path has always skipped those; a throw here
+// used to end the whole step with a parse error instead.
+function parseStreamJson(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
 // Send a request that loads a model with the settings "Tune for speed" measured for this server,
 // model and window (speedtune.js). When they no longer load (another program took GPU memory, a
 // card was removed) but Ollama's own do, they are turned off and the renderer is told: the
@@ -1830,10 +1841,12 @@ async function streamOllama(s, payload, signal, send) {
     while ((nl = buffer.indexOf('\n')) >= 0) {
       const line = buffer.slice(0, nl).trim();
       buffer = buffer.slice(nl + 1);
-      if (line) handle(JSON.parse(line));
+      const j = line ? parseStreamJson(line) : null;
+      if (j) handle(j);
     }
   }
-  if (buffer.trim()) handle(JSON.parse(buffer));
+  const last = buffer.trim() ? parseStreamJson(buffer) : null;
+  if (last) handle(last);
 
   return { ok: true, content, reasoning, toolCalls, finishReason, usage: { ...stats, promptTokens, contextLength } };
 }
@@ -1970,7 +1983,8 @@ async function streamAnthropic(s, payload, signal, send) {
       buffer = buffer.slice(nl + 1);
       if (!line.startsWith('data:')) continue;
       const data = line.slice(5).trim();
-      if (data) handle(JSON.parse(data));
+      const j = data ? parseStreamJson(data) : null;
+      if (j) handle(j);
     }
   }
 
