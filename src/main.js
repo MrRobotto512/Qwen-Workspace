@@ -547,10 +547,10 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs, owner, opts) => {
   const r = await runWatched(rawCommand, timeoutMs, owner, opts);
   return before ? { ...r, installer: { file: installer, added: r.code === 0 ? await installs().compare(before).catch(() => null) : null } } : r;
 });
-async function runWatched(rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside } = {}) {
+async function runWatched(rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside, job } = {}) {
   const cwd = resolveInWorkspace('.');
   if (inside && path.resolve(inside) !== cwd) return { code: 1, output: 'Another project is open now: the command was not run.' };
-  if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+  if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job });
   const look = async () => {
     const known = filesKnown.root === cwd ? filesKnown.files : null;
     const seen = await CmdFiles.snapshot(cwd, IGNORED_DIRS, known).catch(() => null);
@@ -564,7 +564,7 @@ async function runWatched(rawCommand, timeoutMs = 120_000, owner = null, { quiet
   try {
     const before = await look();
     const from = Date.now();
-    const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+    const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job });
     const after = before && (await look());
     if (!after) return r;
     // Another command meanwhile: whose change it is can't be told, so nothing is put back.
@@ -574,7 +574,9 @@ async function runWatched(rawCommand, timeoutMs = 120_000, owner = null, { quiet
     if (--watching === 0) savedAt.clear();
   }
 }
-async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
+// `job`: 'now' runs it in the background, 'slow' moves it there when it is still at work at the time
+// limit; 'cmd:done' tells the renderer when such a command is finished.
+async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = {}) {
   const shimmed = await shimPython3(rawCommand, cwd);
   let { command, note } = shimmed;
   if (process.platform === 'win32') {
@@ -610,7 +612,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
       if (flooded) return;
       if (!quiet) shown.add(t); // quiet: the app's own look at git
       printed += t.length;
-      if (printed > Outflow.FLOOD && !flooded && !done) {
+      if (printed > Outflow.FLOOD && !flooded && (!done || jobTail !== null)) {
         flooded = true;
         killTree(child);
         const why = '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]\n';
@@ -618,6 +620,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
         finish(-1, why);
         return;
       }
+      if (jobTail !== null) jobTail = (jobTail + t).slice(-12_000);
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
       lastOutputAt = Date.now();
@@ -630,16 +633,19 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      clearTimeout(early);
       clearInterval(watch);
       clearTimeout(grace);
       output += extra;
       shown.flush(); // before the exit code shows
       if (output.length > MAX_CMD_OUTPUT) output = '[...output truncated...]\n' + output.slice(-MAX_CMD_OUTPUT);
-      resolve({ code, output });
+      resolve({ code, output, ...(jobTail !== null ? { job: bgId } : {}) });
     };
     // Keep what is still running, then answer with the output so far. `pids` are what to stop
     // later (macOS/Linux stop the shell's whole process group).
     let bgId = null;
+    let jobTail = null; // the last output of a command that runs as a job
+    const began = Date.now();
     let moving = false;
     const keep = (code, pids, foreground) => {
       bgId = ++backgroundSeq;
@@ -657,7 +663,27 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
       if (posix && !foreground && !posixGroupAlive(child.pid)) return finish(code);
       keep(code, pids, foreground);
     };
+    let jobLimit = null;
+    const jobEnded = (code) => {
+      clearTimeout(jobLimit);
+      if (!background.delete(bgId)) return; // stopped by the user, or told already
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), code, output: jobTail, seconds: Math.round((Date.now() - began) / 1000) });
+      backgroundChanged(); // after it: one that is gone without a word was stopped by the user
+    };
+    const toJob = (slow) => {
+      if (done || moving || bgId) return;
+      bgId = ++backgroundSeq;
+      background.set(bgId, { id: bgId, owner, command, pids: [child.pid], pgid: child.pid, at: began, job: true });
+      backgroundChanged();
+      jobTail = output.slice(-12_000);
+      const id = bgId;
+      clearInterval(watch);
+      jobLimit = setTimeout(() => { jobTail += `\n[stopped by QWS: it ran for ${CmdRun.JOB_HOURS} hours]\n`; killTree(child); }, CmdRun.JOB_HOURS * 3_600_000);
+      finish(0, CmdRun.jobNote(id, slow));
+    };
+    const early = job === 'now' && owner ? setTimeout(() => toJob(false), CmdRun.JOB_START_MS) : null;
     const timer = setTimeout(() => {
+      if (job && owner && Date.now() - lastOutputAt < CmdRun.JOB_ALIVE_MS) return toJob(true);
       append(`\n[timed out after ${timeoutMs / 1000}s — process killed. If it was waiting for input (a question, a sign-in, a pager), run it with its non-interactive flags instead (-y / --yes / --no-pager / --non-interactive).]\n`);
       if (posix) {
         try {
@@ -676,12 +702,14 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
     // The shell is done but its output is still open: something it started holds it.
     let grace = null;
     child.on('exit', (code) => {
+      if (jobTail !== null) { setTimeout(() => jobEnded(code), 5000); return; } // 'close' comes first, unless something it started holds the output
       grace = setTimeout(() => toBackground(code, false), CmdRun.EXIT_GRACE_MS);
     });
     child.on('error', (err) => append(`\n[error] ${err.message}\n`));
     child.on('close', async (code) => {
       // A program in the background that ends by itself leaves the list.
-      if (bgId && background.delete(bgId)) backgroundChanged();
+      if (jobTail !== null) jobEnded(code);
+      else if (bgId && background.delete(bgId)) backgroundChanged();
       if (done || moving) return;
       // An agent's command that started something with its output sent elsewhere
       // (`server >/dev/null &`, `start /b server >nul`): the output closed, the program did not.

@@ -153,12 +153,13 @@ const CORE_TOOLS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, cloning a big repo, an installer) pass timeout_seconds, up to 3600. A command killed by the timeout says so at the end of its output; rerun it with a larger timeout_seconds instead of assuming it failed. A server (npm run dev, python -m http.server) is fine to start: once it is up the command returns and the server keeps running in the background — start it once, not again. To check a web page, use test_app with the .html file instead: no server is needed.',
+      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, pulling a Docker image, a big download) pass background: true: it goes on by itself, QWS tells you when it is finished, and you can do something else or end your turn meanwhile. Pass timeout_seconds (up to 3600) when you must wait for it. A command killed by the timeout says so at the end of its output; rerun it with background: true instead of assuming it failed. A server (npm run dev, python -m http.server) is fine to start: once it is up the command returns and the server keeps running in the background — start it once, not again. To check a web page, use test_app with the .html file instead: no server is needed.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command line to run.' },
-          timeout_seconds: { type: 'number', description: 'How long to let it run, 10–3600 (default 120). Use 1800+ for full builds.' }
+          timeout_seconds: { type: 'number', description: 'How long to let it run, 10–3600 (default 120). Use 1800+ for full builds.' },
+          background: { type: 'boolean', description: 'For long commands that end by themselves (docker pull, a full build): go on without waiting. You are told when it is finished.' }
         },
         required: ['command']
       }

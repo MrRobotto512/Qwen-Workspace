@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('api', {
   installsOpen: (target) => ipcRenderer.invoke('installs:open', target),
   installsStop: () => ipcRenderer.invoke('installs:stop'),
   stopBackground: (id) => ipcRenderer.invoke('cmd:stopBackground', id),
+  onCommandDone: (fn) => ipcRenderer.on('cmd:done', (_e, job) => fn(job)),
   onBackground: (fn) => {
     const h = (_e, list) => fn(list);
     ipcRenderer.on('cmd:background', h);

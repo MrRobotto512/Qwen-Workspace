@@ -156,6 +156,7 @@ let hw = null;
 let models = [];
 let jobs = []; // per card: what it holds of the loaded models
 let phaseNow = 'idle';
+const ended = (c) => (c.jobs?.size && c.status === 'done' ? 'Waiting for a background command' : { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished');
 let ctx = null;
 let timer = null;
 let tick = 0;
@@ -304,7 +305,7 @@ function draw() {
 
   const step = progressOf(p, phase, now);
   const lit = phase === 'silent' ? 'writing' : phase;
-  const done = phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase];
+  const done = phase === 'idle' && list.length ? ended(c) : PHASES[phase];
   const table = (rows) => el('div', { class: 'mon-table' }, ...['Time', 'Status', 'Prompt', 'Reused', 'Written', 'Speed', 'Took'].map((t) => el('span', { class: 'mon-h', text: t })),
     ...rows.flatMap((r) => [new Date(r.at).toLocaleTimeString(), r.status, r.prompt ? r.prompt.toLocaleString('en-US') : '–', r.reused == null ? '–' : r.reused.toLocaleString('en-US'), r.output ? r.output.toLocaleString('en-US') : '–', r.rate ? `${r.rate} tok/s` : '–', r.ms ? span(r.ms) : '–'].map((t, i) => el('span', { class: i === 1 ? `mon-st ${r.status === 'Done' ? 'ok' : 'bad'}` : '', text: t }))));
   const views = {
@@ -426,7 +427,7 @@ async function snapshot() {
   const end = busy ? now : Math.max(c?.taskEndedAt || 0, list[0]?.at || 0);
   const r = (x) => Math.round(Number(x) || 0);
   return {
-    busy, phase, label: phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase],
+    busy, phase, label: phase === 'idle' && list.length ? ended(c) : PHASES[phase],
     model: c ? String(state.settings.model || '') : '', node: remote?.name || '', seconds: task && end ? Math.max(0, r((end - task.at) / 1000)) : 0,
     plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120), steps: todos.slice(0, 24).map((t) => ({ text: String(t.content || '').slice(0, 160), state: t.status === 'completed' ? 2 : t.status === 'in_progress' ? 1 : 0 })) },
     activity: String(c?.activity || '').slice(0, 120), ask: DeviceAsk.open(), pictures: c ? Pictures.forDevice(c) : [],
