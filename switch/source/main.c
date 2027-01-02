@@ -64,6 +64,12 @@ static struct {
   int npcs, pick;       // pick: the one asked for now, -1 for none
   char pin[8], note[160];
   char manual[24];      // an address the user typed
+  int pcWanted;         // a known PC the user chose, -2 a new one, -1 none
+  bool wantMenu;        // the menu page is on screen
+  json_t *menu;         // the newest menu, until the screen takes it
+  json_t *order;        // something to steer
+  char done[160];       // what became of it
+  bool doneBad;
   json_t *data;         // the last figures
   Uint32 dataAt;
   char wanted[96];      // the picture to show, by its name
@@ -71,7 +77,7 @@ static struct {
   bool gone;            // that one can't be shown
   int confirm;          // after pairing: 0 not asked, 1 yes, 2 no
   Uint32 confirmAt;     // since when that question is on screen (0: not drawn yet)
-  bool replaces;        // another PC was trusted before
+  bool replaces;        // other PCs are known already
   void *pic;            // its JPEG, until the screen takes it
   size_t picLen;
   json_t *reply;        // an answer to send
@@ -84,12 +90,16 @@ static struct {
   int updatePct;
   char updateNote[160];
   bool dirty, quit, again; // again: search anew
-} S = { .pick = -1, .dirty = true };
+} S = { .pick = -1, .pcWanted = -1, .dirty = true };
 
-static u8x secret[32], mine[32], pinned[32]; // this device's key pair; the public key of the PC it was allowed by
-static bool isPinned;
-static char savedIp[24];
-static int savedPort = PORT;
+static u8x secret[32], mine[32]; // this device's key pair
+// The PCs this console was allowed by, each known by its public key. `cur` is the one on screen;
+// the network thread alone changes them, with `lock` held.
+#define MAX_KNOWN 6
+typedef struct { u8x pub[32]; char name[48]; char ip[24], home[24], away[24]; int port; } Known; // ip: where it answered last
+static Known known[MAX_KNOWN];
+static int nKnown, cur = -1;
+static int searchPort = PORT;
 
 // ---------- settings on the SD card ----------
 static void randomBytes(unsigned char *b, size_t n) {
@@ -139,25 +149,48 @@ static bool x25519(u8x *out, const u8x *scalar, const u8x *point) {
 }
 static void saveConfig(void) {
   mkdir(CONFIG_DIR, 0777);
-  char path[256], sec[65], pin[65] = "";
+  char path[256], hex[65];
   configPath(path, sizeof path);
-  toHex(sec, secret, 32);
-  if (isPinned) toHex(pin, pinned, 32);
-  json_t *j = json_pack("{s:s, s:s, s:s, s:i}", "secret", sec, "pc", pin, "ip", savedIp, "port", savedPort);
+  toHex(hex, secret, 32);
+  json_t *pcs = json_array(), *j = json_pack("{s:s, s:i, s:i, s:o}", "secret", hex, "port", searchPort, "last", cur, "pcs", pcs);
+  for (int i = 0; i < nKnown; i++) {
+    Known *k = &known[i];
+    toHex(hex, k->pub, 32);
+    json_array_append_new(pcs, json_pack("{s:s, s:s, s:s, s:s, s:s, s:i}", "pub", hex, "name", k->name, "ip", k->ip, "home", k->home, "away", k->away, "port", k->port));
+  }
   if (j) { json_dump_file(j, path, JSON_INDENT(2)); json_decref(j); }
 }
+static void copyText(char *out, size_t n, json_t *o, const char *k) { const char *t = json_string_value(json_object_get(o, k)); snprintf(out, n, "%s", t ? t : ""); }
 static bool loadConfig(void) {
   char path[256];
   configPath(path, sizeof path);
   json_t *j = json_load_file(path, 0, NULL);
-  const char *ip = json_string_value(json_object_get(j, "ip"));
   bool have = fromHex(secret, json_string_value(json_object_get(j, "secret")), 32);
-  isPinned = fromHex(pinned, json_string_value(json_object_get(j, "pc")), 32);
-  if (ip && strlen(ip) < sizeof savedIp) strcpy(savedIp, ip);
   int port = (int)json_integer_value(json_object_get(j, "port"));
-  if (port > 0 && port < 65536) savedPort = port;
+  if (port > 0 && port < 65536) searchPort = port;
+  json_t *pcs = json_object_get(j, "pcs");
+  for (size_t i = 0; have && i < json_array_size(pcs) && nKnown < MAX_KNOWN; i++) {
+    json_t *o = json_array_get(pcs, i);
+    Known *k = &known[nKnown];
+    if (!fromHex(k->pub, json_string_value(json_object_get(o, "pub")), 32)) continue;
+    copyText(k->name, sizeof k->name, o, "name");
+    copyText(k->ip, sizeof k->ip, o, "ip");
+    copyText(k->home, sizeof k->home, o, "home");
+    copyText(k->away, sizeof k->away, o, "away");
+    k->port = (int)json_integer_value(json_object_get(o, "port"));
+    if (k->port <= 0 || k->port > 65535) k->port = PORT;
+    nKnown++;
+  }
+  if (have && !nKnown && fromHex(known[0].pub, json_string_value(json_object_get(j, "pc")), 32)) { // from version 0.83 and 0.84: one PC
+    strcpy(known[0].name, "your PC");
+    copyText(known[0].ip, sizeof known[0].ip, j, "ip");
+    known[0].port = searchPort;
+    nKnown = 1;
+  }
+  cur = json_is_integer(json_object_get(j, "last")) ? (int)json_integer_value(json_object_get(j, "last")) : 0;
+  if (cur < 0 || cur >= nKnown) cur = nKnown ? 0 : -1;
   json_decref(j);
-  if (!have) { randomBytes(secret, 32); isPinned = false; }
+  if (!have) { randomBytes(secret, 32); nKnown = 0; cur = -1; }
   if (!x25519(mine, secret, NULL)) return false;
   if (!have) saveConfig();
   return true;
@@ -278,7 +311,8 @@ static bool hello(const Pc *pc) {
 // Everything but pairing goes to the PC that was compared by its digits and to nobody else, also
 // when a session has to begin anew in the middle. An answer is sent once: never again by itself.
 enum { PAIR, ASKING, ONCE };
-static bool trusted(void) { return isPinned && !memcmp(pinned, L.pc, 32); }
+static bool trusted(void) { return cur >= 0 && !memcmp(known[cur].pub, L.pc, 32); }
+static int knownAs(const u8x *pub) { for (int i = 0; i < nKnown; i++) if (!memcmp(known[i].pub, pub, 32)) return i; return -1; }
 static char *talk(const Pc *pc, json_t *msg, size_t *outLen, int *status, int how) {
   char *out = NULL, *body = NULL;
   size_t bodyLen;
@@ -358,7 +392,7 @@ static void search(int ms) {
   if (fd < 0) return;
   int yes = 1;
   setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, sizeof yes);
-  struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(savedPort), .sin_addr.s_addr = htonl(INADDR_BROADCAST) };
+  struct sockaddr_in to = { .sin_family = AF_INET, .sin_port = htons(searchPort), .sin_addr.s_addr = htonl(INADDR_BROADCAST) };
   const char *ask = "QWS-MONITOR?";
   sendto(fd, ask, strlen(ask), 0, (struct sockaddr *)&to, sizeof to);
 #ifdef __SWITCH__
@@ -561,9 +595,55 @@ static void chatErrands(const Pc *pc, bool may) {
   json_decref(j);
 }
 
+// What a known PC said about itself: its name and addresses, at home and over Tailscale.
+static void remember(const Pc *pc, json_t *j) {
+  json_t *at = json_object_get(j, "at");
+  Known k = known[cur];
+  const char *name = json_string_value(json_object_get(j, "pc")), *home = json_string_value(json_array_get(json_object_get(at, "home"), 0)), *away = json_string_value(json_object_get(at, "away"));
+  if (name) snprintf(k.name, sizeof k.name, "%.47s", name);
+  if (home && *home) snprintf(k.home, sizeof k.home, "%.23s", home);
+  if (at) snprintf(k.away, sizeof k.away, "%.23s", away ? away : "");
+  snprintf(k.ip, sizeof k.ip, "%s", pc->ip);
+  k.port = pc->port;
+  if (!memcmp(&k, &known[cur], sizeof k)) return;
+  SDL_LockMutex(lock);
+  known[cur] = k;
+  SDL_UnlockMutex(lock);
+  saveConfig();
+}
+// The menu page: an order of the user goes out first, then the lists come.
+static void menuErrands(const Pc *pc, bool may) {
+  int status;
+  SDL_LockMutex(lock);
+  json_t *o = S.order;
+  S.order = NULL;
+  bool want = S.wantMenu;
+  SDL_UnlockMutex(lock);
+  if (o) {
+    json_t *j = talkJson(pc, o, &status, ONCE);
+    const char *e = json_string_value(json_object_get(j, "error")), *note = json_string_value(json_object_get(j, "note"));
+    SDL_LockMutex(lock);
+    S.doneBad = !j || e;
+    snprintf(S.done, sizeof S.done, "%s", e ? e : j ? (note ? note : "Done") : "It did not get through. Look whether it happened, then try again.");
+    S.dirty = true;
+    SDL_UnlockMutex(lock);
+    json_decref(j);
+  }
+  if (!want || !may) return;
+  json_t *j = talkJson(pc, json_pack("{s:s, s:s}", "do", "control", "op", "menu"), &status, ASKING);
+  if (json_is_array(json_object_get(j, "chats"))) {
+    SDL_LockMutex(lock);
+    json_decref(S.menu);
+    S.menu = json_incref(j);
+    S.dirty = true;
+    SDL_UnlockMutex(lock);
+  }
+  json_decref(j);
+}
 // Asks until the PC allows this console, then fetches the figures again and again.
-static void follow(Pc pc) {
+static bool follow(Pc pc, int as) {
   int missed = 0;
+  bool met = false;
   char compared[8] = ""; // the digits the user saw
   bool chatOk = false;    // may this console show the chat?
   SDL_LockMutex(lock);
@@ -575,15 +655,25 @@ static void follow(Pc pc) {
     SDL_LockMutex(lock);
     bool again = S.again;
     SDL_UnlockMutex(lock);
-    if (again) return;
+    if (again) return met;
     int status;
-    bool known = L.up || hello(&pc);
-    known = known && trusted();
-    json_t *j = known ? talkJson(&pc, json_pack("{s:s}", "do", "monitor"), &status, ASKING) : NULL;
+    bool there = L.up || hello(&pc);
+    if (there && !met) { // who is it? That stays so for as long as this goes on
+      int who = knownAs(L.pc);
+      if (as >= 0 && who != as) { L.up = false; return false; } // another computer has this address now
+      SDL_LockMutex(lock);
+      cur = who;
+      SDL_UnlockMutex(lock);
+      met = true;
+    }
+    if (!there && !met && as >= 0) return false; // the next address
+    bool ours = there && trusted();
+    json_t *j = ours ? talkJson(&pc, json_pack("{s:s}", "do", "monitor"), &status, ASKING) : NULL;
     const char *err = json_string_value(json_object_get(j, "error"));
     if (j && json_object_get(j, "phase")) {
       missed = 0;
-      if (strcmp(savedIp, pc.ip) || savedPort != pc.port) { snprintf(savedIp, sizeof savedIp, "%s", pc.ip); savedPort = pc.port; saveConfig(); }
+      remember(&pc, j);
+      if (strcmp(pc.name, known[cur].name)) snprintf(pc.name, sizeof pc.name, "%s", known[cur].name);
       json_t *pics = json_object_get(j, "pictures");
       SDL_LockMutex(lock);
       json_decref(S.data);
@@ -596,11 +686,12 @@ static void follow(Pc pc) {
       errands(&pc);
       chatOk = json_is_true(json_object_get(j, "mayChat"));
       chatErrands(&pc, chatOk);
+      menuErrands(&pc, json_is_true(json_object_get(j, "mayControl")));
       SDL_LockMutex(lock);
       bool wantsUpdate = S.update == 1;
       SDL_UnlockMutex(lock);
       if (wantsUpdate) update(&pc);
-    } else if (L.up && (!known || (err && !strcmp(err, "pair")))) {
+    } else if (L.up && (!ours || (err && !strcmp(err, "pair")))) {
       json_decref(j);
       j = talkJson(&pc, json_pack("{s:s, s:s}", "do", "pair", "name", "Nintendo Switch"), &status, PAIR);
       const char *st = json_string_value(json_object_get(j, "state"));
@@ -619,7 +710,7 @@ static void follow(Pc pc) {
           SDL_LockMutex(lock);
           S.confirm = 0;
           S.confirmAt = 0;
-          S.replaces = isPinned;
+          S.replaces = nKnown > 0;
           SDL_UnlockMutex(lock);
           show(CONFIRMING, "%s", name);
           int said = 0;
@@ -629,9 +720,20 @@ static void follow(Pc pc) {
             said = S.again ? 2 : S.confirm;
             SDL_UnlockMutex(lock);
           }
-          if (said != 1) { json_decref(j); SDL_LockMutex(lock); S.again = true; SDL_UnlockMutex(lock); return; }
-          memcpy(pinned, L.pc, 32);
-          isPinned = true;
+          if (said != 1) { json_decref(j); SDL_LockMutex(lock); S.again = true; SDL_UnlockMutex(lock); return met; }
+          SDL_LockMutex(lock);
+          int at = knownAs(L.pc);
+          if (at < 0) { // the oldest makes room
+            if (nKnown == MAX_KNOWN) { memmove(known, known + 1, sizeof known - sizeof known[0]); nKnown--; }
+            at = nKnown++;
+            memset(&known[at], 0, sizeof known[at]);
+          }
+          memcpy(known[at].pub, L.pc, 32);
+          snprintf(known[at].name, sizeof known[at].name, "%.47s", name);
+          snprintf(known[at].ip, sizeof known[at].ip, "%s", pc.ip);
+          known[at].port = pc.port;
+          cur = at;
+          SDL_UnlockMutex(lock);
           saveConfig();
         } else show(REFUSED, "%s knows this console, but this console does not know it. Remove it in QWS (Settings, Remote sessions), then press X.", name);
       } else if (st && !strcmp(st, "refused")) show(REFUSED, "%s did not allow this console. Press X to ask again in a minute.", name);
@@ -640,32 +742,51 @@ static void follow(Pc pc) {
     json_decref(j);
     if (missed >= 3) show(LOST, "No answer from %s (%s). Is QWS 0.83 or newer running there?", pc.name, pc.ip);
     SDL_LockMutex(lock);
-    bool hurry = S.reply || S.message || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
+    bool hurry = S.reply || S.message || S.order || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
     SDL_UnlockMutex(lock);
+    if (missed >= 4 && as >= 0) return met; // gone: another way to it, home or Tailscale, is tried
     nap(missed >= 3 ? 3000 : hurry ? 100 : 1000);
   }
+  return met;
 }
 
+// A known PC, by every way to it: where it was last, at home, over Tailscale.
+static bool visit(int i) {
+  Known k = known[i];
+  const char *ways[] = { k.ip, k.home, k.away };
+  for (int w = 0; w < 3; w++) {
+    if (!ways[w][0] || (w > 0 && !strcmp(ways[w], ways[0])) || (w > 1 && !strcmp(ways[w], ways[1]))) continue;
+    Pc pc = { .port = k.port };
+    snprintf(pc.ip, sizeof pc.ip, "%s", ways[w]);
+    snprintf(pc.name, sizeof pc.name, "%s", k.name);
+    if (follow(pc, i)) return true;
+    SDL_LockMutex(lock);
+    bool stop = S.again || S.quit;
+    SDL_UnlockMutex(lock);
+    if (stop) return false;
+  }
+  return false;
+}
 static int network(void *unused) {
   (void)unused;
-  if (savedIp[0]) { // the PC from last time first
-    Pc pc = { .port = savedPort };
-    snprintf(pc.ip, sizeof pc.ip, "%s", savedIp);
-    snprintf(pc.name, sizeof pc.name, "your PC");
-    if (hello(&pc)) follow(pc);
-  }
+  int want = cur; // the PC from last time first
   while (!quitting()) {
     SDL_LockMutex(lock);
     S.again = false;
     S.pick = -1;
     S.npcs = 0;
-    Pc typed = { .name = "your PC", .port = PORT };
-    strcpy(typed.ip, S.manual);
+    if (S.pcWanted >= 0 && S.pcWanted < nKnown) want = S.pcWanted;
+    else if (S.pcWanted == -2) want = -1; // a new one
+    S.pcWanted = -1;
+    Pc typedPc = { .name = "your PC", .port = PORT };
+    strcpy(typedPc.ip, S.manual);
     S.manual[0] = 0;
     SDL_UnlockMutex(lock);
-    show(FINDING, "%s", "");
-    if (typed.ip[0]) { follow(typed); continue; }
-    while (!quitting()) {
+    if (typedPc.ip[0]) { show(FINDING, "%s", ""); follow(typedPc, -1); want = cur; continue; }
+    if (want >= 0) show(FINDING, "%s", known[want].name);
+    if (want >= 0 && visit(want)) { want = cur; continue; } // it was there and is gone: from the start
+    show(FINDING, "%s", want >= 0 ? known[want].name : "");
+    for (int round = 0; !quitting(); round++) {
       search(1500);
       SDL_LockMutex(lock);
       if (S.again) { SDL_UnlockMutex(lock); break; }
@@ -674,7 +795,8 @@ static int network(void *unused) {
       Pc pc = pick >= 0 && pick < n ? S.pcs[pick] : (Pc){ 0 };
       if (n > 1 && pick < 0) { S.screen = CHOOSING; S.dirty = true; }
       SDL_UnlockMutex(lock);
-      if (pc.ip[0]) { follow(pc); break; }
+      if (pc.ip[0]) { follow(pc, -1); want = cur; break; }
+      if (want >= 0 && !n && round % 3 == 2) break; // the known addresses again: Tailscale may have come up
     }
   }
   return 0;
@@ -855,7 +977,7 @@ static void drawLive(json_t *d, bool stale) {
   }
 }
 // ---------- the Progress page: a picture of the work, and the plan ----------
-static int page = 0;            // 0 the monitor, 1 progress, 2 the chat
+static int page = 0;            // 0 the monitor, 1 progress, 2 the chat, 3 the menu
 static int back = 0;            // how many pictures before the newest one
 static SDL_Texture *picTex;
 static int picW, picH;
@@ -1058,6 +1180,13 @@ static void scrollChat(double by) {
   S.dirty = true;
   SDL_UnlockMutex(lock);
 }
+// The chat that is open in QWS, from the menu's list.
+static json_t *menuNow;
+static const char *chatIdNow(void) {
+  json_t *chats = json_object_get(menuNow, "chats");
+  for (size_t i = 0; i < json_array_size(chats); i++) if (json_is_true(json_object_get(json_array_get(chats, i), "open"))) return str(json_array_get(chats, i), "id");
+  return "";
+}
 static void drawChat(json_t *d) {
   mayChat = json_is_true(json_object_get(d, "mayChat"));
   mayWrite = mayChat && json_is_true(json_object_get(d, "mayWrite"));
@@ -1155,6 +1284,140 @@ static void typed(const char *c) {
   S.said[0] = 0;
   S.dirty = true;
   SDL_UnlockMutex(lock);
+}
+
+// ---------- the menu page: this chat, the chats, projects, and the PCs ----------
+typedef enum { HEAD, STOP, NEWCHAT, CHAT, NEWPROJECT, PROJECT, PC, NEWPC } What;
+typedef struct { What what; char id[64], t[130], side[64]; bool on; int n; } Row;
+#define MAX_ROWS 64
+static Row rows[MAX_ROWS];
+static int nRowsM, at = 1, firstRow;
+static char newName[260]; // a new project: its name is there, the place is asked for
+static bool mayControl, menuBusy;
+static json_t *menuNow;
+static Row *row(What what, const char *t, const char *side) {
+  Row *r = &rows[nRowsM < MAX_ROWS - 1 ? nRowsM++ : nRowsM];
+  memset(r, 0, sizeof *r);
+  r->what = what;
+  snprintf(r->t, sizeof r->t, "%s", t);
+  snprintf(r->side, sizeof r->side, "%s", side);
+  return r;
+}
+static bool can(int i) { return i >= 0 && i < nRowsM && rows[i].what != HEAD; }
+static void step(int by) { int i = at; do i += by; while (i >= 0 && i < nRowsM && !can(i)); if (can(i)) at = i; }
+static void buildMenu(json_t *d) {
+  Row keep = can(at) ? rows[at] : (Row){ 0 };
+  nRowsM = 0;
+  if (newName[0]) {
+    char t[300];
+    snprintf(t, sizeof t, "New project \"%.60s\": where?", newName);
+    row(HEAD, t, "");
+    row(NEWPROJECT, "Only on this PC", "")->n = 1;
+    row(NEWPROJECT, "Here and on GitHub, private", "asks once more")->n = 2;
+    row(NEWPROJECT, "Here and on GitHub, public", "asks once more")->n = 3;
+    row(NEWPROJECT, "Not now", "")->n = 4;
+  } else {
+    if (mayControl) {
+      json_t *chats = json_object_get(menuNow, "chats"), *pros = json_object_get(menuNow, "projects");
+      char t[160];
+      snprintf(t, sizeof t, "Chats%s%.60s", str(menuNow, "project")[0] ? " in " : "", str(menuNow, "project"));
+      row(HEAD, t, "");
+      if (menuBusy) row(STOP, "Stop Qwen", "");
+      row(NEWCHAT, "New chat", "");
+      for (size_t i = 0; i < json_array_size(chats) && i < 20; i++) {
+        json_t *c = json_array_get(chats, i);
+        Row *r = row(CHAT, str(c, "title"), json_is_true(json_object_get(c, "busy")) ? "working" : str(c, "when"));
+        snprintf(r->id, sizeof r->id, "%s", str(c, "id"));
+        r->on = json_is_true(json_object_get(c, "open"));
+      }
+      row(HEAD, "Projects", "");
+      row(NEWPROJECT, "New project…", "");
+      for (size_t i = 0; i < json_array_size(pros) && i < 12; i++) {
+        json_t *c = json_array_get(pros, i);
+        Row *r = row(PROJECT, str(c, "name"), str(c, "in"));
+        snprintf(r->id, sizeof r->id, "%s", str(c, "id"));
+        r->on = json_is_true(json_object_get(c, "open"));
+      }
+    } else {
+      row(HEAD, "This Switch may not steer QWS", "");
+      row(HEAD, "On the PC: QWS → Settings → Remote sessions → tick \"steers\"", "");
+    }
+    row(HEAD, "PCs", "");
+    SDL_LockMutex(lock);
+    for (int i = 0; i < nKnown; i++) {
+      Row *r = row(PC, known[i].name, known[i].away[0] ? "also over Tailscale" : "");
+      r->n = i;
+      r->on = i == cur;
+    }
+    SDL_UnlockMutex(lock);
+    row(NEWPC, "Another PC…", "");
+  }
+  (void)d;
+  for (int i = 0; keep.what != HEAD && i < nRowsM; i++) if (rows[i].what == keep.what && rows[i].n == keep.n && !strcmp(rows[i].id, keep.id)) { at = i; break; } // the lists move, the choice does not
+  if (!can(at)) { at = 0; while (at < nRowsM && !can(at)) at++; }
+}
+#define ROW_H 42
+#define MENU_TOP 60
+#define MENU_ROWS 14
+static void drawMenu(json_t *d) {
+  mayControl = json_is_true(json_object_get(d, "mayControl"));
+  menuBusy = json_is_true(json_object_get(d, "busy"));
+  SDL_LockMutex(lock);
+  if (S.menu) { json_decref(menuNow); menuNow = S.menu; S.menu = NULL; }
+  char done[160];
+  strcpy(done, S.done);
+  bool bad = S.doneBad;
+  SDL_UnlockMutex(lock);
+  buildMenu(d);
+  fill(20, 20, 14, 14, menuBusy ? GREEN : FAINT);
+  text(F26, 46, 10, 500, 0, TEXT, "Menu");
+  text(F20, 560, 15, 700, 2, done[0] ? bad ? YELLOW : GREEN : DIM, done[0] ? done : str(d, "pc"));
+  if (at < firstRow + 1) firstRow = at > 0 ? at - 1 : 0; // its heading stays in sight
+  if (at >= firstRow + MENU_ROWS) firstRow = at - MENU_ROWS + 1;
+  if (firstRow > nRowsM - MENU_ROWS) firstRow = nRowsM > MENU_ROWS ? nRowsM - MENU_ROWS : 0;
+  for (int i = firstRow; i < nRowsM && i < firstRow + MENU_ROWS; i++) {
+    Row *r = &rows[i];
+    int y = MENU_TOP + (i - firstRow) * ROW_H;
+    if (r->what == HEAD) { text(F20, 20, y + 12, 1240, 0, FAINT, r->t); continue; }
+    fill(20, y, 1240, ROW_H - 4, i == at ? ACCENT : PANEL);
+    if (r->on) fill(28, y + 13, 12, 12, GREEN);
+    text(F20, 52, y + 7, 900, 0, r->what == STOP ? i == at ? TEXT : RED : TEXT, r->t);
+    text(F16, 960, y + 10, 290, 2, i == at ? TEXT : FAINT, r->side);
+  }
+  if (firstRow + MENU_ROWS < nRowsM) text(F16, 20, H - 50, 1240, 1, FAINT, "more below");
+}
+static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max);
+static void order(const char *op, const char *id, const char *name, const char *github) {
+  SDL_LockMutex(lock);
+  json_decref(S.order);
+  S.order = json_pack("{s:s, s:s, s:s, s:s, s:s}", "do", "control", "op", op, "id", id, "name", name, "github", github);
+  strcpy(S.done, "One moment…");
+  S.doneBad = false;
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+}
+static void pickMenu(void) {
+  if (!can(at)) return;
+  Row r = rows[at];
+  if (r.what == STOP) order("stop", chatIdNow(), "", "");
+  else if (r.what == NEWCHAT) order("newchat", "", "", "");
+  else if (r.what == CHAT) order("openchat", r.id, "", "");
+  else if (r.what == PROJECT) order("openproject", r.id, "", "");
+  else if (r.what == NEWPROJECT && !newName[0]) {
+    char out[260] = "";
+    if (typeAnswer("It becomes a folder in \"QWS Projects\" on the PC.", "Name of the new project", "", out, sizeof out, 60)) { snprintf(newName, sizeof newName, "%s", out); at = 1; }
+  } else if (r.what == NEWPROJECT) {
+    if (r.n < 4) order("newproject", "", newName, r.n == 2 ? "private" : r.n == 3 ? "public" : "");
+    newName[0] = 0;
+    at = 1;
+  } else {
+    SDL_LockMutex(lock);
+    if (r.what == NEWPC || r.n != cur) { S.pcWanted = r.what == NEWPC ? -2 : r.n; S.again = true; }
+    S.done[0] = 0;
+    SDL_UnlockMutex(lock);
+    json_decref(menuNow);
+    menuNow = NULL;
+  }
 }
 
 // ---------- a question ----------
@@ -1295,8 +1558,9 @@ static void draw(void) {
   SDL_RenderClear(R);
   bool live = (s == LIVE || s == LOST) && d, stale = s == LOST || age > 12000;
   json_t *a = live && !stale ? asking(d) : NULL;
-  const char *keys = a ? "Up / Down  Choose      A  Confirm      B  Later" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
-  if (live && page == 2 && !stale) drawChat(d);
+  const char *keys = a ? "Up / Down  Choose      A  Confirm      B  Later" : page == 3 ? "L / R  Other pages      Up / Down  Choose      A  Open      +  Close" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
+  if (live && page == 3 && !stale) drawMenu(d);
+  else if (live && page == 2 && !stale) drawChat(d);
   else if (live && page && !stale) drawProgress(d);
   else if (live) drawLive(d, stale);
   else if (s == PAIRING) {
@@ -1313,7 +1577,7 @@ static void draw(void) {
     bool replaces = S.replaces;
     if (!S.confirmAt) S.confirmAt = SDL_GetTicks() | 1;
     SDL_UnlockMutex(lock);
-    if (replaces) text(F26, 60, 520, W - 120, 1, YELLOW, "Careful: this is another PC than the one this Switch trusts now.");
+    if (replaces) text(F26, 60, 520, W - 120, 1, YELLOW, "This Switch does not know this PC yet. It is added to the others.");
     text(F26, 60, 460, W - 120, 1, GREEN, "−  Yes, the same number          B  No");
   } else if (s == CHOOSING) {
     logo(90);
@@ -1328,10 +1592,11 @@ static void draw(void) {
     text(F26, 60, 300, W - 120, 1, TEXT, note);
   } else {
     logo(90);
-    text(F26, 60, 240, W - 120, 1, TEXT, "Looking for QWS on your network…");
+    if (note[0]) textf(F26, 60, 240, W - 120, 1, TEXT, "Looking for %s, at home and over Tailscale…", note);
+    else text(F26, 60, 240, W - 120, 1, TEXT, "Looking for QWS on your network…");
     text(F20, 60, 330, W - 120, 1, DIM, "On the PC: QWS → Settings → Remote sessions → Show the monitor on other devices → Save.");
     text(F20, 60, 366, W - 120, 1, DIM, "If Windows asks, allow QWS on private networks. Both need to be on the same network.");
-    text(F20, 60, 402, W - 120, 1, DIM, "Not found? Press Y and enter the address of the PC.");
+    text(F20, 60, 402, W - 120, 1, DIM, "Not found? Press Y and enter the address of the PC. Away from home: its Tailscale address, with Tailscale on here too.");
   }
   if (a) drawAsk(a);
   else if (live && json_is_object(json_object_get(d, "ask"))) {
@@ -1340,7 +1605,7 @@ static void draw(void) {
   }
   else if (live && newer(str(d, "app"), myVersion())) textf(F16, 760, H - 26, 500, 2, ACCENT, "Version %s is there. −: update", str(d, "app"));
   if (up && live) drawUpdate(up, upPct, upNote);
-  text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : "X  Find again      Y  Enter an address      +  Close");
+  text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : nKnown > 1 ? "Left / Right  Another PC      X  Find again      Y  Enter an address      +  Close" : "X  Find again      Y  Enter an address      +  Close");
   json_decref(d);
   SDL_RenderPresent(R);
 }
@@ -1385,6 +1650,13 @@ static void writeMessage(void) {
 // The buttons, by the letters a PC uses for them in tests.
 static void key(char k) {
   SDL_LockMutex(lock);
+  if ((S.screen == FINDING || S.screen == LOST || S.screen == REFUSED) && (k == 'l' || k == 'r') && nKnown > 1) { // another known PC, also while this one is not there
+    int from = S.pcWanted >= 0 ? S.pcWanted : cur >= 0 ? cur : 0;
+    S.pcWanted = (from + (k == 'r' ? 1 : nKnown - 1)) % nKnown;
+    S.again = true;
+    SDL_UnlockMutex(lock);
+    return;
+  }
   if (S.screen == CONFIRMING) {
     // A press meant for what was there before does not count, and it is another button than usual.
     if (k == 'm' && S.confirmAt && SDL_GetTicks() - S.confirmAt > 1200) S.confirm = 1;
@@ -1418,10 +1690,15 @@ static void key(char k) {
   } else if (!a) {
     if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; json_decref(askShown); askShown = NULL; } // from its start
     else if (k == 'a' && page == 2) writeMessage();
-    if (k == 't') page = (page + 1) % 3;
-    if (k == 'p') page = (page + 2) % 3;
+    else if (k == 'a' && page == 3) pickMenu();
+    if (k == 'b' && page == 3) newName[0] = 0;
+    if (page == 3 && k == 'u') step(-1);
+    if (page == 3 && k == 'd') step(1);
+    if (k == 't') page = (page + 1) % 4;
+    if (k == 'p') page = (page + 3) % 4;
     SDL_LockMutex(lock);
     S.wantChat = page == 2;
+    S.wantMenu = page == 3;
     SDL_UnlockMutex(lock);
     if (page == 1 && k == 'l' && back < n - 1) back++;
     if (page == 1 && k == 'r' && back > 0) back--;
@@ -1564,7 +1841,10 @@ int main(int argc, char **argv) {
         if (a && askShown && json_equal(askShown, a)) { // a first touch chooses, a second on the same row confirms
           for (int i = 0; i < nRows; i++) if (y >= rowY[i] && y < rowY[i] + 46) { if (touched == i && choice == i) { touched = -1; key('a'); } else { choice = touched = i; if (i != 1) sure = 0; } }
         } else if (d && !a && page == 2) { if (y > 632 && y < 684) key('a'); } // the chat is moved with the finger
-        else if (d && !a) key('t');
+        else if (d && !a && page == 3) { // a first touch chooses, a second opens
+          int i = firstRow + (y - MENU_TOP) / ROW_H;
+          if (y >= MENU_TOP && y < MENU_TOP + MENU_ROWS * ROW_H && can(i)) { if (i == at && touched == i) { touched = -1; key('a'); } else at = touched = i; }
+        } else if (d && !a) key('t');
         json_decref(d);
         SDL_LockMutex(lock);
         S.dirty = true;
