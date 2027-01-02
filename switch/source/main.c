@@ -62,6 +62,8 @@ static struct {
   char have[96];        // the one in `pic`
   bool gone;            // that one can't be shown
   int confirm;          // after pairing: 0 not asked, 1 yes, 2 no
+  Uint32 confirmAt;     // since when that question is on screen (0: not drawn yet)
+  bool replaces;        // another PC was trusted before
   void *pic;            // its JPEG, until the screen takes it
   size_t picLen;
   json_t *reply;        // an answer to send
@@ -318,6 +320,7 @@ static void show(Screen s, const char *fmt, ...) {
   va_start(a, fmt);
   SDL_LockMutex(lock);
   S.screen = s;
+  if (S.update == 1) S.update = 0; // wanted, but the PC is away
   vsnprintf(S.note, sizeof S.note, fmt, a);
   S.dirty = true;
   SDL_UnlockMutex(lock);
@@ -464,18 +467,21 @@ static void update(const Pc *pc) {
   snprintf(part, sizeof part, "%s.new", self);
   snprintf(old, sizeof old, "%s.old", self);
   if (err) snprintf(note, sizeof note, "%s", err);
-  if (err || !ver || size < 1024 || size > 64L * 1024 * 1024 || !fromHex(want, json_string_value(json_object_get(j, "sha256")), 32)) { json_decref(j); updateState(4, 0, note); return; }
+  else if (ver && !newer(ver, myVersion())) snprintf(note, sizeof note, "This is the newest version already.");
+  if (err || !ver || !newer(ver, myVersion()) || size < 1024 || size > 64L * 1024 * 1024 || !fromHex(want, json_string_value(json_object_get(j, "sha256")), 32)) { json_decref(j); updateState(4, 0, note); return; }
   FILE *f = fopen(part, "wb");
   mbedtls_sha256_context h;
   mbedtls_sha256_init(&h);
   mbedtls_sha256_starts_ret(&h, 0);
   long at = 0;
+  bool card = f != NULL; // did the SD card take it?
   while (f && at < size && !quitting()) {
     size_t len = 0;
     json_t *msg = json_pack("{s:s, s:I}", "do", "update", "at", (json_int_t)at);
     char *r = talk(pc, msg, &len, &status, ASKING);
     json_decref(msg);
-    bool ok = r && r[0] == 'P' && len > 1 && (long)(len - 1) <= size - at && fwrite(r + 1, 1, len - 1, f) == len - 1;
+    bool ok = r && r[0] == 'P' && len > 1 && (long)(len - 1) <= size - at;
+    if (ok && fwrite(r + 1, 1, len - 1, f) != len - 1) ok = card = false;
     if (ok) { mbedtls_sha256_update_ret(&h, (u8x *)r + 1, len - 1); at += (long)len - 1; }
     free(r);
     if (!ok) break;
@@ -484,12 +490,19 @@ static void update(const Pc *pc) {
   mbedtls_sha256_finish_ret(&h, sum);
   mbedtls_sha256_free(&h);
   bool good = f && at == size && !memcmp(sum, want, 32);
-  if (f && fclose(f)) good = false;
+  if (f && fclose(f)) good = card = false;
+  if (!card) strcpy(note, "The SD card is full or can't be written. Nothing was changed.");
   json_decref(j);
   if (good) {
     remove(old);
     good = !rename(self, old);
-    if (good && rename(part, self)) { rename(old, self); good = false; } // the old one back
+    if (good && rename(part, self)) {
+      good = false;
+      if (rename(old, self)) { // not even the old one goes back: both copies stay, and the user is told
+        updateState(4, 0, "The SD card refused the change. On it, rename qws-monitor.nro.old back to qws-monitor.nro.");
+        return;
+      }
+    }
   }
   remove(part);
   if (good) remove(old);
@@ -552,6 +565,8 @@ static void follow(Pc pc) {
         if (!strcmp(compared, L.pin)) { // a PC is trusted only when the user says so here as well
           SDL_LockMutex(lock);
           S.confirm = 0;
+          S.confirmAt = 0;
+          S.replaces = isPinned;
           SDL_UnlockMutex(lock);
           show(CONFIRMING, "%s", name);
           int said = 0;
@@ -1031,7 +1046,12 @@ static void draw(void) {
     textf(F26, 60, 190, W - 120, 1, DIM, "%s says you allowed this Switch.", note);
     textf(F72, 0, 270, W, 1, ACCENT, "%.3s %s", pin, strlen(pin) > 3 ? pin + 3 : "");
     text(F26, 60, 400, W - 120, 1, TEXT, "Did QWS on your PC show this same number, and did you allow it there?");
-    text(F26, 60, 460, W - 120, 1, GREEN, "A  Yes          B  No");
+    SDL_LockMutex(lock);
+    bool replaces = S.replaces;
+    if (!S.confirmAt) S.confirmAt = SDL_GetTicks() | 1;
+    SDL_UnlockMutex(lock);
+    if (replaces) text(F26, 60, 520, W - 120, 1, YELLOW, "Careful: this is another PC than the one this Switch trusts now.");
+    text(F26, 60, 460, W - 120, 1, GREEN, "−  Yes, the same number          B  No");
   } else if (s == CHOOSING) {
     logo(90);
     text(F26, 60, 180, W - 120, 1, DIM, "More than one QWS was found. Touch the one you want.");
@@ -1056,7 +1076,7 @@ static void draw(void) {
     text(F16, 760, H - 26, 500, 2, YELLOW, !may ? "QWS is asking something. Answer on the PC." : said[0] ? said : "QWS is asking something. A: show it");
   }
   else if (live && newer(str(d, "app"), myVersion())) textf(F16, 760, H - 26, 500, 2, ACCENT, "Version %s is there. −: update", str(d, "app"));
-  if (up) drawUpdate(up, upPct, upNote);
+  if (up && live) drawUpdate(up, upPct, upNote);
   text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : "X  Find again      Y  Enter an address      +  Close");
   json_decref(d);
   SDL_RenderPresent(R);
@@ -1093,7 +1113,8 @@ static bool typeAnswer(const char *title, char *out, size_t n) {
 static void key(char k) {
   SDL_LockMutex(lock);
   if (S.screen == CONFIRMING) {
-    if (k == 'a') S.confirm = 1;
+    // A press meant for what was there before does not count, and it is another button than usual.
+    if (k == 'm' && S.confirmAt && SDL_GetTicks() - S.confirmAt > 1200) S.confirm = 1;
     if (k == 'b') S.confirm = 2;
     SDL_UnlockMutex(lock);
     return;
@@ -1101,7 +1122,8 @@ static void key(char k) {
   int up = S.update;
   if (up == 4 && k) S.update = 0; // read
   SDL_UnlockMutex(lock);
-  if (up) return; // an update is running, or its message was on screen
+  if (up && up != 4) return; // running
+  if (up == 4) return; // its message was on screen
   SDL_LockMutex(lock);
   json_t *d = S.screen == LIVE ? json_incref(S.data) : NULL;
   S.dirty = true;
@@ -1269,7 +1291,9 @@ end:
   appletSetMediaPlaybackState(false);
   nifmExit();
   socketExit();
-  if (restart && envHasNextLoad()) envSetNextLoad(self, self); // the loader starts the new file
+  char again[sizeof self + 2];
+  snprintf(again, sizeof again, "\"%s\"", self); // in quotes: the path may have spaces
+  if (restart && envHasNextLoad()) envSetNextLoad(self, again); // the loader starts the new file
 #else
   if (restart) puts("RESTART");
 #endif

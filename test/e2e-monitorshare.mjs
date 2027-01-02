@@ -141,7 +141,9 @@ try {
     await new Promise((r) => setTimeout(r, 2500));
     keep('confirm');
     if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('a PC was trusted without a press on the device');
-    await keys('a'); // yes, the same number
+    await keys('a'); // not the button for it
+    if (JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('A confirmed a PC');
+    await keys('m'); // yes, the same number
     const conf = await until(async () => { const j = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')); return j.ip && j.pc && j; }, 15000);
     if (!conf) fail(`the app did not get figures: ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 3000));

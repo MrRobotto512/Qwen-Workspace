@@ -74,6 +74,8 @@ function createLink({ privateKey, known = () => false, now = Date.now, max = 40 
       }
       const key = privateKey();
       const d = derive(key, s.pub, s.pub, rawPublic(key), Buffer.from(msg.rand, 'hex'), s.qwsRand); // throws on a worthless key
+      // Of strangers only the newest two finished sessions stay: nobody collects many numbers to compare.
+      if (!known(s.id)) { const old = [...sessions].filter(([, x]) => x.keys && !known(x.id)); for (const [k] of old.slice(0, Math.max(0, old.length - 1))) sessions.delete(k); }
       s.keys = d;
       s.pin = d.pin;
       s.seen = now();

@@ -18,6 +18,7 @@ const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
 function createStore({ dir, version, api = 'https://api.github.com', fetcher = fetch }) {
   let loaded = null; // { version, data, sha256 }
   let loading = null;
+  let failure = ''; // of a download that ended between two questions: told once
   async function load() {
     const file = path.join(dir, `${version}.nro`);
     const note = `${file}.sha256`;
@@ -45,11 +46,12 @@ function createStore({ dir, version, api = 'https://api.github.com', fetcher = f
     // What a device is told: { version, size, sha256 }, { wait: true } while it is fetched, or { error }.
     async offer() {
       if (loaded) return { version, size: loaded.data.length, sha256: loaded.sha256 };
-      let failed = null;
-      loading ||= load().catch((e) => ({ error: `The download failed (${e.cause?.code || e.message}).` })).finally(() => { loading = null; });
+      if (failure) { const error = failure; failure = ''; return { error }; }
+      let heard = false;
+      loading ||= load().catch((e) => ({ error: `The download failed (${e.cause?.code || e.message}).` })).then((r) => { loading = null; if (r.error) failure = r.error; return r; });
       const r = await Promise.race([loading, new Promise((ok) => setTimeout(() => ok({ wait: true }), 4000))]);
-      if (r.error) failed = r.error;
-      return failed ? { error: failed } : r.wait ? { wait: true } : { version, size: r.data.length, sha256: r.sha256 };
+      if (r.error) { heard = true; failure = ''; }
+      return heard ? { error: r.error } : r.wait ? { wait: true } : { version, size: r.data.length, sha256: r.sha256 };
     },
     chunk(at) { return loaded && Number.isInteger(at) && at >= 0 && at < loaded.data.length ? loaded.data.subarray(at, at + CHUNK) : null; }
   };

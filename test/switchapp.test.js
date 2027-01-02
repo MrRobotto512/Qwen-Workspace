@@ -43,3 +43,12 @@ test('what does not fit is not handed out', async () => {
   assert.match((await offer(github({}, Buffer.concat([nro.subarray(0, -1), Buffer.from('x')])))).error, /checksum/);
   assert.match((await offer({ fetcher: async () => { throw new Error('offline'); } })).error, /download failed/);
 });
+
+test('a download that fails while nobody asks is still told', async () => {
+  let fail;
+  const s = A.createStore({ dir: dir(), version: '0.83.0', fetcher: () => new Promise((_r, no) => { fail = no; }) });
+  assert.deepStrictEqual(await s.offer(), { wait: true });
+  fail(new Error('cable out'));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match((await s.offer()).error, /cable out/);
+});

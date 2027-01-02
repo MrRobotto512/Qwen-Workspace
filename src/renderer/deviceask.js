@@ -11,7 +11,7 @@ const WIDE = 90;
 let n = 0;
 const newId = () => `${Date.now().toString(36)}-${++n}`;
 // Without half or control characters; marks that reorder or hide text are made visible.
-const plain = (s) => String(s ?? '').toWellFormed().replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\0-\x09\x0b-\x1f\x7f]/g, '').replace(/[\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/g, '□');
+const plain = (s) => String(s ?? '').toWellFormed().replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\0-\x09\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\uffa0\ufeff]/g, '□');
 const linesOf = (t) => t.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / WIDE)), 0);
 const pretty = (args) => { try { return JSON.stringify(JSON.parse(args || '{}'), null, 1); } catch { return String(args || ''); } };
 
@@ -25,7 +25,8 @@ function describe(p, kind, diff) {
   const text = plain(o.kind === 'edit' ? String(diff(o.original || '', o.modified || '') || '').trim() : o.kind === 'mcp' || o.kind === 'browser' ? pretty(o.args) : String(o.command || ''));
   const title = plain(o.question || 'Allow this?');
   const risky = !!(o.dangerous || o.danger || o.psOffer || o.once);
-  const why = risky ? 'This could delete or overwrite something, or QWS can\'t tell what it does. Decide on the PC.' : text.length > LONG || linesOf(text) > LINES || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
+  const unseen = o.kind === 'edit' && !/^@@/m.test(text); // "too large for a preview", "no changes" (line ends)
+  const why = unseen ? 'This change can\'t be shown here. Decide on the PC.' : risky ? 'This could delete or overwrite something, or QWS can\'t tell what it does. Decide on the PC.' : text.length > LONG || linesOf(text) > LINES || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
   return { id: p.id, kind: 'approval', title: title.slice(0, 300).toWellFormed(), text: text.length > LONG ? `${text.slice(0, LONG).toWellFormed()}…` : text, ...(why ? { onPC: why } : {}) };
 }
 // Did the device show this very thing? What it had on screen comes back with the answer.
