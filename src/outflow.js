@@ -19,6 +19,8 @@ function outflow(send, { later = setTimeout } = {}) {
   const flush = () => {
     waiting = false;
     if (!held) return;
+    const keep = room();
+    if (held.length > keep) { skipped += held.length - keep; held = held.slice(-keep); }
     const t = (skipped ? `\n[... ${skipped.toLocaleString('en-US')} characters not shown ...]\n` : '') + held;
     sent += held.length;
     held = '';

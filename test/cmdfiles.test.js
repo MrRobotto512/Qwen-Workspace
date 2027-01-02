@@ -172,3 +172,19 @@ test('output is shown in full up to a limit; of a flood, the newest part', () =>
   o.flush();
   assert.strictEqual(sent.length, 3, 'nothing left');
 });
+
+test('no single piece of a flood is larger than what is shown', () => {
+  const { outflow, FREE, PER_SEND } = require('../src/outflow.js');
+  const sent = [];
+  let run;
+  const o = outflow((t) => sent.push(t), { later: (f) => { run = f; } });
+  o.add('x'.repeat(FREE + 190_000)); // one burst, less than twice the limit
+  run();
+  assert.ok(sent[0].length <= FREE + 60 && /190,000 characters not shown/.test(sent[0]), String(sent[0].length));
+  o.add('y'.repeat(PER_SEND * 1.5));
+  run();
+  assert.ok(sent[1].length <= PER_SEND + 60);
+  o.add('end');
+  run();
+  assert.strictEqual(sent[2], 'end');
+});
