@@ -88,7 +88,7 @@ const server = http.createServer((req, res) => {
       call = null;
     }
     if (mode === 'scene') {
-      const page = `<p>city</p><script>const o = { isMesh: true, name: 'road', material: { side: 0 }, geometry: { attributes: { position: { count: 3, array: [0, 0, 0] }, normal: { count: 3, array: [0, -1, 0, 0, -1, 0, 0, -1, 0] } } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1] } };for (const detail of [{ isScene: true, traverseVisible: (f) => f(o) }, { info: { render: { calls: 1, triangles: 1 } }, domElement: {} }]) __THREE_DEVTOOLS__.dispatchEvent(new CustomEvent('observe', { detail }));</script>`;
+      const page = `<p>city</p><script>const o = { isMesh: true, name: 'road', material: { side: 0 }, geometry: { attributes: { position: { count: 3, itemSize: 3, array: [0, 0, 0, 1, 0, 0, 0, 0, 1] }, normal: { count: 3, array: [0, -1, 0, 0, -1, 0, 0, -1, 0] } } }, matrixWorld: { elements: [1, 0, 0, 0, 0, 1] } };for (const detail of [{ isScene: true, traverseVisible: (f) => f(o) }, { info: { render: { calls: 1, triangles: 1 } }, domElement: {} }]) __THREE_DEVTOOLS__.dispatchEvent(new CustomEvent('observe', { detail }));</script>`;
       call = [['write_file', { path: 'city.html', content: page }], ['test_app', { command: 'city.html' }], null, null][seen.length - 1] || null;
     }
     if (mode === 'almost') {

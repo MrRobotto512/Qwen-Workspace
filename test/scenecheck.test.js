@@ -28,7 +28,7 @@ test('a scene in order gets one line, a page without three.js none', () => {
 test('parts without a material and a road that faces down', () => {
   const groups = Array.from({ length: 60 }, (_, i) => ({ start: i * 36, count: 36, materialIndex: i }));
   const tower = inst(3, 9, { name: 'glass-tower', material: [{}, {}, {}], geometry: geo(groups) });
-  const facing = (y, side = 0) => mesh({ name: `road${y}${side}`, material: { side }, geometry: { ...geo(), attributes: { ...geo().attributes, normal: { count: 3, array: [0, y, 0, 0, y, 0, 0, y, 0] } } } });
+  const facing = (y, side = 0) => mesh({ name: `road${y}${side}`, material: { side }, geometry: geo([], y < 0 ? [0, 0, 0, 1, 0, 0, 0, 0, 1] : [0, 0, 0, 0, 0, 1, 1, 0, 0]) });
   const r = S.report(S.inspect(page([{ isLight: true }, tower, facing(-1), facing(1), facing(-1, 2)])));
   assert.strictEqual(r.bad, 1, 'a ceiling faces down too: only said');
   assert.match(r.text, /1 mesh has groups that point to materials that do not exist \(glass-tower\), for example materialIndex 59 with 3 materials: those parts, up to 95%/);
@@ -72,4 +72,21 @@ test('16-bit colors, tinted copies and textured metal are no mistakes', () => {
   const tinted = Array.from({ length: 6 }, () => withColor(new Uint8Array(9).fill(255), { instanceColor: {} }));
   assert.ok(!/only white|metallic/.test(S.report(S.inspect(page([{ isLight: true }, ...dark, ...tinted]))).text));
   assert.match(S.report(S.inspect(page([{ isLight: true }, ...Array.from({ length: 6 }, () => withColor(new Uint16Array(9).fill(65000)))]))).text, /only white/);
+});
+
+test('a road whose corners run the wrong way, whatever its normals say', () => {
+  const road = (order) => mesh({ name: 'road', material: { side: 0 }, geometry: { ...geo(), index: { count: 3, array: order }, attributes: { position: { count: 3, itemSize: 3, array: [0, 0, 0, 1, 0, 0, 0, 0, 1] }, normal: { count: 3, array: [0, 1, 0, 0, 1, 0, 0, 1, 0] } } } });
+  assert.match(S.report(S.inspect(page([{ isLight: true }, road([0, 1, 2])]))).text, /1 mesh faces straight down \(road\)/);
+  assert.ok(!/straight down/.test(S.report(S.inspect(page([{ isLight: true }, road([0, 2, 1])]))).text));
+});
+
+test('more copies than there is room for, and a dark color that counts twice', () => {
+  const cars = mesh({ name: 'taxi', isInstancedMesh: true, count: 22, instanceMatrix: { count: 1 } });
+  const r = S.report(S.inspect(page([{ isLight: true }, cars])));
+  assert.match(r.text, /NEVER DRAWN[^]*more copies than it has room for \(taxi\): one has count 22 and room for 1/);
+  assert.strictEqual(r.bad, 1);
+  const tower = (m, v) => mesh({ name: 'tower', material: { vertexColors: true, color: { r: m, g: m, b: m } }, geometry: { ...geo(), attributes: { ...geo().attributes, color: { count: 3, itemSize: 3, array: Array(9).fill(v) } } } });
+  const of = (m, v) => S.report(S.inspect(page([{ isLight: true }, tower(m, v), tower(m, v), tower(m, v)]))).text;
+  assert.match(of(0.1, 0.1), /3 meshes are nearly black because a dark color counts twice \(tower/);
+  for (const [m, v] of [[1, 0.1], [0.1, 1], [0.6, 0.6], [1, 0.01]]) assert.ok(!/counts twice/.test(of(m, v)), `${m} ${v}`);
 });
