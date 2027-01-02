@@ -2034,6 +2034,7 @@ function monitorKey() {
 }
 // This PC's screen on a phone (screenshare.js).
 let screenStore = null;
+let filesStore = null;
 let screenSign = null;
 // True once the sign can be seen. One window, whose text changes; when it goes, the sharing goes too.
 async function showScreenSign(names) {
@@ -2100,7 +2101,7 @@ const shareDeps = {
   name: () => os.hostname(),
   privateKey: monitorKey,
   devices: shareDevices,
-  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, control: !!answer, screen: false, at: Date.now() }]), // the screen is never part of "everything"
+  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, control: !!answer, files: !!answer, screen: false, at: Date.now() }]), // the screen is never part of "everything"
   ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
   answer: (a) => askRenderer('deviceAnswer', a, 8000),
   get update() { return (switchApp ||= require('./switchapp').createStore({ dir: path.join(app.getPath('userData'), 'switch-app'), version: app.getVersion(), api: process.env.QWS_GITHUB_API || undefined })); },
@@ -2109,6 +2110,11 @@ const shareDeps = {
   control: (m) => askRenderer('deviceControl', m, 30_000),
   pcs: () => thePeers().briefs(),
   screen: (m, name) => theScreen().act(m, name),
+  files: (m) => (filesStore ||= require('./devicefiles').createFiles({
+    root: () => workspaceRoot || '', ignored: IGNORED_DIRS,
+    safe: (t) => { const R = require('./redact'); return R.redactText(t, R.createVault(), R.knownSecrets(loadSettings())).text; },
+    picture: (b) => { const img = require('electron').nativeImage.createFromBuffer(b); if (img.isEmpty()) return null; const { width, height } = img.getSize(), by = Math.min(1, 1920 / width, 1440 / height); return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(85); }
+  })).act(m, async (op, p) => { const r = await askRenderer('deviceChanges', { op, path: p }, 8000); return r.ok === false ? { error: r.error } : r; }),
   addresses: () => monitorShare.ownAddresses(os.networkInterfaces()),
   // The chat on screen, always without secrets, whatever the setting for models says.
   chat: async (full) => {
@@ -2131,9 +2137,9 @@ const shareDeps = {
     return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(82);
   }
 };
-ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky, control: !!d.control, screen: !!d.screen })) }));
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky, control: !!d.control, screen: !!d.screen, files: !!d.files })) }));
 ipcMain.handle('monitor:shareForget', (_e, id) => { screenStore?.stop(); return setShareDevices((l) => l.filter((d) => d.id !== id)); });
-ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky', 'control', 'screen'].includes(what)) { if (what === 'screen' && !on) screenStore?.stop(); setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) })));  } });
+ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky', 'control', 'screen', 'files'].includes(what)) { if (what === 'screen' && !on) screenStore?.stop(); setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) })));  } });
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

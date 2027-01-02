@@ -29,7 +29,7 @@ test('a device is allowed once by the user, with the same digits on both sides, 
   answer('look');
   await soon();
   assert.strictEqual((await d.say({ do: 'pair' })).state, 'allowed');
-  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false, mayChat: false, mayWrite: false, mayControl: false, mayScreen: false, at: { home: [], away: '' } });
+  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false, mayChat: false, mayWrite: false, mayControl: false, mayScreen: false, mayFiles: false, at: { home: [], away: '' } });
   assert.strictEqual((await d.say({ do: 'picture', name: 'a.png' })).toString(), 'JPEG');
   assert.ok((await d.say({ do: 'picture', name: '../x' })).error);
   assert.deepStrictEqual([await d.say({ do: 'update' }), (await d.say({ do: 'update', at: 0 })).toString(), (await d.say({ do: 'update', at: 9 })).error], [{ version: '9.9.9' }, 'NRO', 'begin the update anew']);
