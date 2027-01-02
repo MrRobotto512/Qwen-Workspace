@@ -6,6 +6,7 @@ import { electron } from './launch.mjs';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -64,6 +65,7 @@ const key = 'ab'.repeat(32);
 const ask = async (method, p) => { const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'X-QWS-Device': key } }); return [r.status, await r.json()]; };
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await f().catch(() => null); if (v) return v; await new Promise((r) => setTimeout(r, 250)); } return null; };
 let device;
+let twin;
 try {
   await win.waitForFunction(() => document.querySelector('#btn-settings')?.onclick && document.querySelector('#model-name')?.textContent, null, { timeout: 25_000 });
   await win.evaluate(async ({ b, dir }) => {
@@ -91,6 +93,12 @@ try {
   if ((await until(async () => (await ask('GET', '/monitor'))[0])) !== 200) fail('the device was forgotten with a saved page');
 
   // The app itself.
+  // A PC on cable and Wi-Fi answers from two addresses. It is one QWS: no choice to make.
+  const hello = await new Promise((r) => { const u = dgram.createSocket('udp4'); u.on('message', (m) => { u.close(); r(JSON.parse(m)); }); u.send('QWS-MONITOR?', PORT, '127.0.0.1'); setTimeout(() => r(null), 4000); });
+  if (!hello?.id || hello.qws !== 1 || hello.port !== PORT) fail(`the answer to a search: ${JSON.stringify(hello)}`);
+  twin = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  twin.on('message', (_m, from) => twin.send(JSON.stringify(hello), from.port, from.address));
+  await new Promise((r) => twin.bind(PORT, '127.0.0.2', r));
   const exe = path.resolve('switch/build/qws-monitor');
   if (fs.existsSync(exe)) {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-pad-'));
@@ -120,6 +128,7 @@ try {
 } finally {
   release();
   device?.kill();
+  twin?.close();
   await app.close().catch(() => {});
   server.close();
 }

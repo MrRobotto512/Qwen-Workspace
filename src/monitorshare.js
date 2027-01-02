@@ -11,6 +11,7 @@ const dgram = require('dgram');
 const crypto = require('crypto');
 
 const PORT = 8932;
+const SELF = crypto.randomBytes(8).toString('hex'); // a PC on cable and Wi-Fi answers from two addresses: this tells that it is one
 const ASK = 'QWS-MONITOR?';
 const KEY = /^[0-9a-f]{64}$/;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -86,7 +87,7 @@ function sync(settings, deps, { port = PORT, log = () => {} } = {}) {
   u.on('error', (e) => { log(`monitor sharing, finder: ${e.message}`); try { u.close(); } catch { /* closed */ } if (finder === u) finder = null; });
   u.on('message', (msg, from) => {
     if (msg.length > 64 || !msg.toString('latin1').startsWith(ASK) || !isNear(from.address)) return;
-    u.send(JSON.stringify({ qws: 1, name: deps.name(), port }), from.port, from.address, () => {});
+    u.send(JSON.stringify({ qws: 1, id: SELF, name: deps.name(), port }), from.port, from.address, () => {});
   });
   u.bind(port);
   finder = u;

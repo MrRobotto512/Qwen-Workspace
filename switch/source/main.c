@@ -31,7 +31,7 @@
 #define MAX_PC 6
 #define BODY_MAX (256 * 1024)
 
-typedef struct { char name[48]; char ip[24]; int port; } Pc;
+typedef struct { char name[48]; char ip[24]; char id[24]; int port; } Pc; // id: one QWS, whichever address it answers from
 typedef enum { FINDING, CHOOSING, PAIRING, REFUSED, LIVE, LOST } Screen;
 
 // Shared between the network thread and the screen, under `lock`.
@@ -148,15 +148,16 @@ static void show(Screen s, const char *fmt, ...) {
   SDL_UnlockMutex(lock);
   va_end(a);
 }
-static void addPc(const char *name, const char *ip, int port) {
+static void addPc(const char *name, const char *ip, int port, const char *id) {
   SDL_LockMutex(lock);
   int i = 0;
-  while (i < S.npcs && strcmp(S.pcs[i].ip, ip)) i++;
-  if (i < MAX_PC) {
+  while (i < S.npcs && strcmp(S.pcs[i].ip, ip) && !(id[0] && !strcmp(S.pcs[i].id, id))) i++;
+  if (i == S.npcs && i < MAX_PC) {
     snprintf(S.pcs[i].name, sizeof S.pcs[i].name, "%s", name);
     snprintf(S.pcs[i].ip, sizeof S.pcs[i].ip, "%s", ip);
+    snprintf(S.pcs[i].id, sizeof S.pcs[i].id, "%s", id);
     S.pcs[i].port = port;
-    if (i == S.npcs) S.npcs++;
+    S.npcs++;
     S.dirty = true;
   }
   SDL_UnlockMutex(lock);
@@ -177,8 +178,10 @@ static void search(int ms) {
     sendto(fd, ask, strlen(ask), 0, (struct sockaddr *)&to, sizeof to);
   }
 #else
-  to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  sendto(fd, ask, strlen(ask), 0, (struct sockaddr *)&to, sizeof to);
+  for (int i = 0; i < 2; i++) { // for the test: this PC, at two of its addresses
+    to.sin_addr.s_addr = htonl(INADDR_LOOPBACK + i);
+    sendto(fd, ask, strlen(ask), 0, (struct sockaddr *)&to, sizeof to);
+  }
 #endif
   Uint32 begin = SDL_GetTicks();
   while ((int)(SDL_GetTicks() - begin) < ms) {
@@ -191,9 +194,10 @@ static void search(int ms) {
     buf[n] = 0;
     json_t *j = json_loads(buf, 0, NULL);
     const char *name = json_string_value(json_object_get(j, "name"));
+    const char *id = json_string_value(json_object_get(j, "id"));
     int port = (int)json_integer_value(json_object_get(j, "port"));
     char ipText[24];
-    if (json_integer_value(json_object_get(j, "qws")) == 1 && name && port > 0 && port < 65536 && inet_ntop(AF_INET, &from.sin_addr, ipText, sizeof ipText)) addPc(name, ipText, port);
+    if (json_integer_value(json_object_get(j, "qws")) == 1 && name && port > 0 && port < 65536 && inet_ntop(AF_INET, &from.sin_addr, ipText, sizeof ipText)) addPc(name, ipText, port, id ? id : "");
     json_decref(j);
   }
   close(fd);
