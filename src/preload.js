@@ -28,8 +28,11 @@ contextBridge.exposeInMainWorld('api', {
   restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),
   backgroundList: () => ipcRenderer.invoke('cmd:background'),
   installsHave: (target) => ipcRenderer.invoke('installs:have', target),
-  installsOpen: (target) => ipcRenderer.invoke('installs:open', target),
+  installsPrepare: (target) => ipcRenderer.invoke('installs:prepare', target),
+  installsOpen: (file) => ipcRenderer.invoke('installs:open', file),
+  installsDrop: (file) => ipcRenderer.invoke('installs:drop', file),
   installsStop: () => ipcRenderer.invoke('installs:stop'),
+  stopBackgroundOf: (owner) => ipcRenderer.invoke('cmd:stopBackgroundOf', owner),
   stopBackground: (id) => ipcRenderer.invoke('cmd:stopBackground', id),
   onCommandDone: (fn) => ipcRenderer.on('cmd:done', (_e, job) => fn(job)),
   onBackground: (fn) => {

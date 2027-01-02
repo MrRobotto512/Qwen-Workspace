@@ -8,38 +8,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
 
 const UNINSTALL = ['HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall', 'HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall'];
 const PATHS = ['HKCU\\Environment', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment'];
 
-// ---------- is this command an installer? ----------
-const NOT_ONE = /^(?:cmd|powershell|pwsh|robocopy|xcopy|reg|where|findstr|taskkill|tasklist|msbuild|cl|link|dotnet|node|npm|npx|python\d*|py|pip\d*|git|docker|gh|curl|winget|choco|scoop|cargo|rustup|go|java|7z\w*|tar)$/i;
-const SILENT = /(?:^|\s)(?:\/s|\/silent|\/verysilent|\/quiet|\/q[nb]?|-s|-q|--?silent|--?quiet|--unattended|--mode\s+unattended)(?=\s|$)/i;
-// The program a part of a command starts, and its arguments: `start /wait "" "a b.exe" /S` too.
-function program(part) {
-  let t = part.trim().replace(/^call\s+/i, '');
-  if (/^start\s/i.test(t)) t = t.replace(/^start\s+/i, '').replace(/^""\s*|^"[^"]*"\s+(?=["/\w%])/, '').replace(/^(?:\/\w+\s+)*/, '').replace(/^""\s*/, '').replace(/^(?:\/\w+\s+)*/, '');
-  const m = /^(?:"([^"]+)"|(\S+))\s*([^]*)$/.exec(t);
-  return m ? { file: m[1] || m[2], args: m[3] } : null;
-}
-// The file of the installer a command runs, or '' when it runs none.
-function installerIn(command) {
-  for (const part of String(command || '').split(/&&|\|\||[&|\n]/)) {
-    const p = program(part);
-    if (!p) continue;
-    const base = p.file.split(/[\\/]/).pop(), name = base.replace(/\.(?:exe|msi)$/i, '');
-    if (/^msiexec$/i.test(name)) {
-      const m = /(?:^|\s)[/-](?:i|package)\s*(?:"([^"]+)"|(\S+))/i.exec(p.args);
-      if (m) return m[1] || m[2];
-      continue;
-    }
-    if (/uninst/i.test(name) || /(?:^|\s)[/-]{1,2}uninstall\b/i.test(p.args) || NOT_ONE.test(name)) continue;
-    if (/\.msi$/i.test(base)) return p.file;
-    if (/\.exe$/i.test(base) && (/setup|install|updater/i.test(name) || SILENT.test(p.args))) return p.file;
-  }
-  return '';
-}
+const { installerIn } = require('./renderer/installhelp.js');
 
 // ---------- names ----------
 const words = (s) => String(s || '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
@@ -49,6 +24,8 @@ function startsWith(name, key) {
   for (const w of words(name)) { s += w; if (s === key) return true; if (s.length > key.length) return false; }
   return false;
 }
+// "Python Launcher" is not Python, "Java Auto Updater" not Java: helpers, unless they are asked for.
+const HELPER = /\b(?:launcher|updater|update|add-?in|plug-?in|helper|hub|bridge|redistributable)\b/i;
 // What a winget id or a plain name may be called once it is installed: "Python.Python.3.11" → "python311".
 function keysOf(target) {
   const t = String(target || '').trim(), dots = t.split('.');
@@ -90,6 +67,7 @@ function describe(a) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const MINUTES = 30;
+const MAX_GET = 6 * 1024 ** 3;
 
 // `env`: the environment commands get; `dir`: where downloads are kept; the rest for tests.
 function createInstalls({ env = () => process.env, dir, platform = process.platform, fetcher = fetch, run = null, pause = 3000 }) {
@@ -135,7 +113,7 @@ function createInstalls({ env = () => process.env, dir, platform = process.platf
   // What the PC already has of `target` (an id, a name, a file or an address).
   async function have(target) {
     const keys = keysOf(target), [now, docker] = await Promise.all([look(), images()]);
-    const programs = now ? [...now.programs.values()].filter((p) => keys.some((k) => startsWith(p.name, k))) : [];
+    const programs = now ? [...now.programs.values()].filter((p) => keys.some((k) => startsWith(p.name, k)) && (!HELPER.test(p.name) || HELPER.test(target))) : [];
     return { programs: programs.slice(0, 5), images: imagesLike(docker, target).slice(0, 5), docker: docker.length > 0 };
   }
 
@@ -156,39 +134,72 @@ function createInstalls({ env = () => process.env, dir, platform = process.platf
     const name = [named, decodeURIComponent(new URL(r.url || u.href).pathname), decodeURIComponent(u.pathname)].map((n) => String(n || '').split(/[\\/]/).pop().replace(/[^\w.() -]/g, '_')).find((n) => /\.(?:exe|msi)$/i.test(n));
     if (!name) throw new Error('That address is not an .exe or .msi file. Give the address of the installer itself, not of its page.');
     await fs.promises.mkdir(dir, { recursive: true });
-    const file = path.join(dir, name);
-    const h = await fs.promises.open(file, 'w');
-    try { for await (const part of r.body) await h.write(Buffer.from(part)); } finally { await h.close(); }
+    // A folder of its own: two of one name do not meet, and no other file is beside it (a .dll it would load).
+    const own = await fs.promises.mkdtemp(path.join(dir, 'get-')), file = path.join(own, name);
+    const h = await fs.promises.open(file, 'wx');
+    let size = 0;
+    try {
+      for await (const part of r.body) {
+        size += part.length;
+        if (size > MAX_GET) throw new Error('The download is larger than 6 GB.');
+        await h.write(Buffer.from(part));
+      }
+    } catch (e) { await h.close(); await fs.promises.rm(own, { recursive: true, force: true }).catch(() => {}); throw e; }
+    await h.close();
     // Windows is told where it came from, so its own check (SmartScreen) looks at it too.
     if (platform === 'win32') await fs.promises.writeFile(`${file}:Zone.Identifier`, `[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=${u.href}\r\n`).catch(() => {});
-    return file;
+    return { file, from: new URL(r.url || u.href).host };
   }
   const OPEN = "$ErrorActionPreference='Stop'; $f=$env:QWS_INSTALLER; try { if ($f -like '*.msi') { $p=Start-Process msiexec.exe -ArgumentList '/i',('\"'+$f+'\"') -PassThru -Wait } else { $p=Start-Process -FilePath $f -WorkingDirectory (Split-Path -LiteralPath $f) -PassThru -Wait }; 'CODE '+$p.ExitCode } catch { 'ERR '+$_.Exception.Message }";
-  // Opens it with its window, waits until it is closed, and says what it left: { code, added } or
-  // { error } | { declined } | { open: true } (after half an hour) | { stopped }.
-  async function open(target, cwd) {
+  const hash = (file) => new Promise((ok, no) => { const h = crypto.createHash('sha256'); fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', no).on('end', () => ok(h.digest('hex'))); });
+  const mine = (file) => { const rel = path.relative(dir, file); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
+  let ready = null; // the one file that may be opened next: what the card shows
+  // Before the question: what exactly would be opened. { file, name, size, from } or { error } | { stopped }.
+  async function prepare(target, cwd) {
     if (platform !== 'win32') return { error: 'Installers are opened on Windows only.' };
     if (stop) return { error: 'Another installer is open already.' };
     const ctl = new AbortController();
+    stop = () => ctl.abort();
+    try {
+      const got = /^https?:/i.test(target) ? await download(target, ctl.signal) : { file: local(target, cwd), from: '' };
+      if (!/\.(?:exe|msi)$/i.test(got.file)) return { error: 'An installer is an .exe or .msi file.' };
+      if (/^[\\/]{2}/.test(got.file)) return { error: 'An installer on another computer is not opened. Copy it to this PC first.' };
+      const st = await fs.promises.stat(got.file).catch(() => null);
+      if (!st?.isFile()) return { error: `There is no file ${got.file}.` };
+      if (ctl.signal.aborted) return { stopped: true };
+      ready = { file: got.file, name: path.basename(got.file), size: st.size, from: got.from, sha256: await hash(got.file) };
+      return { ...ready };
+    } catch (e) { return ctl.signal.aborted ? { stopped: true } : { error: e.message }; } finally { stop = null; }
+  }
+  // Not wanted, or used: a download does not stay.
+  async function drop(file) {
+    if (ready?.file === file) ready = null;
+    if (mine(file)) await fs.promises.rm(path.dirname(file), { recursive: true, force: true }).catch(() => {});
+  }
+  // Opens what prepare() showed, unless it is another file by now. Waits until its window is closed,
+  // and says what it left: { code, added } or { error } | { declined } | { open: true } (after half an hour) | { stopped }.
+  async function open(file) {
+    const it = ready;
+    ready = null;
+    if (!it || it.file !== file) return { error: 'This installer was not shown to the user.' };
+    if (stop) return { error: 'Another installer is open already.' };
     let half = null;
-    const stopped = new Promise((r) => { stop = () => { ctl.abort(); r({ stopped: true }); }; });
+    const stopped = new Promise((r) => { stop = () => r({ stopped: true }); });
     try {
       const go = async () => {
-        let file;
-        try { file = /^https?:/i.test(target) ? await download(target, ctl.signal) : local(target, cwd); } catch (e) { return { error: e.message }; }
-        if (!/\.(?:exe|msi)$/i.test(file)) return { error: 'An installer is an .exe or .msi file.' };
-        if (!fs.existsSync(file)) return { error: `There is no file ${file}.` };
         const before = await look();
-        if (ctl.signal.aborted) return { stopped: true };
+        if (await hash(file).catch(() => '') !== it.sha256) return { error: 'The file changed after the user saw it, so it was not opened.' };
         const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', OPEN], { ms: 0, extra: { QWS_INSTALLER: file } });
         const err = /^ERR (.*)$/m.exec(r.out)?.[1]?.trim(), code = Number(/^CODE (-?\d+)/m.exec(r.out)?.[1]);
-        if (err) return /cancell?ed by the user/i.test(err) ? { declined: true, file } : { error: err, file };
-        return { file, code: Number.isFinite(code) ? code : null, added: await compare(before) };
+        if (err) return /cancell?ed by the user/i.test(err) ? { declined: true } : { error: err };
+        const added = await compare(before);
+        await drop(file);
+        return { code: Number.isFinite(code) ? code : null, added };
       };
       return await Promise.race([go(), stopped, new Promise((r) => { half = setTimeout(() => r({ open: true }), MINUTES * 60_000); })]);
     } finally { stop = null; clearTimeout(half); }
   }
-  return { look, compare, have, open, images, stop: () => stop?.() };
+  return { look, compare, have, prepare, open, drop, images, stop: () => stop?.() };
 }
 
 module.exports = { createInstalls, installerIn, imagesLike, keysOf, startsWith, parseUninstall, pathOf, added, describe, MINUTES };

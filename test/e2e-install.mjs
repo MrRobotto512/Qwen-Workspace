@@ -28,11 +28,17 @@ esac
 echo "Successfully installed"
 `, { mode: 0o755 });
 fs.writeFileSync(path.join(bin, 'docker'), '#!/bin/sh\necho "devkitpro/devkita64:latest"\n', { mode: 0o755 });
+// The PC's list of programs grows when the installer is "clicked through".
+const list = path.join(bin, 'programs.txt');
+fs.writeFileSync(list, 'HKEY_X\\a\n    DisplayName    REG_SZ    Old\n');
+fs.writeFileSync(path.join(bin, 'reg'), `#!/bin/sh\ncat "${list}"\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(bin, 'powershell'), `#!/bin/sh\necho "opened $QWS_INSTALLER" >> "${log}"\nprintf 'HKEY_X\\\\b\\n    DisplayName    REG_SZ    Tool\\n    DisplayVersion    REG_SZ    2.0\\n' >> "${list}"\necho "CODE 0"\n`, { mode: 0o755 });
+fs.writeFileSync(path.join(ws, 'tool-setup.exe'), 'MZ');
 const SCRIPTS = {
   'get devkitPro': [['install_app', { name: 'devkitPro' }], ['install_app', { name: 'devkitPro', installer: 'https://x.example/devkitProUpdater.exe' }]],
   'get Blender': [['install_app', { id: 'BlenderFoundation.Blender' }]],
-  'get a tool': [['install_app', { name: 'Tool', installer: 'https://x.example/tool-setup.exe' }]],
-  'get a tool again': [['install_app', { name: 'Tool', installer: 'https://x.example/tool-setup.exe' }]]
+  'get a tool': [['install_app', { name: 'Tool', installer: 'tool-setup.exe' }]],
+  'get a tool again': [['install_app', { name: 'Tool', installer: 'tool-setup.exe' }]]
 };
 let results = [];
 const server = http.createServer((req, res) => {
@@ -56,7 +62,7 @@ const server = http.createServer((req, res) => {
 });
 let current = '';
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', PATH: `${bin}:${process.env.PATH}` } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_TEST_PLATFORM: 'win32', PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(String(e)));
@@ -98,7 +104,7 @@ try {
 
   await ask('get a tool');
   let card = await outcome();
-  if (!card || !/Open this installer on the PC/.test(card.text) || card.buttons.some((b) => /^Always|don't ask/i.test(b))) fail(`the card: ${JSON.stringify(card)}`);
+  if (!card || !/Open this installer on the PC/.test(card.text) || !(await win.evaluate((f) => document.querySelector('#messages .q + .cmd').textContent.includes(f), path.join(ws, 'tool-setup.exe'))) || card.buttons.some((b) => /^Always|don't ask/i.test(b))) fail(`the card: ${JSON.stringify(card)}`);
   if (process.env.SHOT) await win.screenshot({ path: process.env.SHOT });
   await click('Reject');
   await finished();
@@ -109,7 +115,8 @@ try {
   if (!card) fail('the second time it did not ask');
   await click('Run');
   await finished();
-  if (!/Installers are opened on Windows only/.test(results[0] || '') && process.platform !== 'win32') fail(`a yes: ${results[0]}`);
+if (!/The installer finished\. New programs: Tool 2\.0/.test(results[0] || '')) fail(`a yes: ${results[0]}`);
+  if (fs.readFileSync(log, 'utf8').match(/^opened .*tool-setup\.exe$/gm)?.length !== 1) fail('opened more or less than once');
 } catch (e) {
   console.error(current, JSON.stringify(results).slice(0, 900), await win.evaluate(() => document.querySelector("#messages").innerText.slice(-900)));
   fail(String(e).split('\n').slice(0, 3).join(' '));

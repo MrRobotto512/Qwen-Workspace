@@ -26,10 +26,12 @@ function note(watch, url, message) {
   ((watch.missing ||= {})[p.path] ||= []).push(p.query);
 }
 // Why this address is not asked for again, or ''. Another query of the same path may be another
-// page (view.php?id=2), so the second one still runs; the same one, or a third, does not.
+// page (view.php?id=2), so a few of them still run.
 function refusal(watch, url) {
   const p = parts(url), had = p && watch.missing?.[p.path];
-  if (!had || (had.length < 2 && !had.includes(p.query))) return '';
+  // A file has no pages; view.php?id=7 may be there although two others are not.
+  const enough = had && (had.includes('') || (/\.(?:h|hpp|c|cc|cpp|md|txt|json|ya?ml|toml|js|ts|py|rs|go|sh|xml|css|patch|lock)$/i.test(p.path) ? had.length >= 2 : had.length >= 5));
+  if (!had || (!enough && !had.includes(p.query))) return '';
   return `Not fetched: ${p.path} does not exist (404). An offset, "?x=1" or another spelling of it does not change that. ${next(p)}`;
 }
 function next(p) {

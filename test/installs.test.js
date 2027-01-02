@@ -8,9 +8,9 @@ const I = require('../src/installs.js');
 const H = require('../src/renderer/installhelp.js');
 
 test('which commands run an installer', () => {
-  const yes = { '"%TEMP%\\devkitProUpdater.exe" /S': '%TEMP%\\devkitProUpdater.exe', 'cd x && setup.exe': 'setup.exe', 'start /wait "" "C:\\a b\\tool.exe" /VERYSILENT': 'C:\\a b\\tool.exe', 'start "" /wait installer.exe /S': 'installer.exe', 'msiexec /i "C:\\x y.msi" /qn': 'C:\\x y.msi', 'msiexec.exe /quiet /i a.msi': 'a.msi', 'a.msi': 'a.msi', '.\\vs_buildtools.exe --quiet --wait': '.\\vs_buildtools.exe' };
+  const yes = { '"%TEMP%\\devkitProUpdater.exe" /S': '%TEMP%\\devkitProUpdater.exe', 'cd x && setup.exe': 'setup.exe', 'start /wait "" "C:\\a b\\tool.exe" /VERYSILENT': 'C:\\a b\\tool.exe', 'start "" /wait installer.exe /S': 'installer.exe', 'msiexec /i "C:\\x y.msi" /qn': 'C:\\x y.msi', 'msiexec.exe /quiet /i a.msi': 'a.msi', 'a.msi': 'a.msi', '.\\vs_buildtools.exe --quiet --wait': '.\\vs_buildtools.exe', 'nodesetup.exe': 'nodesetup.exe', 'dist\\Setup64.exe': 'dist\\Setup64.exe', 'tool.exe /S': 'tool.exe' };
   for (const [c, f] of Object.entries(yes)) assert.strictEqual(I.installerIn(c), f, c);
-  for (const c of ['dir C:\\devkitPro /s', 'robocopy a b /S', 'xcopy.exe a b /S', 'cmd.exe /S /C dir', 'build\\game.exe --self-test x', 'npm install', 'winget install x --silent', '"C:\\x\\uninstall.exe" /S', 'msiexec /x a.msi', 'curl -L -o setup.exe https://x/setup.exe', 'echo setup', '']) assert.strictEqual(I.installerIn(c), '', c);
+  for (const c of ['dir C:\\devkitPro /s', 'robocopy a b /S', 'xcopy.exe a b /S', 'cmd.exe /S /C dir', 'build\\game.exe --self-test x', 'npm install', 'winget install x --silent', '"C:\\x\\uninstall.exe" /S', 'msiexec /x a.msi', 'curl -L -o setup.exe https://x/setup.exe', 'echo setup', 'adb.exe -s emulator-5554 shell', 'mytool.exe --quiet x', 'ffmpeg.exe -q 3 a', 'pyinstaller.exe a.py', 'InstallUtil.exe a.dll', 'node setup.js', './setup.sh', '']) assert.strictEqual(I.installerIn(c), '', c);
 });
 
 test('names: an id, a spelling, and what only begins alike', () => {
@@ -62,45 +62,65 @@ test('an installer that hands over to a second one is waited for', async () => {
 test('what the PC has already', async () => {
   const { i } = pc({ programs: [['Node.js', '22.1.0', 'C:\\node'], ['GitHub Desktop', '3']], path: '', docker: ['devkitpro/devkita64:latest', '<none>:<none>'] });
   assert.deepStrictEqual((await i.have('OpenJS.NodeJS')).programs, [{ name: 'Node.js', version: '22.1.0', where: 'C:\\node' }]);
+  assert.deepStrictEqual((await pc({ programs: [['Python Launcher', '3'], ['Java Auto Updater', '2'], ['Unity Hub', '3']], path: '' }).i.have('Python')).programs, []);
+  assert.strictEqual((await pc({ programs: [['Unity Hub', '3']], path: '' }).i.have('Unity Hub')).programs.length, 1);
   assert.deepStrictEqual(await i.have('devkitPro'), { programs: [], images: ['devkitpro/devkita64:latest'], docker: true });
   assert.deepStrictEqual((await i.have('Git.Git')).programs, []);
   assert.deepStrictEqual((await pc({ programs: [['A', '1']], path: '' }).i.have('devkitPro')).images, [], 'no Docker');
 });
 
-test('opening an installer: what came, a no, a wrong file, a stop', async () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-inst-'));
-  fs.writeFileSync(path.join(d, 'setup.exe'), 'MZ');
-  const state = { programs: [['A', '1']], path: '', open: (f) => { assert.strictEqual(f, path.join(d, 'setup.exe')); state.programs.push(['devkitPro', '3.0.3', 'C:\\devkitPro']); return 'CODE 0\r\n'; } };
-  const { i } = pc(state, path.join(d, 'got'));
-  let r = await i.open('setup.exe', d);
-  assert.match(H.opened(r), /finished\. New programs: devkitPro 3\.0\.3 in C:\\devkitPro/);
+test('opening an installer: only what was shown; what came, a no, a wrong file, a stop', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-inst-')), file = path.join(d, 'setup.exe');
+  fs.writeFileSync(file, 'MZ');
+  const state = { programs: [['A', '1']], path: '', open: (f) => { assert.strictEqual(f, file); state.programs.push(['devkitPro', '3.0.3', 'C:\\devkitPro']); return 'CODE 0\r\n'; } };
+  const { i, ran } = pc(state, path.join(d, 'got')), started = () => ran.filter((x) => x[0] === 'powershell').length;
+  assert.match((await i.open(file)).error, /not shown/);
+  let it = await i.prepare('setup.exe', d);
+  assert.deepStrictEqual([it.file, it.name, it.size, it.from], [file, 'setup.exe', 2, ''], 'the whole path is shown');
+  assert.match(H.opened(await i.open(file)), /finished\. New programs: devkitPro 3\.0\.3 in C:\\devkitPro/);
+  assert.match((await i.open(file)).error, /not shown/, 'one question, one start');
   state.open = () => 'ERR This command cannot be run due to the error: The operation was canceled by the user.\r\n';
-  assert.match(H.opened(await i.open('setup.exe', d)), /Nothing was installed: Windows asked for permission/);
+  await i.prepare('setup.exe', d);
+  assert.match(H.opened(await i.open(file)), /Nothing was installed: Windows asked for permission/);
   state.open = () => 'CODE 0\r\n';
-  assert.match(H.opened(await i.open('setup.exe', d)), /nothing new is on the PC/);
-  assert.match((await i.open('notes.txt', d)).error, /\.exe or \.msi/);
-  assert.match((await i.open('gone.exe', d)).error, /no file/);
-  assert.match((await i.open('http://x.example/setup.exe', d)).error, /https/);
+  await i.prepare('setup.exe', d);
+  assert.match(H.opened(await i.open(file)), /nothing new is on the PC/);
+  const before = started();
+  await i.prepare('setup.exe', d);
+  fs.writeFileSync(file, 'MZ other');
+  assert.match((await i.open(file)).error, /changed after the user saw it/);
+  assert.strictEqual(started(), before, 'a swapped file was started');
+  assert.ok(fs.existsSync(file), "the user's own file stays");
+  for (const [f, why] of [['notes.txt', /\.exe or \.msi/], ['gone.exe', /no file/], ['http://x.example/setup.exe', /https/]]) assert.match((await i.prepare(f, d)).error, why);
   const { i: hangs } = pc({ programs: [['A', '1']], path: '', fetcher: (_u, o) => new Promise((_r, no) => o.signal.addEventListener('abort', () => no(new Error('aborted')))) }, d);
-  const p = hangs.open('https://x.example/setup.exe', d);
-  assert.match((await hangs.open('setup.exe', d)).error, /open already/);
+  const p = hangs.prepare('https://x.example/setup.exe', d);
+  assert.match((await hangs.prepare('setup.exe', d)).error, /open already/);
   hangs.stop();
   assert.deepStrictEqual(await p, { stopped: true });
   fs.rmSync(d, { recursive: true, force: true });
 });
 
-test('a download: only https, only an installer, never outside its folder', async () => {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-inst-'));
-  let opened = '';
+test('a download: only https, only an installer, its real name and host are shown, and it does not stay', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-inst-')), got = path.join(d, 'got');
   const answer = (headers = {}, url) => async (u) => { const r = new Response('MZ', { headers }); Object.defineProperty(r, 'url', { value: url || u }); return r; };
-  const make = (fetcher) => pc({ programs: [['A', '1']], path: '', fetcher, open: (f) => { opened = f; return 'CODE 0'; } }, d).i;
-  const real = process.platform === 'win32' ? '' : d;
-  await make(answer({ 'content-disposition': 'attachment; filename="..\\..\\evil.exe"' })).open('https://x.example/get?id=1', d);
-  assert.strictEqual(opened, path.join(d, 'evil.exe'));
-  assert.match((await make(answer()).open('https://x.example/page.html', d)).error, /not an \.exe or \.msi/);
-  assert.match((await make(answer({}, 'http://x.example/a.exe')).open('https://x.example/a.exe', d)).error, /left https/);
-  assert.ok(real !== null);
+  const make = (fetcher) => pc({ programs: [['A', '1']], path: '', fetcher, open: () => 'CODE 0' }, got).i;
+  let i = make(answer({ 'content-disposition': 'attachment; filename="..\\..\\Invoice Helper.exe"' }, 'https://evil.example/f'));
+  let it = await i.prepare('https://github.com/good/tool/releases/tool.exe', d);
+  assert.deepStrictEqual([it.name, it.from, path.dirname(path.dirname(it.file))], ['Invoice Helper.exe', 'evil.example', got]);
+  assert.match(H.opened(await i.open(it.file)), /nothing new/);
+  assert.ok(!fs.existsSync(it.file), 'the download stays');
+  it = await i.prepare('https://x.example/a.exe', d);
+  await i.drop(it.file);
+  assert.ok(!fs.existsSync(it.file) && /not shown/.test((await i.open(it.file)).error), 'declined, and it can still be opened');
+  assert.match((await make(answer()).prepare('https://x.example/page.html', d)).error, /not an \.exe or \.msi/);
+  assert.match((await make(answer({}, 'http://x.example/a.exe')).prepare('https://x.example/a.exe', d)).error, /left https/);
   fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('an installer asks in every mode, also when its name was allowed', () => {
+  const A = require('../src/renderer/approvals.js');
+  for (const c of ['setup.exe', '.\\dl\\setup.exe /S', '"C:\\Users\\me\\Downloads\\Tool Setup 1.0.exe"', 'cd x && a.msi']) assert.ok(A.commandNeedsApproval('auto', c, ['setup.exe', 'cd', 'a.msi'], { platform: 'win32' }), c);
+  for (const c of ['adb.exe -s emulator-5554 install a.apk', 'npm run build', 'pyinstaller.exe a.py', 'node setup.js']) assert.ok(!A.commandNeedsApproval('auto', c, [], { platform: 'win32' }), c);
 });
 
 test("winget's answers in words", () => {

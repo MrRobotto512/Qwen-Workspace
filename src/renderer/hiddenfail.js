@@ -6,12 +6,27 @@
 
 (() => {
 const PIPE = /\|\s*(?:tail|head|findstr|grep|egrep|more|less|tee|sort|uniq|cut|awk|sed|cat|Select-Object|Select-String|select|sls|Out-String)\b/i;
-const BUILDS = /\b(?:make|cmake|ninja|meson|gcc|g\+\+|cc|clang(?:\+\+)?|ld|cargo|rustc|go|npm|npx|yarn|pnpm|node|tsc|python3?|py|pytest|gradlew?|mvn|dotnet|msbuild|javac|docker\s+build)\b/i;
-const FAILED = /^(?:.*\bmake(?:\[\d+\])?: \*\*\* |collect2: error|ninja: build stopped|npm ERR! |npm error |error: could not compile|BUILD FAILED|FAILURE: Build failed|Build FAILED|Traceback \(most recent call last\)|\S[^\n]*?:\d+(?::\d+)?: (?:fatal )?error: |\S[^\n]*\(\d+(?:,\d+)?\): (?:fatal )?error |ERROR: failed to (?:solve|build)|CMake Error|=+ .*\b\d+ failed\b.* =+)/m;
+const TOOLS = '(?:make|cmake|ninja|meson|gcc|g\\+\\+|cc|clang(?:\\+\\+)?|ld|cargo|rustc|go|npm|npx|yarn|pnpm|node|tsc|python3?|py|pytest|gradlew?|mvn|dotnet|msbuild|javac)';
+const STARTS = new RegExp(`^(?:[\\w./\\\\:~-]*[\\\\/])?${TOOLS}(?:\\.exe|\\.bat|\\.cmd)?(?=\\s|$)`, 'i');
+const INSIDE = new RegExp(`\\s${TOOLS}(?=\\s|$)`, 'i'); // docker run … make
+// Does a part of it (before its last pipe) start a build tool? "type make.log" does not.
+function builds(command) {
+  const t = String(command || '').replace(/\d?>&\d/g, ' '), at = t.search(PIPE);
+  if (at < 0) return false;
+  const first = t.slice(0, t.lastIndexOf('|')), of = (re) => first.split(re).map((x) => x.trim().replace(/^(?:time|sudo|call|env|[A-Z_]+=\S*)\s+/i, ''));
+  const inner = /(?:\s-l?c|\s\/c)\s+["']?([^]*)/i.exec(first)?.[1].split(/&&|\|\||[;&|\n]/).map((x) => x.trim()) || []; // bash -lc "make"
+  const parts = of(/&&|\|\||[;&|\n]/);
+  return [...parts, ...inner].some((x) => STARTS.test(x) || /^docker(?:\.exe)?\s+build\b/i.test(x))
+    || parts.some((x) => /^docker(?:\.exe)?\s+(?:run|exec|compose)\b/i.test(x) && INSIDE.test(x));
+}
+const FAILED = /^(?:.*\bmake(?:\[\d+\])?: \*\*\* |collect2: error|ninja: build stopped|npm ERR! |npm error |error: could not compile|BUILD FAILED|FAILURE: Build failed|Build FAILED|\S[^\n]*?:\d+(?::\d+)?: (?:fatal )?error: |\S[^\n]*\(\d+(?:,\d+)?\): (?:fatal )?error |ERROR: failed to (?:solve|build)|CMake Error|=+ .*\b\d+ failed\b.* =+)/m;
+// A Python program that ended with an exception: it is the last thing it says.
+const CRASHED = /^Traceback \(most recent call last\):[^]*\n(\w[\w.]*(?:Error|Exception|Exit|Interrupt)\b[^\n]*)(?![^])/m;
 // The line that shows that a command which ended with 0 has failed, or ''.
 function failure(command, code, output) {
-  if (code !== 0 || !PIPE.test(command) || !BUILDS.test(command)) return '';
-  return FAILED.exec(String(output || ''))?.[0].trim().slice(0, 160) || '';
+  if (code !== 0 || !builds(command)) return '';
+  const t = String(output || '').trimEnd();
+  return (FAILED.exec(t)?.[0] || CRASHED.exec(t)?.[1] || '').trim().slice(0, 160);
 }
 const note = (command, line) => `[QWS: this FAILED, although the exit code is 0: that is the exit code of the last part after "|" (${PIPE.exec(command)[0].replace(/^\|\s*/, '')}), not of the build. The output shows: ${line}]`;
 // "undefined reference": the symbols, and where they usually are.

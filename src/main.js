@@ -523,6 +523,7 @@ function posixGroupAlive(pgid) {
 }
 
 ipcMain.handle('cmd:background', () => backgroundList());
+ipcMain.handle('cmd:stopBackgroundOf', (_e, owner) => stopBackground((b) => !!owner && b.owner === owner));
 ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == null || b.id === id));
 
 // A command of the agent: the project's text files before and after it (cmdfiles.js).
@@ -537,9 +538,11 @@ const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWo
 // Programs that get installed: what is there before and after (installs.js).
 const Installs = require('./installs.js');
 let installsStore = null;
-const installs = () => (installsStore ||= Installs.createInstalls({ env: commandEnv, dir: path.join(app.getPath('userData'), 'installers') }));
+const installs = () => (installsStore ||= Installs.createInstalls({ ...(process.env.QWS_TEST_PLATFORM ? { platform: process.env.QWS_TEST_PLATFORM, pause: 50 } : {}), env: commandEnv, dir: path.join(app.getPath('userData'), 'installers') }));
 ipcMain.handle('installs:have', (_e, target) => installs().have(String(target || '').slice(0, 300)));
-ipcMain.handle('installs:open', (_e, target) => installs().open(String(target || '').slice(0, 2000), resolveInWorkspace('.')));
+ipcMain.handle('installs:prepare', (_e, target) => installs().prepare(String(target || '').slice(0, 2000), resolveInWorkspace('.')));
+ipcMain.handle('installs:open', (_e, file) => installs().open(String(file || '')));
+ipcMain.handle('installs:drop', (_e, file) => installs().drop(String(file || '')));
 ipcMain.handle('installs:stop', () => installs().stop());
 ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs, owner, opts) => {
   const installer = owner ? Installs.installerIn(rawCommand) : '';
@@ -614,13 +617,24 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       printed += t.length;
       if (printed > Outflow.FLOOD && !flooded && (!done || jobTail !== null)) {
         flooded = true;
-        killTree(child);
+        killAll();
         const why = '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]\n';
         if (!quiet) shown.add(why);
         finish(-1, why);
         return;
       }
-      if (jobTail !== null) jobTail = (jobTail + t).slice(-12_000);
+      if (jobTail !== null) {
+        jobTail = (jobTail + t).slice(-12_000);
+        // A server after all: Qwen is not kept waiting for its end.
+        if (!jobServer && CmdRun.SERVER_UP.test(t)) jobServer = setTimeout(() => {
+          const b = background.get(bgId);
+          if (!b || child.exitCode !== null) return;
+          b.job = false;
+          clearTimeout(jobLimit);
+          jobTail = null;
+          mainWindow?.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), server: true });
+        }, 5000);
+      }
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
       lastOutputAt = Date.now();
@@ -644,6 +658,8 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
     // Keep what is still running, then answer with the output so far. `pids` are what to stop
     // later (macOS/Linux stop the shell's whole process group).
     let bgId = null;
+    let jobServer = null;
+    let jobLimit = null;
     let jobTail = null; // the last output of a command that runs as a job
     const began = Date.now();
     let moving = false;
@@ -663,27 +679,30 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       if (posix && !foreground && !posixGroupAlive(child.pid)) return finish(code);
       keep(code, pids, foreground);
     };
-    let jobLimit = null;
+    const killAll = () => { if (!posix) return killTree(child); try { process.kill(-child.pid, 'SIGKILL'); } catch { killTree(child); } };
     const jobEnded = (code) => {
       clearTimeout(jobLimit);
+      clearTimeout(jobServer);
       if (!background.delete(bgId)) return; // stopped by the user, or told already
       if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), code, output: jobTail, seconds: Math.round((Date.now() - began) / 1000) });
       backgroundChanged(); // after it: one that is gone without a word was stopped by the user
     };
     const toJob = (slow) => {
-      if (done || moving || bgId) return;
+      if (done || moving || bgId || child.exitCode !== null || child.signalCode !== null) return; // ended: the usual way goes on
+      if (CmdRun.SERVER_UP.test(output)) return toBackground(null, true);
       bgId = ++backgroundSeq;
       background.set(bgId, { id: bgId, owner, command, pids: [child.pid], pgid: child.pid, at: began, job: true });
       backgroundChanged();
       jobTail = output.slice(-12_000);
       const id = bgId;
       clearInterval(watch);
-      jobLimit = setTimeout(() => { jobTail += `\n[stopped by QWS: it ran for ${CmdRun.JOB_HOURS} hours]\n`; killTree(child); }, CmdRun.JOB_HOURS * 3_600_000);
-      finish(0, CmdRun.jobNote(id, slow));
+      jobLimit = setTimeout(() => { jobTail += `\n[stopped by QWS: it ran for ${CmdRun.JOB_HOURS} hours]\n`; killAll(); }, CmdRun.JOB_HOURS * 3_600_000);
+      finish(0, CmdRun.jobNote(id, slow, child.pid, process.platform));
     };
-    const early = job === 'now' && owner ? setTimeout(() => toJob(false), CmdRun.JOB_START_MS) : null;
+    const follows = CmdRun.followsOnly(command); // has no end of its own
+    const early = job === 'now' && owner && !server && !follows ? setTimeout(() => toJob(false), CmdRun.JOB_START_MS) : null;
     const timer = setTimeout(() => {
-      if (job && owner && Date.now() - lastOutputAt < CmdRun.JOB_ALIVE_MS) return toJob(true);
+      if (job && owner && !server && !follows && Date.now() - lastOutputAt < CmdRun.JOB_ALIVE_MS) return toJob(true);
       append(`\n[timed out after ${timeoutMs / 1000}s — process killed. If it was waiting for input (a question, a sign-in, a pager), run it with its non-interactive flags instead (-y / --yes / --no-pager / --non-interactive).]\n`);
       if (posix) {
         try {
@@ -702,7 +721,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
     // The shell is done but its output is still open: something it started holds it.
     let grace = null;
     child.on('exit', (code) => {
-      if (jobTail !== null) { setTimeout(() => jobEnded(code), 5000); return; } // 'close' comes first, unless something it started holds the output
+      if (jobTail !== null) { setTimeout(() => { if (jobTail !== null) jobEnded(code); }, 5000); return; } // 'close' comes first, unless something it started holds the output
       grace = setTimeout(() => toBackground(code, false), CmdRun.EXIT_GRACE_MS);
     });
     child.on('error', (err) => append(`\n[error] ${err.message}\n`));

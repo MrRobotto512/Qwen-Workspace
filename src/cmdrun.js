@@ -96,11 +96,14 @@ function backgroundNote({ pids = [], foreground = false, platform = process.plat
 const JOB_START_MS = 4000; // one that ends sooner answers at once
 const JOB_HOURS = 3;
 const JOB_ALIVE_MS = 60_000; // at the time limit, one that printed within the last minute is at work
-function jobNote(id, slow) {
-  return `\n[${slow ? 'This takes longer than the time limit, and it is still at work, so QWS moved it' : 'Running'} ${slow ? 'to' : 'in'} the background as job ${id}. QWS tells you by itself when it is finished, with its exit code and its last output. Do not start it again, wait for it or ask for its state. Go on with something that does not need its result; when there is nothing, end your turn with a short note: you are called again when it is finished.]`;
+// Commands that only follow something and never end: not moved, they stop at the time limit as ever.
+const FOLLOWS = /\b(?:logs|tail|journalctl)\b[^|&;\n]*\s(?:-f|-F|--follow)\b|\blogcat\b(?![^|&;\n]*\s-d\b)|\bping\b[^|&;\n]*\s-t\b|(?:^|[&|;]\s*)watch\s|-Wait\b[^|&;\n]*$|\bnvidia-smi\b[^|&;\n]*\s(?:-l|--loop)\b|--watch\b/i;
+const followsOnly = (command) => FOLLOWS.test(String(command || ''));
+function jobNote(id, slow, pid, platform = process.platform) {
+  return `\n[${slow ? 'This takes longer than the time limit, and it is still at work, so QWS moved it' : 'Running'} ${slow ? 'to' : 'in'} the background as job ${id}. QWS tells you by itself when it is finished, with its exit code and its last output. Do not start it again, wait for it or ask for its state. Go on with something that does not need its result; when there is nothing, end your turn with a short note: you are called again when it is finished. Only if it can never end by itself, stop it: ${platform === 'win32' ? `taskkill /PID ${pid} /T /F` : `kill -- -${pid}`}]`;
 }
 
 // Windows: the process ids in `Get-CimInstance Win32_Process` output, one per line.
 const parsePids = (text) => [...new Set(String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number))];
 
-module.exports = { gitPathParts, rewriteWindowsWait, isServerCommand, foregroundServer, SERVER_SETTLE_MS, SERVER_UP_MS, SERVER_UP, EXIT_GRACE_MS, describe, backgroundNote, parsePids, jobNote, JOB_START_MS, JOB_ALIVE_MS, JOB_HOURS };
+module.exports = { gitPathParts, rewriteWindowsWait, isServerCommand, foregroundServer, SERVER_SETTLE_MS, SERVER_UP_MS, SERVER_UP, EXIT_GRACE_MS, describe, backgroundNote, parsePids, jobNote, followsOnly, JOB_START_MS, JOB_ALIVE_MS, JOB_HOURS };

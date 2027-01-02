@@ -4,6 +4,38 @@
 // likely to work. Pure: no DOM, no network.
 
 (() => {
+// ---------- is this command an installer? ----------
+const NOT_ONE = /^(?:cmd|powershell|pwsh|robocopy|xcopy|reg|where|findstr|taskkill|tasklist|msbuild|InstallUtil|pyinstaller|pip\d*|npm|npx|python\d*|node|git|docker)$/i;
+// "/S" and its relatives belong to installers; "-s" and "--quiet" to any program.
+const SILENT = /(?:^|\s)(?:\/s|\/silent|\/verysilent|\/quiet|\/q[nb]|\/passive)(?=\s|$)/i;
+// A name that says so: "Tool Setup 1.0", "devkitProUpdater-3.0.3", "nodesetup", "vs_buildtools".
+const named = (name) => String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some((w) => /^(?:setup|install|installer|updater|bootstrapper|buildtools|redist)$|(?:setup|installer)$/i.test(w));
+// The program a part of a command starts, and its arguments: `start /wait "" "a b.exe" /S` too.
+function program(part) {
+  let t = part.trim().replace(/^call\s+/i, '');
+  if (/^start\s/i.test(t)) t = t.replace(/^start\s+/i, '').replace(/^""\s*|^"[^"]*"\s+(?=["/\w%])/, '').replace(/^(?:\/\w+\s+)*/, '').replace(/^""\s*/, '').replace(/^(?:\/\w+\s+)*/, '');
+  const m = /^(?:"([^"]+)"|(\S+))\s*([^]*)$/.exec(t);
+  return m ? { file: m[1] || m[2], args: m[3] } : null;
+}
+// The file of the installer a command runs, or '' when it runs none.
+function installerIn(command) {
+  for (const part of String(command || '').split(/&&|\|\||[&|\n]/)) {
+    const p = program(part);
+    if (!p) continue;
+    const base = p.file.split(/[\\/]/).pop(), name = base.replace(/\.(?:exe|msi)$/i, '');
+    if (/^msiexec$/i.test(name)) {
+      const m = /(?:^|\s)[/-](?:i|package)\s*(?:"([^"]+)"|(\S+))/i.exec(p.args);
+      if (m) return m[1] || m[2];
+      continue;
+    }
+    if (/uninst/i.test(name) || /(?:^|\s)[/-]{1,2}uninstall\b/i.test(p.args) || NOT_ONE.test(name)) continue;
+    if (/\.msi$/i.test(base)) return p.file;
+    // cmd.exe finds setup.exe for "setup" too; a script of that name is the project's own business.
+    if ((/\.exe$/i.test(base) && (named(name) || SILENT.test(p.args))) || (!/\./.test(base) && /^(?:setup|installer)$/i.test(base))) return p.file;
+  }
+  return '';
+}
+
 // winget's own numbers, as Windows shows them (signed) and as winget prints them.
 const is = (r, hex) => (r.code >>> 0) === hex || new RegExp(`0x${hex.toString(16)}`, 'i').test(r.output || '');
 const noUserScope = (r) => r.code !== 0 && (is(r, 0x8a150010) || /No applicable installer found/i.test(r.output || ''));
@@ -34,13 +66,14 @@ function hollow(i) {
 function opened(r) {
   if (r.stopped) return 'The user stopped the task. The installer may still be open on the PC.';
   if (r.error) return `The installer was not opened: ${r.error}`;
+  if (r.changed) return r.changed;
   if (r.declined) return 'Nothing was installed: Windows asked for permission on the PC\'s screen and it was not given (nobody was there, or the user said no). Do not retry by yourself: ask the user, or use a portable version or a Docker image.';
   if (r.open) return 'The installer is still open on the PC after 30 minutes. Ask the user whether it is finished, then check.';
   if (!r.added) return `The installer was closed${r.code === null ? '' : ` with code ${r.code}`}. What it installed can't be told: check for the program before you use it.`;
   if (r.added.nothing) return `The installer was closed${r.code === null ? '' : ` with code ${r.code}`}, but nothing new is on the PC: no program, PATH entry or folder. It was cancelled, or it only repaired what was there. Ask the user what it showed.`;
   return `The installer finished. ${r.added.text}\nPATH is refreshed automatically. When a command is not found, use its full path in the folder above.`;
 }
-const InstallHelpExports = { noUserScope, explain, hollow, opened, useImage };
+const InstallHelpExports = { installerIn, noUserScope, explain, hollow, opened, useImage };
 if (typeof module !== 'undefined' && module.exports) module.exports = InstallHelpExports;
 else window.InstallHelp = InstallHelpExports;
 })();
