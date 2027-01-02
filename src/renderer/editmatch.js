@@ -201,6 +201,19 @@ function alreadyApplied(original, oldText, newText) {
   return !original.includes(String(oldText ?? ''));
 }
 
+// An edit that adds something beside old_text and keeps it ("paint" becomes "paint, paintMul") fits
+// again after it was made. A field test: the same helper was put in over fifty times. True when
+// what it would add already stands beside that place.
+function insertedAlready(original, oldText, newText) {
+  const o = String(oldText ?? '');
+  const n = String(newText ?? '');
+  if (!o || n.length <= o.length || n.trim().length < 8 || !n.includes(o)) return false;
+  const at = original.indexOf(o);
+  if (at < 0 || original.indexOf(o, at + 1) >= 0) return false;
+  for (let k = n.indexOf(o); k >= 0; k = n.indexOf(o, k + 1)) if (at >= k && original.startsWith(n, at - k)) return true;
+  return false;
+}
+
 // The last resort, from a field report where qwen3:8b sent a nicely indented multi-line
 // old_text ten times for an HTML file that was one minified line: match with ALL whitespace
 // ignored (spaces, tabs, line breaks). Applied only when the stripped old_text is long enough to
@@ -253,6 +266,6 @@ function glitchWarning(list) {
   return `\nWarning: this write put characters from another language inside code: ${list.map((x) => `\`${x}\``).join(', ')}. That is a generation glitch, not valid code — fix each one now with edit_file (e.g. \`MeshStandard材料\` → \`MeshStandardMaterial\`).`;
 }
 
-const EditMatchExports = { looseEdit, unicodeEdit, escapeEdit, regexWsEdit, similarEdit, alreadyApplied, similarity, asciiLine, blindEdit, glitchIdentifiers, glitchWarning };
+const EditMatchExports = { looseEdit, unicodeEdit, escapeEdit, regexWsEdit, similarEdit, alreadyApplied, insertedAlready, similarity, asciiLine, blindEdit, glitchIdentifiers, glitchWarning };
 if (typeof module !== 'undefined' && module.exports) module.exports = EditMatchExports;
 if (typeof window !== 'undefined') window.EditMatch = EditMatchExports;

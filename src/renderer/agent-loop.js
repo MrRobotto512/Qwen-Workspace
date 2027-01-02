@@ -708,6 +708,7 @@ async function executeTool(c, call, row) {
           }
           return { result: editMissMessage(c, p, original, oldText), failed: true };
         }
+        if (EditMatch.insertedAlready(original, oldText, newText)) return { result: `This change is already in ${p}: what new_text adds stands right there beside old_text. Nothing was changed; doing it again would only add a second copy. Move on to the next step.`, meta: 'already applied', progress: false };
         if (count > 1) return { result: `Error: old_text matches ${count} places in ${p}. Include more surrounding lines so it is unique.` };
         const modified = original.replace(oldText, () => newText);
         if (modified === original) return unchangedEdit(p);
