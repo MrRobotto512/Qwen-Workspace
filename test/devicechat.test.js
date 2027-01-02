@@ -5,8 +5,9 @@ const C = require('../src/renderer/devicechat.js');
 
 test('markdown becomes plain text', () => {
   assert.strictEqual(C.plain('## Done\n\n**Two** things in `a.js`:\n- one\n* [two](https://x.y)\n\n```js\nlet a = 1;\n```\n\n\n\nend'), 'Done\n\nTwo things in a.js:\n• one\n• two\n\nlet a = 1;\n\nend');
-  assert.strictEqual(C.plain('<think>secret plan</think>Hi'), 'Hi');
-  assert.strictEqual(C.plain('<think>still'), '');
+  const qwen = (t) => C.shape([{ w: 'qwen', t }], (x) => x)[0]?.t; // thoughts are Qwen's only
+  assert.strictEqual(qwen('<think>secret plan</think>Hi'), 'Hi');
+  assert.strictEqual(qwen('<think>still'), undefined);
 });
 const safe = (t) => t;
 const stepText = (call) => call.function.name;

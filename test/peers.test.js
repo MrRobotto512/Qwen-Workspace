@@ -121,8 +121,8 @@ test('a PC that is off does not hold up the others, and a message after a pause 
   // It forgets its sessions, as after a long pause or a new start.
   const h = await host('Alien', { key: alien.key, devices: alien.devices });
   alien.handler = h.handler;
-  assert.deepStrictEqual(await p.say(pub, { do: 'message', text: 'two' }), { ok: true });
-  assert.deepStrictEqual([...alien.got, ...h.got].map((m) => m.text), ['one', 'two'], 'not once each');
+  assert.deepStrictEqual(await Promise.all(['two', 'three'].map((text) => p.say(pub, { do: 'message', text }))), [{ ok: true }, { ok: true }]);
+  assert.deepStrictEqual([...alien.got, ...h.got].map((m) => m.text).sort(), ['one', 'three', 'two'], 'not once each');
   p.stop();
   for (const s of [alien, h]) s.stop();
   dead.close();
@@ -131,7 +131,12 @@ test('a PC that is off does not hold up the others, and a message after a pause 
 test('thoughts are not for other PCs', () => {
   const C = require('../src/renderer/devicechat.js'), t = (x) => C.shape([{ w: 'qwen', t: x }], (v) => v, true)[0]?.t;
   assert.strictEqual(t('<think>secret plan</think>**Hi** `a`'), '**Hi** `a`');
-  assert.strictEqual(t('cut off secret</think>Hi'), 'Hi');
+  const live = (x) => C.shape([{ w: 'qwen', t: x, live: true }], (v) => v, true)[0]?.t;
+  assert.strictEqual(live('cut off secret</think>Hi'), 'Hi');
+  // Mentioned only: for another PC, and for a phone; also in the user's own words.
+  const said = 'Qwen ends its thoughts with </think>. It begins them with <think>, then comes more.';
+  for (const full of [true, false]) for (const w of ['qwen', 'user']) assert.strictEqual(C.shape([{ w, t: said }], (v) => v, full)[0].t, said, `${w} ${full}`);
+  assert.strictEqual(C.shape([{ w: 'qwen', t: '<think>secret</think>\nHi' }], (v) => v)[0].t, 'Hi', 'on a phone');
   assert.strictEqual(t('<think>still at it'), undefined);
 });
 test('what the list says', () => {

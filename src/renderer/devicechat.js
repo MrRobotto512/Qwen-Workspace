@@ -13,10 +13,12 @@ const ALL = 24_000;
 
 // Markdown as plain text: the device has one font and no formatting. Every pattern is bounded:
 // a model that is stuck writes thousands of line breaks or brackets.
-// Its thoughts, also those whose beginning was cut off.
-const noThoughts = (t) => String(t || '').replace(/<think>[^]*?(?:<\/think>|$)/g, '').replace(/^[^]*<\/think>/, '');
+// Qwen's thoughts: a block that begins a line. A text that only mentions the tag stays as it is.
+// `live`: the text is still being written, and its beginning may be cut off in the middle of them.
+const noThoughts = (t, live) => { const x = String(t || '').replace(/(^|\n)[ \t]*<think>[^]*?(?:<\/think>|$)/g, '$1'); return live ? x.replace(/^[^]*<\/think>/, '') : x; };
 function plain(md) {
-  return noThoughts(String(md || '').slice(0, RAW))
+  return String(md || '')
+    .slice(0, RAW)
     .replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, '\n\n')
     .replace(/^```.*$/gm, '')
     .replace(/!\[([^\]\n]{0,200})\]\([^)\n]{0,500}\)/g, '$1')
@@ -62,7 +64,8 @@ function shape(list, safe, full = false) {
   const keep = [];
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
-    const t = full && e.w === 'qwen' ? noThoughts(hide(e.t)).toWellFormed().trim() : plain(hide(e.t)); // another PC draws the Markdown itself
+    const said = e.w === 'qwen' ? noThoughts(hide(e.t), e.live) : hide(e.t);
+    const t = full && e.w === 'qwen' ? said.toWellFormed().trim() : plain(said); // another PC draws the Markdown itself
     const text = e.w === 'step' ? short(t.replace(/\s+/g, ' '), 160) : e.w === 'note' ? short(t, 400) : e.w === 'error' ? short(t, 600) : i === newest ? (e.live ? tail : short)(t, full ? RAW : NEWEST) : short(t, EACH * more);
     if (!text) continue;
     left -= text.length + 20;

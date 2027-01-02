@@ -53,7 +53,7 @@ async function connect(key, ip, port) {
   const k = L.derive(key, pub, mine, pub, rand, theirs); // throws on a worthless key
   let n = 0, over = false, turn = Promise.resolve();
   const send = async (msg, ms) => {
-    if (over) throw new Error('over');
+    if (over) throw Object.assign(new Error('over'), { unheard: true });
     try {
       const c = ++n, head = Buffer.alloc(16);
       sid.copy(head);
@@ -128,11 +128,13 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
     return null;
   }
   // `which`: 'eyes' for what is asked all the time, 'hands' for what the user does, so that one never waits for the other.
-  async function session(p, which, far = true) {
+  async function session(p, which, far = true, wide = false) {
     const l = now(p);
     if (l[which] && !l[which].over()) return l[which];
+    wide ||= far && !l[`${which}Coming`];
     l[`${which}Coming`] ||= reach(p, far).finally(() => { l[`${which}Coming`] = null; });
     l[which] = await l[`${which}Coming`];
+    if (!l[which] && far && !wide) return session(p, which, true, true); // it joined a search that did not call out
     return l[which];
   }
   async function look(p, far = true) {
@@ -164,7 +166,7 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
     const b = { t: null, misses: 0 };
     beats.set(p.pub, b);
     const go = async () => {
-      const d = await look(p, b.misses % 3 === 0);
+      const d = await look(p, b.misses % 3 === 0).catch(() => null); // one that failed is no reason to stop
       if (stopped || beats.get(p.pub) !== b) return;
       b.misses = d?.phase || d?.error ? 0 : b.misses + 1;
       const every = front() ? LOOK_MS : CALM_MS;

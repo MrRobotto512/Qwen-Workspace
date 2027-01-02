@@ -74,7 +74,12 @@ async function enter(id) {
   build(me);
   drawSwitch();
   for (let round = 0; me.run; round++) {
-    try { if (await follow(me, round) === false) return; } catch (e) { me.lost = true; api.logWrite('notice', `the window of ${me.name}: ${e.message}`); try { draw(me); } catch { /* what it sends can't be shown */ } } // a newer QWS may send other things
+    me.odd = false;
+    try { if (await follow(me, round) === false) return; } catch (e) { // a newer QWS may send other things
+      me.odd = true;
+      if (!me.told) { me.told = true; api.logWrite('notice', `the window of ${me.name}: ${e.message}`); }
+      try { draw(me); } catch { /* the rest can't be shown either */ }
+    }
     await Promise.race([wait(me.lost ? 2500 : 1000), new Promise((go) => { me.kick = go; })]);
   }
 }
@@ -154,7 +159,7 @@ function draw(me) {
   if (me !== on) return;
   const d = me.data, p = me.parts, bar = $('#peer-bar');
   bar.classList.toggle('lost', me.lost && !!d);
-  set(bar, [el('b', { text: `You are working on ${me.name}` }), el('span', { text: me.unpaired ? 'It does not know this PC any more. Pair it again.' : me.lost ? (d ? 'The connection is lost. What you see is from before; QWS keeps trying.' : 'Connecting…') : `Chats, commands, projects and figures are those of ${me.name}.${peer(me.id)?.away ? ' Connected over Tailscale.' : ''}` }), el('button', { class: 'ghost', text: 'Back to this PC', onclick: leave })]);
+  set(bar, [el('b', { text: `You are working on ${me.name}` }), el('span', { text: me.unpaired ? 'It does not know this PC any more. Pair it again.' : me.odd ? 'It sends something this QWS can\'t show. Is one of the two older? Update both.' : me.lost ? (d ? 'The connection is lost. What you see is from before; QWS keeps trying.' : 'Connecting…') : `Chats, commands, projects and figures are those of ${me.name}.${peer(me.id)?.away ? ' Connected over Tailscale.' : ''}` }), el('button', { class: 'ghost', text: 'Back to this PC', onclick: leave })]);
   const live = !!d && !me.lost;
   p.tag.textContent = `on ${me.name}`;
   p.title.textContent = me.chat?.title || 'Chat';
@@ -324,7 +329,8 @@ async function init() {
     if (!on) return;
     if (e.key === 'Escape' && $('#pc-menu')) { closeMenu(); return; }
     const k = e.key.toLowerCase(), plain = e.shiftKey ? k === 'z' : ['a', 'c', 'v', 'x', 'z', 'y'].includes(k);
-    if (((e.ctrlKey || e.metaKey) && !plain) || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); if (!e.altKey) e.preventDefault(); }
+    const typing = e.target.closest?.('input, textarea') && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'backspace', 'delete', 'home', 'end'].includes(k) || (e.shiftKey && k === 'v');
+    if (((e.ctrlKey || e.metaKey) && !plain && !typing) || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); if (!e.altKey) e.preventDefault(); }
   }, true);
 }
 window.PeerView = { ...PeerViewExports, init, settings, enter, leave, add, get on() { return on; }, get list() { return list; } };
