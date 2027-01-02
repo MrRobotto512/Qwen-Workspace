@@ -615,7 +615,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       if (flooded) return;
       if (!quiet) shown.add(t); // quiet: the app's own look at git
       printed += t.length;
-      if (printed > Outflow.FLOOD && !flooded && (!done || jobTail !== null)) {
+      if (printed > Outflow.FLOOD && !flooded && (!done || (jobTail !== null && !served))) {
         flooded = true;
         killAll();
         const why = '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]\n';
@@ -651,6 +651,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
     // later (macOS/Linux stop the shell's whole process group).
     let bgId = null;
     let jobServer = null;
+    let served = false; // it is a server: no end, and no limit for what it prints
     let jobLimit = null;
     let jobTail = null; // the last output of a command that runs as a job
     const began = Date.now();
@@ -678,6 +679,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       jobServer ||= setTimeout(() => {
         if (!background.has(bgId) || child.exitCode !== null) return;
         clearTimeout(jobLimit);
+        served = true;
         mainWindow?.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), server: true });
       }, 5000);
     };
