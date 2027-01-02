@@ -1,6 +1,7 @@
-// The monitor on another device (v0.82). The app for the Switch, built for this PC
-// (make -C switch pc), finds the real QWS by broadcast, is allowed once, and shows the figures.
-// Without that build only QWS's side is tested.
+// The monitor on another device (v0.82, v0.83). The app for the Switch, built for this PC
+// (make -C switch pc), finds the real QWS by broadcast, is allowed once after the same digits on
+// both screens, shows figures, plan and pictures, and answers questions where it may. Without
+// that build only QWS's side is tested, with a device in JavaScript.
 // Run under a display: xvfb-run -a npm run test:e2e:monitorshare
 import { electron } from './launch.mjs';
 import { spawn } from 'node:child_process';
@@ -9,6 +10,8 @@ import http from 'node:http';
 import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import link from './linkclient.js';
 
 const fail = (msg) => {
   console.error(`MONITORSHARE SMOKE FAIL: ${msg}`);
@@ -39,60 +42,77 @@ impl: 21 layers, q6_K:  1737 slots (67.9%, 21.7 tokens worth)
 impl:      CUDA1 MoE cache size =  6465.25 MiB for 9366.00 MiB of host experts, 0% of the misses on the CPU
 impl: 20 layers, q4_K:  1589 slots (69.0%, 22.1 tokens worth)
 `);
+const script = [
+  ['write_file', { path: 'city.html', content: '<body style="margin:0;background:teal;color:white"><h1>A teal city</h1><p>Enough text that the page is not taken for an empty one.</p></body>' }],
+  ['test_app', { command: 'city.html' }],
+  ['ask_user', { questions: [{ question: 'Which color should the towers have?', options: ['Blue glass', 'Red brick'] }, { question: 'What is the city called?', options: [] }] }],
+  ['run_command', { command: 'echo built > done.txt' }],
+  ['run_command', { command: 'rm -rf old' }]
+];
+const newApp = Buffer.concat([Buffer.alloc(16), Buffer.from('NRO0'), crypto.randomBytes(1_300_000)]); // stands for the release's file
+let step = 0;
+const told = [];
 let release;
 const held = new Promise((r) => (release = r));
 const server = http.createServer((req, res) => {
   const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (/\/releases\/tags\/v[\d.]+$/.test(req.url)) return json({ assets: [{ name: 'qws-monitor.nro', size: newApp.length, digest: `sha256:${crypto.createHash('sha256').update(newApp).digest('hex')}`, browser_download_url: `http://127.0.0.1:${server.address().port}/new.nro` }] });
+  if (req.url === '/new.nro') return res.end(newApp);
   if (req.url === '/api/version') return json({ version: '0.40.26' });
   if (req.url === '/api/tags') return json({ models: [{ name: 'mock:7b', size: 5e9 }] });
   if (req.url === '/api/ps') return json({ models: [{ name: 'mock:7b', size: 6e9, size_vram: 6e9, context_length: 32768 }] });
-  req.resume();
+  let body = '';
+  req.on('data', (d) => (body += d));
   req.on('end', async () => {
     if (req.url !== '/api/chat') return json({});
+    told.push(String(JSON.parse(body).messages.at(-1).content || ''));
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
-    let on = true;
+    const first = !step;
+    let on = first;
     held.then(() => { on = false; });
     while (on) { res.write(`${JSON.stringify({ message: { role: 'assistant', content: 'word ' }, done: false })}\n`); await new Promise((r) => setTimeout(r, 40)); }
-    res.end(`${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 5000, prompt_eval_duration: 2e9, eval_count: 100, eval_duration: 2e9 })}\n`);
+    const call = script[step++];
+    res.end(`${JSON.stringify({ message: call ? { role: 'assistant', content: '', tool_calls: [{ function: { name: call[0], arguments: call[1] } }] } : { role: 'assistant', content: 'All done.' }, done: false })}\n${JSON.stringify({ done: true, done_reason: 'stop', prompt_eval_count: 5000, prompt_eval_duration: 2e9, eval_count: 100, eval_duration: 2e9 })}\n`);
   });
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const PORT = 8932;
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, PATH: `${bin}:${process.env.PATH}` } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, QWS_GITHUB_API: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 win.on('dialog', (d) => d.accept().catch(() => {}));
-const key = 'ab'.repeat(32);
-const ask = async (method, p) => { const r = await fetch(`http://127.0.0.1:${PORT}${p}`, { method, headers: { 'X-QWS-Device': key } }); return [r.status, await r.json()]; };
+const base = `http://127.0.0.1:${PORT}`;
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; while (Date.now() < end) { const v = await f().catch(() => null); if (v) return v; await new Promise((r) => setTimeout(r, 250)); } return null; };
 let device;
 let twin;
 try {
   await win.waitForFunction(() => document.querySelector('#btn-settings')?.onclick && document.querySelector('#model-name')?.textContent, null, { timeout: 25_000 });
   await win.evaluate(async ({ b, dir }) => {
-    state.settings = await api.setSettings({ provider: 'ollama', baseUrl: `${b}/v1`, model: 'mock:7b', modelPicked: true, contextLength: 32768, agentMode: true, approvalMode: 'auto', planFirst: false, heavy: { enabled: false }, ollamaNodes: [], reviewPass: false, testBeforeDone: false, skillWriter: false, lessonsEnabled: false, checksGate: false, monitor: false });
+    state.settings = await api.setSettings({ provider: 'ollama', baseUrl: `${b}/v1`, model: 'mock:7b', modelPicked: true, contextLength: 32768, agentMode: true, approvalMode: 'ask', planFirst: false, heavy: { enabled: false }, ollamaNodes: [], reviewPass: false, testBeforeDone: false, skillWriter: false, lessonsEnabled: false, checksGate: false, monitor: false });
     await openWorkspace(dir);
     newChat();
   }, { b: `http://127.0.0.1:${server.address().port}`, dir: ws });
-  if (await ask('GET', '/monitor').catch(() => null)) fail('it listens although it is off');
+  const listens = () => fetch(`${base}/v2/msg`, { method: 'POST', body: 'x' }).then((r) => r.status === 400, () => false);
+  if (await listens()) fail('it listens although it is off');
   await win.evaluate(() => { openSettings(); document.querySelector('#s-share-enabled').checked = true; document.querySelector('#s-save').click(); });
-  if (!(await until(async () => (await ask('GET', '/monitor'))[0] === 401))) fail('it does not listen after it was switched on');
+  if (!(await until(listens))) fail('it does not listen after it was switched on');
 
   // QWS's side: one question, then figures, with the monitor not even on screen here.
-  const pair = (await ask('POST', '/pair?name=Test%20pad'))[1];
-  const card = await until(() => win.evaluate(() => document.querySelector('#toasts .toast[data-key="pair-monitor"]')?.innerText));
-  if (pair.state !== 'waiting' || !card?.includes('Test pad') || !card.includes(pair.pin)) fail(`the question: ${JSON.stringify(pair)} / ${card}`);
+  const pad = await new link.Device(base).hello();
+  const pair = await pad.say({ do: 'pair', name: 'Test pad' });
+  const cardText = () => win.evaluate(() => document.querySelector('#toasts .toast[data-key="pair-monitor"]')?.innerText);
+  const card = await until(cardText);
+  if (pair.state !== 'waiting' || !card?.includes('Test pad') || !card.includes(`${pad.pin.slice(0, 3)} ${pad.pin.slice(3)}`)) fail(`the question: ${JSON.stringify(pair)} ${pad.pin} / ${card}`);
   const press = (t) => win.evaluate((x) => [...document.querySelectorAll('#toasts .toast[data-key="pair-monitor"] button')].find((b) => b.textContent === x).click(), t);
-  await press('Allow');
-  await win.evaluate(() => { document.querySelector('#prompt').value = 'write'; document.querySelector('#btn-send').onclick(); });
-  await win.evaluate(() => { state.conv.todos = [{ content: 'Read the page', status: 'completed' }, { content: 'Replace the placeholders', status: 'in_progress' }, { content: 'Test it', status: 'pending' }]; });
-  const got = await until(async () => { const [s, j] = await ask('GET', '/monitor'); return s === 200 && j.write?.now > 0 && j.gpus?.length === 2 && j.gpus[0].part && j; }, 25000);
-  if (!got || got.phase !== 'writing' || got.gpus[0].util !== 92 || got.gpus[0].part !== '21 of 41 layers' || got.gpus[0].model < 7000 || got.plan.done !== 1 || got.plan.step !== 'Replace the placeholders' || !got.cpu.cores.length) fail(`the figures: ${JSON.stringify(got || (await ask('GET', '/monitor')))}`);
-  if (/write a|placeholder page|"display"|"history"/.test(JSON.stringify(got))) fail('more than figures was sent');
-  // A page saved in Settings does not lose the allowed device.
+  await press('Allow, only look');
+  await win.evaluate(() => { document.querySelector('#prompt').value = 'write a secret placeholder page'; document.querySelector('#btn-send').onclick(); });
+  await win.evaluate(() => { state.conv.todos = [{ content: 'Read the page', status: 'completed' }, { content: 'Replace the placeholder boxes with the real towers, trees and cars of the modules', status: 'in_progress' }, { content: 'Test it', status: 'pending' }]; });
+  const got = await until(async () => { const j = await pad.say({ do: 'monitor' }); return j.write?.now > 0 && j.gpus?.length === 2 && j.gpus[0].part && j; }, 25000);
+  if (!got || got.phase !== 'writing' || got.gpus[0].util !== 92 || got.gpus[0].part !== '21 of 41 layers' || got.gpus[0].model < 7000 || got.plan.done !== 1 || got.plan.steps.map((x) => x.state).join() !== '2,1,0' || !got.cpu.cores.length || got.mayAnswer) fail(`the figures: ${JSON.stringify(got || (await pad.say({ do: 'monitor' })))}`);
+  if (/secret placeholder|"display"|"history"/.test(JSON.stringify(got))) fail('more than figures and the plan was sent');
+  // A page saved in Settings does not lose the allowed device, and the key is in no setting.
   await win.evaluate(() => { openSettings(); document.querySelector('#s-save').click(); });
-  if ((await until(async () => (await ask('GET', '/monitor'))[0])) !== 200) fail('the device was forgotten with a saved page');
+  if (!(await until(async () => (await pad.say({ do: 'monitor' })).phase))) fail('the device was forgotten with a saved page');
 
-  // The app itself.
   // A PC on cable and Wi-Fi answers from two addresses. It is one QWS: no choice to make.
   const hello = await new Promise((r) => { const u = dgram.createSocket('udp4'); u.on('message', (m) => { u.close(); r(JSON.parse(m)); }); u.send('QWS-MONITOR?', PORT, '127.0.0.1'); setTimeout(() => r(null), 4000); });
   if (!hello?.id || hello.qws !== 1 || hello.port !== PORT) fail(`the answer to a search: ${JSON.stringify(hello)}`);
@@ -104,25 +124,73 @@ try {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-pad-'));
     const shot = path.join(home, 'shot.bmp');
     const keep = (n) => { if (process.env.SHOT) fs.copyFileSync(shot, process.env.SHOT.replace(/\.bmp$/, `-${n}.bmp`)); };
-    device = spawn(exe, [], { env: { ...process.env, QWS_MONITOR_DIR: home, QWS_MONITOR_SHOT: shot, ASAN_OPTIONS: 'detect_leaks=0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const keysFile = path.join(home, 'keys');
+    const keys = async (k) => { fs.writeFileSync(`${keysFile}.new`, k); fs.renameSync(`${keysFile}.new`, keysFile); await until(async () => !fs.existsSync(keysFile)); await new Promise((r) => setTimeout(r, 900)); };
+    const self = path.join(home, 'qws-monitor.nro');
+    fs.writeFileSync(self, 'the old app');
+    device = spawn(exe, [], { env: { ...process.env, QWS_MONITOR_DIR: home, QWS_MONITOR_SHOT: shot, QWS_MONITOR_KEYS: keysFile, QWS_MONITOR_TYPES: 'Nemo', QWS_MONITOR_SELF: self, QWS_MONITOR_VERSION: '0.82.0', ASAN_OPTIONS: 'detect_leaks=0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let said = '';
     device.stderr.on('data', (d) => (said += d));
-    const second = await until(() => win.evaluate(() => document.querySelector('#toasts .toast[data-key="pair-monitor"]')?.innerText), 20000);
+    let out = '';
+    device.stdout.on('data', (d) => (out += d));
+    const second = await until(cardText, 20000);
     if (!second?.includes('Nintendo Switch')) fail(`the app was not found by itself or did not ask: ${second} ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 1500));
     keep('pair');
-    await press('Allow');
-    const saved = await until(async () => JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).ip, 15000);
-    if (!saved) fail(`the app did not get figures: ${said.slice(0, 600)}`);
-    await new Promise((r) => setTimeout(r, 6000));
+    await press('Allow, may answer too');
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('confirm');
+    if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('a PC was trusted without a press on the device');
+    await keys('a'); // not the button for it
+    if (JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('A confirmed a PC');
+    await keys('m'); // yes, the same number
+    const conf = await until(async () => { const j = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')); return j.ip && j.pc && j; }, 15000);
+    if (!conf) fail(`the app did not get figures: ${said.slice(0, 600)}`);
+    await new Promise((r) => setTimeout(r, 3000));
     keep('live');
-    if (device.exitCode !== null || /ERROR|runtime error/.test(said)) fail(`the app: ${device.exitCode} ${said.slice(0, 1500)}`);
-  } else console.log('(the app is not built here: make -C switch pc)');
+    // The work goes on: a picture, then two questions, answered on the device.
+    release();
+    const asks = (re) => win.waitForFunction((x) => new RegExp(x).test(DeviceAsk.open()?.title || ''), re, { timeout: 40_000 }).then(() => new Promise((r) => setTimeout(r, 2500)));
+    // Ask mode: the page itself is the first thing to approve. The edit is shown in full.
+    await asks('city\\.html');
+    keep('edit');
+    await keys('da'); // down to Allow, confirm
+    await asks('2 questions');
+    await keys('b'); // later
+    await keys('t'); // the Progress page
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('progress');
+    await keys('t');
+    await keys('a'); // show the question again
+    keep('question');
+    await keys('da'); // Red brick
+    await keys('a'); // the second one: write an answer
+    await asks('Run this command');
+    if (!told.some((t) => /Red brick[^]*Nemo/.test(t))) fail(`the answers: ${told.at(-1)?.slice(0, 300)}`);
+    keep('approve');
+    await keys('da');
+    if (!(await until(async () => fs.existsSync(path.join(ws, 'done.txt'))))) fail('the allowed command did not run');
+    await until(async () => (await pad.say({ do: 'monitor' })).ask?.onPC);
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('risky');
+    const risky = (await pad.say({ do: 'monitor' })).ask;
+    if (!/Decide on the PC/.test(risky?.onPC || '') || (await pad.say({ do: 'answer', id: risky.id, value: true })).error !== 'This device may only look') fail(`the risky one: ${JSON.stringify(risky)}`);
+    await keys('a'); // the only choice: Reject
+    await win.waitForFunction(() => !state.conv.busy, null, { timeout: 20_000 }).catch(() => fail('still busy after the last answer'));
+    if (!told.some((t) => /declined to run this command/.test(t))) fail(`the rejection: ${told.at(-1)?.slice(0, 200)}`);
+    // The app updates itself from the PC: the release's file, in place of its own, and starts anew.
+    const ended = new Promise((r) => device.once('exit', r));
+    fs.writeFileSync(`${keysFile}.new`, 'm');
+    fs.renameSync(`${keysFile}.new`, keysFile);
+    const code = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still running'), 25_000))]);
+    if (code !== 0 || !/RESTART/.test(out) || !fs.readFileSync(self).equals(newApp) || fs.readdirSync(home).some((f) => /\.(?:old|new)$/.test(f))) fail(`the update: ${code} ${out} ${fs.readdirSync(home)} ${said.slice(0, 800)}`);
+    if (/ERROR|runtime error/.test(said)) fail(`the app: ${said.slice(0, 1500)}`);
+  } else { release(); console.log('(the app is not built here: make -C switch pc)'); }
   // Removed in Settings: out at once.
   await win.evaluate(async () => { for (const d of (await api.monitorShare()).devices) await api.monitorShareForget(d.id); });
-  if ((await ask('GET', '/monitor'))[0] !== 401) fail('a removed device still sees the monitor');
+  if ((await pad.say({ do: 'monitor' })).error !== 'pair') fail('a removed device still sees the monitor');
   await win.evaluate(() => api.setSettings({ monitorShare: { enabled: false } }));
-  if (!(await until(async () => !(await ask('GET', '/monitor').catch(() => null)), 5000)) && (await ask('GET', '/monitor').catch(() => null))) fail('it listens after it was switched off');
+  if (!(await until(async () => !(await listens()), 5000))) fail('it listens after it was switched off');
 } catch (e) {
   fail(e.stack || e);
 } finally {
@@ -132,4 +200,4 @@ try {
   await app.close().catch(() => {});
   server.close();
 }
-if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, asked once with the same number, figures only, kept over a saved page, and out when removed');
+if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, questions and a command answered on the device, a risky one only rejected there, updated itself, and out when removed');

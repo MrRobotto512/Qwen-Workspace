@@ -110,3 +110,21 @@ test('folder instruction files: which folders a call touches', () => {
   assert.ok(F.block('a/AGENTS.md', 'x'.repeat(9000)).length < 4700);
   assert.match(F.suspicious('a/AGENTS.md', [{ why: 'tells the agent to ignore its instructions' }]), /parts of it tell the agent to ignore its instructions, so QWS did not pass it on/);
 });
+
+test('an edit that adds something beside its place is not made twice', () => {
+  const file = 'a\nfunction paint() {}\nb\n';
+  const o = 'function paint() {}';
+  const n = 'function paint() {}\nfunction paintMul() {}';
+  assert.ok(!E.insertedAlready(file, o, n));
+  assert.ok(E.insertedAlready(file.replace(o, n), o, n), 'added after it');
+  assert.ok(E.insertedAlready('x\nconst A = 1;\nfunction paint() {}', o, `const A = 1;\n${o}`), 'added before it');
+  assert.ok(!E.insertedAlready(file.replace(o, n), o, `${o}\nfunction other() {}`), 'something else is added');
+  assert.ok(!E.insertedAlready(`${n}\n${o}`, o, n), 'two places: not known which');
+  assert.ok(!E.insertedAlready('let x = 1;', 'let x = 1;', 'let x = 2;'));
+});
+
+test('a second bracket or a third equal row is a real change', () => {
+  assert.ok(!E.insertedAlready('x = clamp(round(parse(value));', 'parse(value)', 'parse(value))'));
+  assert.ok(!E.insertedAlready('if (a) {\n  b();\n}\n}', '  b();\n', '  b();\n}\n'));
+  assert.ok(!E.insertedAlready('m = [\n[1, 0, 0],\n[0, 0, 0],\n[0, 0, 0],\n]', '[1, 0, 0],', '[1, 0, 0],\n[0, 0, 0],'));
+});

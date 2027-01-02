@@ -708,6 +708,7 @@ async function executeTool(c, call, row) {
           }
           return { result: editMissMessage(c, p, original, oldText), failed: true };
         }
+        if (EditMatch.insertedAlready(original, oldText, newText)) return { result: `This change is already in ${p}: what new_text adds stands right there beside old_text. Nothing was changed; doing it again would only add a second copy. Move on to the next step.`, meta: 'already applied', progress: false };
         if (count > 1) return { result: `Error: old_text matches ${count} places in ${p}. Include more surrounding lines so it is unique.` };
         const modified = original.replace(oldText, () => newText);
         if (modified === original) return unchangedEdit(p);
@@ -724,7 +725,7 @@ async function executeTool(c, call, row) {
         }
         row.setDiffBody(unifiedDiff(original, ''));
         if (needsApproval('edit')) {
-          const ok = await row.requestApproval({ kind: 'edit', question: `Delete ${p}`, path: p, original, modified: '', stats: diffStats(original, '') });
+          const ok = await row.requestApproval({ kind: 'edit', danger: true, question: `Delete ${p}`, path: p, original, modified: '', stats: diffStats(original, '') });
           if (!ok) return { result: 'The user rejected this deletion. Do not retry it; ask the user how they would like to proceed.', rejected: true };
         }
         await api.remove(p, { quiet: true });
@@ -835,6 +836,12 @@ async function executeTool(c, call, row) {
           return { result: `The tools matching "${args.query}" are already loaded: call them directly.`, meta: 'already loaded' };
         }
         if (!matches.length) return { result: `No matching tools. tool_search only searches this app's own tool catalog (deferred tools: ${catalog.map((t) => t.function.name).join(', ')}). If you were looking for software, a program to install, documentation or facts, use web_search for research or install_app to install a Windows app — then continue the task.`, meta: 'none found' };
+        // A small tool server comes as a whole: its tools are used together, and each later load
+        // would make the model server read the whole prompt again (Blender: three loads, 50 s each).
+        for (const server of new Set(matches.map((t) => /^mcp__.+?__/.exec(t.function.name)?.[0]).filter(Boolean))) {
+          const all = catalog.filter((t) => t.function.name.startsWith(server));
+          if (all.length <= 8) for (const t of all) if (!loaded.has(t.function.name) && !matches.includes(t)) matches.push(t);
+        }
         c.activeTools = [...new Set([...(c.activeTools || []), ...matches.map((t) => t.function.name)])];
         const out = matches.map((t) => `${t.function.name}: ${t.function.description}\nParameters: ${JSON.stringify(t.function.parameters.properties)}`).join('\n\n');
         row.setBody(out);
@@ -2601,6 +2608,7 @@ async function runConversationInner(c) {
   c.circlingEdits = c.lookedEnough = c.editDone = c.doneHere = false;
   c.doneEdits = [];
   c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2758,6 +2766,7 @@ async function runConversationInner(c) {
       c.cmdRuns = {};
       note('Your message reached Qwen.');
       c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
     }
     const cu = contextUse(c);
     const fixed = fixedPromptTokens(c, useTools);
@@ -4004,6 +4013,18 @@ async function runOrSkip(c, call, row, seen, step) {
     DebugLog.add(c, 'tool', { name, meta: 'refused: a change comes first', failed: true });
     return { result: ToolBudget.lookupRefusal(nextStep(c)), meta: 'a change first', failed: true, progress: false };
   }
+  // Many things looked up one at a time: one search shows them all.
+  if (name === 'search_code') {
+    const query = String(safeArgs(call).query || '').trim();
+    const common = ToolBudget.oneByOne((c.asked ||= []), query);
+    if (common) {
+      seen.delete(sig);
+      row.setBody('(not run — one search finds all of these)');
+      DebugLog.add(c, 'tool', { name, meta: 'refused: one by one', failed: true });
+      return { result: ToolBudget.oneByOneRefusal(common, nextStep(c)), meta: 'one search for all', failed: true, progress: false };
+    }
+    c.asked = [...c.asked, query].slice(-60);
+  }
   // The notes cover this file: single parts of it, not all of it again.
   const noted = read && c.fileNotes?.prints[read.path];
   if (noted?.print === read?.print && noted && ToolBudget.covers(noted.ranges, read.start, Math.min(read.end || read.lines, read.lines)) && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
@@ -4043,6 +4064,7 @@ async function runOrSkip(c, call, row, seen, step) {
   c.cmdChanged = false;
   c.cmdOutcome = null;
   const out = await executeTool(c, call, row);
+  if (!out.rejected && (['run_command', 'run_program', 'write_file', 'edit_file'].includes(name) || name.startsWith('mcp__'))) Pictures.look(c, t0 - 1000).catch(() => {});
   if (command && !out.rejected) {
     if (c.cmdOutcome !== null && CmdRepeat.note(runs, command, c.cmdOutcome, c.cmdChanged) > 2) out.progress = false; // null: it did not run
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);
@@ -4061,7 +4083,7 @@ async function runOrSkip(c, call, row, seen, step) {
     }
   } else if (c.lastWrite) c.doneEdits = [];
   const write = c.lastWrite;
-  if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
+  if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) { c.lookedUp = c.lookRefused = 0; c.asked = []; }
   else if (looks && c.fileNotes && !out.failed) {
     const was = c.lookedUp || 0;
     c.lookedUp = was + String(out.result || '').length;
@@ -4471,6 +4493,7 @@ async function notesBeforePrune(c, size, tokens) {
   const notes = text.slice(0, 10_000);
   c.fileNotes = { text: notes, prints };
   c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
   return notes;
 }
 function pruneOldResults(c, size, tokens, { reads = false } = {}) {

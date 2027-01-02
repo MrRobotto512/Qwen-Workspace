@@ -145,6 +145,7 @@ contextBridge.exposeInMainWorld('api', {
 
   remoteState: () => ipcRenderer.invoke('remote:state'),
   monitorShare: () => ipcRenderer.invoke('monitor:share'),
+  monitorShareAnswer: (id, answer) => ipcRenderer.invoke('monitor:shareAnswer', id, answer),
   monitorShareForget: (id) => ipcRenderer.invoke('monitor:shareForget', id),
   remoteCall: (device, path, method, body) => ipcRenderer.invoke('remote:call', device, path, method, body),
   remoteAnswer: (id, result) => ipcRenderer.invoke('remote:answer', id, result),
@@ -162,6 +163,10 @@ contextBridge.exposeInMainWorld('api', {
   userMemorySet: (text) => ipcRenderer.invoke('userMemory:set', text),
   userMemoryAppend: (fact) => ipcRenderer.invoke('userMemory:append', fact),
   convSave: (conv) => ipcRenderer.invoke('conv:save', conv),
+  picturesList: (id) => ipcRenderer.invoke('pictures:list', id),
+  pictureAdd: (id, p) => ipcRenderer.invoke('pictures:add', id, p),
+  pictureRead: (id, name) => ipcRenderer.invoke('pictures:read', id, name),
+  picturesChanged: (since) => ipcRenderer.invoke('pictures:changed', since),
   convDelete: (id) => ipcRenderer.invoke('conv:delete', id),
 
   modelCatalog: (override) => ipcRenderer.invoke('model:catalog', override),

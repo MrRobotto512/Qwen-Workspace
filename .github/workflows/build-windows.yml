@@ -89,7 +89,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:remote
       - name: The Switch app, built for this runner, against the real QWS
         run: |
-          sudo apt-get install -y -q libsdl2-dev libsdl2-ttf-dev libjansson-dev fonts-dejavu-core
+          sudo apt-get install -y -q libsdl2-dev libsdl2-ttf-dev libsdl2-image-dev libmbedtls-dev libjansson-dev fonts-dejavu-core
           make -C switch pc
           xvfb-run -a npm run test:e2e:monitorshare
       - run: xvfb-run -a npm run test:e2e:review
@@ -112,6 +112,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:usecomputer
       - run: xvfb-run -a npm run test:e2e:prefix
       - run: xvfb-run -a npm run test:e2e:pictures
+      - run: xvfb-run -a npm run test:e2e:gallery
 
   # QWS Monitor for the Nintendo Switch (switch/). devkitPro's own image, pinned.
   switch:

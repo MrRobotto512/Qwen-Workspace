@@ -260,6 +260,11 @@ async function measure(at, busy) {
 function draw() {
   const c = held?.conv || state.conv;
   if (!body?.isConnected || !c) return;
+  if (tab === 'pictures') { // its own node: a slider that is dragged stays in place
+    const page = Pictures.view(state.conv);
+    if (body.childElementCount !== 1 || body.firstElementChild !== page) body.replaceChildren(page);
+    return;
+  }
   const now = held?.at || Date.now();
   const p = c.live;
   const phase = phaseOf({ busy: c.busy, waiting: !!c.pendingQuestion || convStatus(c) === 'waiting', live: p, silent: !!p && Progress.pastReading(p, now) });
@@ -305,6 +310,7 @@ function draw() {
   const views = {
     overview: () => [
       el('div', { class: 'mon-grid' }, ...tiles),
+      ...(Pictures.count(state.conv) ? [Pictures.newest(state.conv)] : []),
       ...(panels.length ? [el('div', { class: 'mon-panels' }, ...panels)] : []),
       ...(remote ? [el('div', { class: 'hint', text: `Qwen runs on ${remote.name}. Hardware figures can only be read on the PC this app runs on.` })] : []),
       ...(kids.length ? [el('h3', { text: 'Subtasks' }), ...kids.map((k) => el('div', { class: 'mon-row' }, el('span', { text: k.title.replace(/^↳ /, '') }), el('span', { class: 'mon-s', text: `${convModelLabel(k)} · ${k.busy ? k.activity || 'working' : convStatus(k)}` })))] : []),
@@ -361,6 +367,19 @@ function stop() {
   clearInterval(timer);
   timer = null;
 }
+function show(k) {
+  tab = k;
+  for (const b of body?.parentElement?.querySelectorAll('.mon-tabs button') || []) b.classList.toggle('on', b.dataset.tab === k);
+  draw();
+}
+// From elsewhere in the app: the monitor at one of its pages.
+function open(k) {
+  state.monitorPinned = true;
+  tab = k;
+  renderCenter();
+  show(k);
+}
+const refresh = () => { if (timer && !$('#home').classList.contains('hidden')) draw(); };
 // Fills the home panel; returns false when the start page belongs there.
 function render(home) {
   if (!wanted()) { stop(); return false; }
@@ -373,7 +392,7 @@ function render(home) {
   home.replaceChildren(el('div', { class: 'home-inner mon' },
     el('div', { class: 'mon-head' }, el('h1', { text: 'Monitor' }),
       el('span', { class: 'mon-live', text: 'Live' }),
-      el('div', { class: 'mon-tabs' }, ...[['overview', 'Overview'], ['steps', 'Steps'], ['log', 'Log']].map(([k, label]) => el('button', { class: `ghost${tab === k ? ' on' : ''}`, text: label, onclick: (e) => { tab = k; for (const b of e.target.parentElement.children) b.classList.toggle('on', b === e.target); draw(); } }))),
+      el('div', { class: 'mon-tabs' }, ...[['overview', 'Overview'], ['steps', 'Steps'], ['log', 'Log'], ['pictures', 'Pictures']].map(([k, label]) => el('button', { class: `ghost${tab === k ? ' on' : ''}`, text: label, dataset: { tab: k }, onclick: () => show(k) }))),
       el('button', { class: 'ghost mon-freeze', text: 'Freeze', title: 'Hold the figures still to read them. The task goes on.', onclick: () => { freeze(!held); if (held) draw(); else beat().catch(() => {}); } }),
       el('button', { class: 'ghost', text: 'Start page', title: 'Back to the start page. The Monitor button in the bar below opens this again.', onclick: () => { state.monitorPinned = false; if (state.conv) state.conv.monitorOn = false; stop(); renderCenter(); } })),
     body));
@@ -409,7 +428,8 @@ async function snapshot() {
   return {
     busy, phase, label: phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase],
     model: c ? String(state.settings.model || '') : '', node: remote?.name || '', seconds: task && end ? Math.max(0, r((end - task.at) / 1000)) : 0,
-    plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120) },
+    plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120), steps: todos.slice(0, 24).map((t) => ({ text: String(t.content || '').slice(0, 160), state: t.status === 'completed' ? 2 : t.status === 'in_progress' ? 1 : 0 })) },
+    activity: String(c?.activity || '').slice(0, 120), ask: DeviceAsk.open(), pictures: c ? Pictures.forDevice(c) : [],
     write: { now: p?.firstAt ? r(liveRate(live.tokens)) : 0, last: r(known.write), avg: r(stats.write?.avg), max: r(stats.write?.max), line: hist.rate.slice(-60).map(r) },
     read: { last: r(known.read), avg: r(stats.read?.avg), max: r(stats.read?.max) },
     context: { used: r(use.tokens), size: r(use.window) },
@@ -425,5 +445,5 @@ async function snapshot() {
   };
 }
 
-window.Monitor = { ...MonitorExports, wanted, render, snapshot };
+window.Monitor = { ...MonitorExports, wanted, render, snapshot, open, refresh };
 })();

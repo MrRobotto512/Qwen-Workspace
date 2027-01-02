@@ -1694,6 +1694,7 @@ function makeStepRow(c, container, call, rec) {
   };
   const setImage = (src) => {
     body.append(el('img', { class: 'step-shot', src, alt: 'Screenshot' }));
+    Pictures.add(c, src, Pictures.labelOf(call.function.name, safeArgs(call)));
     row.classList.add('open');
   };
   const setDiffBody = (diffText) => {
@@ -1799,6 +1800,8 @@ function makeStepRow(c, container, call, rec) {
           el('button', { class: 'ghost', title: 'Let Qwen continue with its own assumptions', onclick: () => finish(null) }, 'Skip'),
           el('button', { class: 'primary', onclick: submit }, iconEl('arrowUp'), 'Send answers')));
         c.pendingQuestion = {
+          id: DeviceAsk.newId(),
+          questions,
           finish,
           cancel: () => finish(null),
           // Text typed in the message box answers the first unanswered question.
@@ -1835,7 +1838,7 @@ function makeStepRow(c, container, call, rec) {
           renderHistory();
           resolve(v);
         };
-        c.pendingApproval = { finish };
+        c.pendingApproval = { id: DeviceAsk.newId(), opts, finish };
         setActivity(c, 'Waiting for your approval');
         renderHistory();
         const review = () => openReview({ path: opts.path, original: opts.original, modified: opts.modified, pending: true, title: opts.question, onDecide: finish });
@@ -2265,13 +2268,13 @@ DebugLog.setSink((c, text) => api.logWrite(`${c.isSubagent ? 'sub' : 'task'} ${S
 window.addEventListener('error', (e) => api.logWrite('window', `error: ${e.error?.stack || e.message}`));
 window.addEventListener('unhandledrejection', (e) => api.logWrite('window', `unhandled: ${e.reason?.stack || e.reason}`));
 
-function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key }) {
+function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key, onDismiss }) {
   if (ic === 'alert' && typeof text === 'string') api.logWrite('notice', text);
   if (key) $(`#toasts .toast[data-key="${key}"]`)?.remove();
   const node = el('div', { class: 'toast', dataset: key ? { key } : {} });
   const close = () => node.remove();
   node.append(
-    el('div', { class: 't-main' }, iconEl(ic), el('div', { class: 't-text' }, text), el('button', { class: 'icon-btn t-close', title: 'Dismiss', onclick: close }, iconEl('x'))),
+    el('div', { class: 't-main' }, iconEl(ic), el('div', { class: 't-text' }, text), el('button', { class: 'icon-btn t-close', title: 'Dismiss', onclick: () => { close(); onDismiss?.(); } }, iconEl('x'))),
     actions.length
       ? el('div', { class: 't-actions' }, ...actions.map((a) =>
         el('button', { class: a.primary ? 'primary' : 'ghost', onclick: () => { if (!a.keep) close(); a.onClick?.(); } }, a.label)))
@@ -2599,6 +2602,7 @@ function bindUi() {
   $('#sb-update').onclick = onUpdateButton;
   $$('.act[data-view]').forEach((b) => (b.onclick = () => showView(b.dataset.view, true)));
   $('#act-terminal').onclick = () => showTerminal($('#terminal').classList.contains('hidden'));
+  $('#sb-pictures').onclick = () => Monitor.open('pictures');
   $('#sb-monitor').onclick = () => {
     if (!state.ws || !state.conv) return flash('Open a project folder first');
     const shown = !$('#home').classList.contains('hidden') && Monitor.wanted();

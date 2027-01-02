@@ -249,6 +249,24 @@ function asksForChange(text) {
   if (!DO.test(t) || ONLY_ASKS.test(t)) return false;
   return !QUESTION.test(t) || THEN_DO.test(t);
 }
+// Looking up many things one by one (a field test: 45 searches, REGISTRY["jogger"], then
+// REGISTRY["cyclist"], ... until the steps ran out). `asked`: the queries since the last change.
+// Returns what those before have in common with this one when there were too many, else ''.
+const ONE_BY_ONE = 6;
+function oneByOne(asked, query) {
+  const q = String(query || '').trim();
+  const start = q.slice(0, 8);
+  if (q.length < 10 || !/[\p{L}\p{N}]{3}/u.test(start)) return '';
+  const alike = asked.filter((x) => x !== q && x.startsWith(start));
+  if (new Set(alike).size < ONE_BY_ONE) return '';
+  let n = q.length;
+  for (const x of alike) while (!x.startsWith(q.slice(0, n))) n--;
+  const common = q.slice(0, n);
+  // "function " or "document." is no family of names.
+  return /(?:^|\s|\.)$/.test(common) || /^(?:function|const|class|import|export|return|async|private|public|static|window|document|addEventListener)\W*$/i.test(common) ? '' : common;
+}
+const oneByOneRefusal = (common, next) => `Not run: you are looking up one thing after another that begin with \`${common}\`, a step for each. Search once for \`${common}\` to see all of them, or read the file they are in. If you know the names already, you do not need to look them up at all.${next || ''}`;
+
 // For a task that may ask for no change at all: said once, nothing is refused.
 const lookupHint = `\n[QWS: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens. If that is enough, answer the user or make the first change now.]`;
 const lookupRefusal = (next) => `Not run: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens and changed nothing. That is enough to begin. Your next call must change a file: make the first change under NEXT in your notes with edit_file or write_file, even if a detail is open; test_app will show what is wrong. After each change you can look up again.${next}`;
@@ -262,7 +280,7 @@ function covers(ranges, from, to) {
 const NOTED_LINES = 130;
 const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
 
-const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, asksForChange, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+const ToolBudgetExports = { ONE_BY_ONE, oneByOne, oneByOneRefusal, NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, asksForChange, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

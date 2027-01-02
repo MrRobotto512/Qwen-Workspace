@@ -99,6 +99,8 @@ const server = http.createServer((req, res) => {
         ['ask_user', { questions: [{ question: 'Is something rewriting the file?' }] }]
       ][seen.length - 1] || null;
     }
+    if (mode === 'again') call = seen.some((s) => /is in the file already/.test(s.last)) ? null : ['edit_file', { path: 'page.html', old_text: '<p>line 300</p>', new_text: '<p>line 300</p>\n<p>a helper beside it</p>' }];
+    if (mode === 'single') call = seen.some((s) => /Search once for/.test(s.last)) ? null : ['search_code', { query: `<p>line ${seen.length + 10}</p>` }];
     if (mode === 'undo') {
       const swap = (x, y) => ['edit_file', { path: 'page.html', old_text: `<p>line ${x}</p>`, new_text: `<p>line ${y}</p>` }];
       call = seen.some((s) => /changing the same lines back and forth/.test(s.last)) ? null : seen.length % 2 ? swap(200, 'two') : swap('two', 200);
@@ -190,6 +192,15 @@ try {
   if (!/merge\.js looks for exactly `\/\/ MODULES:BEGIN`, which is not in page\.html\. Line 200/.test(seen[2]?.last || '')) fail(`the near text is not named: ${seen[2]?.last}`);
   if (!/dot\.png is a picture/.test(seen[3]?.last || '')) fail(`the picture: ${seen[3]?.last.slice(0, 300)}`);
   if (!/said to ask no questions/.test(seen[4]?.last || '')) fail(`the question: ${seen[4]?.last.slice(0, 300)}`);
+
+  // 13. things looked up one at a time: one search is asked for instead
+  const single = await run('single');
+  if (seen.length !== 8 || single.status !== 'done') fail(`one by one: ${seen.length} requests, ${single.status}, ${seen.at(-1).last.slice(0, 200)}`);
+
+  // 12. an edit that adds something beside a line, sent again and again, is made once
+  await run('again');
+  const copies = fs.readFileSync(path.join(ws, 'page.html'), 'utf8').split('a helper beside it').length - 1;
+  if (copies !== 1 || seen.length > 6) fail(`an added line: ${copies} copies, ${seen.length} requests`);
 
   // 7. an edit that is done, again and again
   const again = await run('done already');

@@ -775,3 +775,25 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .mon-log > div { padding: 2px 0; overflow-wrap: anywhere; }
 .mon-log span { margin-right: 8px; color: var(--text-3); }
 .mon-log .note { color: var(--text-2); }
+
+/* ---------- pictures of a task (the Pictures page of the monitor) ---------- */
+.pic-none { padding: 30px 0; }
+.pic-page { display: grid; gap: 10px; }
+.pic-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pic-title { flex: 1; min-width: 160px; display: grid; overflow-wrap: anywhere; }
+.pic-head .on { background: var(--accent-bg); color: var(--accent-2); }
+.pic-stage { position: relative; display: grid; place-items: center; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; height: min(62vh, 720px); }
+.pic-stage img { width: 100%; height: 100%; object-fit: contain; min-width: 0; min-height: 0; }
+.pic-stage > img, .pic-before { position: absolute; inset: 0; }
+.pic-before { background: var(--bg-2); }
+.pic-line { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--accent); }
+.pic-tag { position: absolute; bottom: 8px; padding: 2px 8px; border-radius: 6px; background: rgba(0, 0, 0, 0.65); color: #fff; font-size: 11.5px; }
+.pic-tag.left { left: 8px; }
+.pic-tag.right { right: 8px; }
+.pic-slider { width: 100%; accent-color: var(--accent); }
+.pic-strip { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.pic-thumb { flex: 0 0 104px; height: 68px; padding: 0; border: 2px solid var(--border); border-radius: 6px; background: var(--bg-2); overflow: hidden; cursor: pointer; }
+.pic-thumb.on { border-color: var(--accent); }
+.pic-thumb img, .pic-newest img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pic-newest { display: flex; align-items: center; gap: 12px; width: 100%; margin-top: 8px; padding: 8px 10px; text-align: left; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; color: inherit; cursor: pointer; }
+.pic-newest img { width: 128px; height: 76px; border-radius: 6px; flex: none; }

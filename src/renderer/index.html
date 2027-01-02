@@ -165,6 +165,7 @@
     <button class="sb" id="sb-folder" title="Switch project folder"><span data-icon="folder"></span><span id="sb-folder-name">No folder</span></button>
     <button class="sb" id="sb-follow" title="When on, the editor opens files as Qwen reads and edits them"><span data-icon="crosshair"></span><span>Follow Qwen</span></button>
     <button class="sb" id="sb-monitor" title="What the model and this PC are doing (shown by itself during a task when no file is open)"><span data-icon="server"></span><span>Monitor</span></button>
+    <button class="sb hidden" id="sb-pictures" title="Test photos and other pictures of this task"><span data-icon="image"></span><span>Pictures</span></button>
     <button class="sb" id="sb-terminal" title="Toggle terminal (Ctrl+`)"><span data-icon="terminal"></span><span>Terminal</span></button>
     <div class="spacer"></div>
     <span class="sb" id="sb-status"></span>
@@ -354,7 +355,7 @@
 
       <div class="section-title">Remote sessions</div>
       <label class="check"><input type="checkbox" id="s-share-enabled" /> Show the monitor on other devices on this network (for example the QWS Monitor app on a Nintendo Switch)</label>
-      <div class="hint">They only see the figures of the monitor and can't change anything. Each new device asks here once. Windows may ask whether QWS may use the network: allow it for private networks.</div>
+      <div class="hint">They see the monitor, the plan and the pictures of the task, no conversations or files. Where you allow it for a device, it can also answer Qwen's questions and approve steps; risky ones stay on this PC. Each new device asks here once. Windows may ask whether QWS may use the network: allow it for private networks.</div>
       <div id="s-share-devices"></div>
       <div class="hint">See and drive this app's conversations from your other PCs (and theirs from here). Pair over your own network — e.g. Tailscale. <b>The pairing code is a password:</b> whoever has it can run this PC's agent with this PC's approval settings.</div>
       <label class="check"><input type="checkbox" id="s-remote-enabled" /> Allow other devices to view and drive this app's sessions</label>
@@ -597,6 +598,8 @@
   <script src="lookfor.js"></script>
   <script src="scenecheck.js"></script>
   <script src="monitor.js"></script>
+  <script src="pictures.js"></script>
+  <script src="deviceask.js"></script>
   <script src="blenderctl.js"></script>
   <script src="skillscan.js"></script>
   <script src="folderhints.js"></script>
