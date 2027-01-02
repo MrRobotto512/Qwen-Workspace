@@ -18,13 +18,18 @@ import java.util.concurrent.Executors;
 public final class Main extends Activity {
   private static final String HOME = "https://qws.invalid/"; // never asked for on the network: see shouldInterceptRequest
   private WebView web;
+  private int gone; // how often in a row the page's process ended
+  private long goneAt = -60_000;
   private Core core;
   private final ExecutorService work = Executors.newFixedThreadPool(6);
 
-  @SuppressLint("SetJavaScriptEnabled")
   @Override protected void onCreate(Bundle b) {
     super.onCreate(b);
     try { core = new Core(getFilesDir()); } catch (Exception e) { throw new RuntimeException(e); }
+    show();
+  }
+  @SuppressLint("SetJavaScriptEnabled")
+  private void show() {
     web = new WebView(this);
     web.setBackgroundColor(0xff121215);
     WebSettings s = web.getSettings();
@@ -34,9 +39,29 @@ public final class Main extends Activity {
     s.setTextZoom(100);
     web.setWebViewClient(new WebViewClient() {
       @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) { return true; } // no other page
+      // Android may end the page's own process, when memory is short for instance: a new page, and it goes on.
+      @Override public boolean onRenderProcessGone(WebView v, android.webkit.RenderProcessGoneDetail d) {
+        if (v != web) return true;
+        web = null;
+        ((android.view.ViewGroup) v.getParent()).removeView(v);
+        v.destroy();
+        long now = android.os.SystemClock.elapsedRealtime();
+        gone = now - goneAt < 60_000 ? gone + 1 : 1;
+        goneAt = now;
+        if (isFinishing() || isDestroyed()) return true;
+        if (gone <= 3) { show(); return true; }
+        android.widget.TextView t = new android.widget.TextView(Main.this);
+        t.setPadding(60, 160, 60, 60);
+        t.setTextSize(18);
+        t.setText("This phone's \"Android System WebView\" keeps stopping. Update it and Chrome in the Play Store, then open QWS Monitor again.");
+        setContentView(t);
+        return true;
+      }
       @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) { return file(r.getUrl().toString()); }
     });
-    web.addJavascriptInterface(new Bridge(), "Native");
+    Bridge bridge = new Bridge();
+    bridge.mine = web;
+    web.addJavascriptInterface(bridge, "Native");
     setContentView(web);
     web.loadUrl(HOME + "index.html");
   }
@@ -48,10 +73,11 @@ public final class Main extends Activity {
   }
   private interface Job { String run(); }
   private final class Bridge {
+    private WebView mine; // the page that asks: an answer never goes to a newer one
     private void answer(int id, Job j) {
       work.execute(() -> {
         String r = j.run();
-        runOnUiThread(() -> { if (web != null) web.evaluateJavascript("App.done(" + id + "," + Core.quote(r) + ")", null); });
+        runOnUiThread(() -> { if (web != null && web == mine) web.evaluateJavascript("App.done(" + id + "," + Core.quote(r) + ")", null); });
       });
     }
     @JavascriptInterface public void find(int id, int port, int ms) { answer(id, () -> core.find(port, ms)); }
@@ -63,6 +89,6 @@ public final class Main extends Activity {
   private void tell(String js) { if (web != null) web.evaluateJavascript(js, null); }
   @Override protected void onPause() { tell("App.away(true)"); super.onPause(); }
   @Override protected void onResume() { super.onResume(); tell("window.App && App.away(false)"); }
-  @Override public void onBackPressed() { web.evaluateJavascript("App.back()", (r) -> { if (!"true".equals(r)) moveTaskToBack(true); }); }
-  @Override protected void onDestroy() { WebView w = web; web = null; w.destroy(); work.shutdownNow(); super.onDestroy(); }
+  @Override public void onBackPressed() { if (web == null) return; web.evaluateJavascript("App.back()", (r) -> { if (!"true".equals(r)) moveTaskToBack(true); }); }
+  @Override protected void onDestroy() { WebView w = web; web = null; if (w != null) w.destroy(); work.shutdownNow(); super.onDestroy(); }
 }

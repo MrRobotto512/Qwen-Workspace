@@ -172,7 +172,7 @@ const PAGES = {
       el('h2', { text: 'Projects' }), el('button', { class: 'item plain', text: '+ New project', onclick: () => newProject(on) }), ...(menu.projects || []).map((p) => item(p, p.in, 'openproject'))];
   }
 };
-const may = (what) => el('div', { class: 'center' }, el('b', { text: 'Not allowed for this phone' }), `On the PC: QWS → Settings → Remote sessions → tick “${what}” for this phone.`);
+const may = (what) => el('div', { class: 'center' }, el('b', { text: 'Not allowed for this phone' }), `On the PC: QWS → Settings → Remote sessions → tick “${what}” for this phone.${what === 'steers' ? ' This needs QWS 0.85 or newer there.' : ''}`);
 // Drawn, not letters: a phone's font may not have them.
 const icon = (...d) => svg('icon', 24, 24, d.map((p) => ['path', { d: p, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]));
 const TABS = [['monitor', ['M3 13h4l3-8 4 14 3-6h4'], 'Monitor'], ['progress', ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4'], 'Progress'], ['chat', ['M4 5h16v11H10l-5 4v-4H4z'], 'Chat'], ['projects', ['M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z'], 'Projects']];
