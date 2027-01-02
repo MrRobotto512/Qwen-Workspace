@@ -18,7 +18,7 @@ if (typeof module !== 'undefined' && module.exports) { module.exports = PeerFile
 
 // `ask(msg)`: to that PC, for reading. `draw()`: the window anew. `me.f` holds everything.
 function create(me, ask, draw) {
-  const f = (me.f = { in: '', dirs: new Map(), open: new Set(), tabs: [], at: '', view: 'chats', q: '', found: null, changes: null, editor: null, diff: null, models: [], turn: 0, why: '' });
+  const f = (me.f = { in: '', dirs: new Map(), open: new Set(), tabs: [], at: '', view: 'chats', q: '', found: null, changes: null, editor: null, diff: null, models: [], turn: 0, why: '', whyChanges: '', foundFor: '', note: '' });
   const host = el('div', { class: 'pv-editor hidden' }), dhost = el('div', { class: 'pv-editor hidden' }), pic = el('img', { class: 'pv-pic hidden' }), note = el('p', { class: 'hint hidden' });
   const say = async (m) => {
     const was = f.in, r = await ask({ do: 'files', ...m, in: f.in });
@@ -31,7 +31,7 @@ function create(me, ask, draw) {
   // Another project is open there: nothing of the old one stays.
   function reset(to = '') {
     f.turn++;
-    Object.assign(f, { in: to, dirs: new Map(), open: new Set(), tabs: [], at: '', found: null, changes: null });
+    Object.assign(f, { in: to, dirs: new Map(), open: new Set(), tabs: [], at: '', found: null, changes: null, why: '', whyChanges: '' });
     show();
     draw();
   }
@@ -47,7 +47,7 @@ function create(me, ask, draw) {
   // Each round of the window: what is on screen, a little at a time.
   async function beat(round) {
     if (f.view === 'files' && (round % 6 === 0 || !f.dirs.size)) for (const p of ['', ...f.open].slice(0, 25)) { if (p && !f.open.has(p)) continue; if (!(await dir(p)) || !me.run) return; }
-    if (f.view === 'changes' && (round % 3 === 0 || !f.changes)) { const r = await say({ op: 'changes' }); if (r) { f.why = r.error || ''; f.changes = r.files || []; } }
+    if (f.view === 'changes' && (round % 3 === 0 || !f.changes)) { const r = await say({ op: 'changes' }); if (r) { f.whyChanges = r.error || ''; f.changes = r.files || []; } }
     const t = f.tabs.find((x) => x.key === f.at);
     if (t && round % 3 === 0) await load(t);
   }
@@ -110,21 +110,24 @@ function create(me, ask, draw) {
   }
   function side() {
     if (f.view === 'changes') {
-      if (f.why) return [el('p', { class: 'hint', text: f.why })];
+      if (f.whyChanges) return [el('p', { class: 'hint', text: f.whyChanges })];
       if (!f.changes) return [el('p', { class: 'hint', text: 'Loading…' })];
       return f.changes.length ? f.changes.map((c) => row(nameOf(c.path), f.at === `d:${c.path}` ? 'on' : '', () => open(c.path, true), { side: `${c.st} +${c.add} −${c.del}`, title: c.path, id: c.path })) : [el('p', { class: 'hint', text: 'Qwen changed no file in the chat that is open there.' })];
     }
-    if (f.found) return [...(f.found.length ? f.found.map((p) => row(nameOf(p), f.at === `f:${p}` ? 'on' : '', () => open(p), { side: p.split('/').slice(0, -1).join('/'), title: p, id: p })) : [el('p', { class: 'hint', text: 'No file with this name.' })]), ...(f.less ? [el('p', { class: 'hint', text: 'The project is very large: not everything was searched.' })] : [])];
+    if (f.found) return [...(f.found.length ? f.found.map((p) => row(nameOf(p), f.at === `f:${p}` ? 'on' : '', () => open(p), { side: p.split('/').slice(0, -1).join('/'), title: p, id: p })) : [el('p', { class: 'hint', text: f.note || 'No file with this name.' })]), ...(f.less ? [el('p', { class: 'hint', text: 'The project is very large: not everything was searched.' })] : [])];
     if (f.why) return [el('p', { class: 'hint', text: f.why })];
     return f.dirs.size ? tree() : [el('p', { class: 'hint', text: 'Loading…' })];
   }
   let typed = null;
-  const box = el('input', { class: 'pv-find', placeholder: 'Find a file by its name…', spellcheck: false, oninput: () => { clearTimeout(typed); typed = setTimeout(search, 250); }, onkeydown: (e) => { if (e.key === 'Escape') { box.value = ''; search(); } if (e.key === 'Enter' && f.found?.length) open(f.found[0]); } });
+  const box = el('input', { class: 'pv-find', placeholder: 'Find a file by its name…', spellcheck: false, oninput: () => { clearTimeout(typed); typed = setTimeout(search, 250); }, onkeydown: (e) => { if (e.key === 'Escape') { box.value = ''; search(); } if (e.key === 'Enter' && f.found?.length && f.foundFor === box.value.trim()) open(f.found[0]); } });
   async function search() {
     const q = f.q = box.value.trim();
     if (!q) { f.found = null; return draw(); }
-    const r = await say({ op: 'find', q });
-    if (r && f.q === q) { f.found = r.files || []; f.less = !!r.more; draw(); }
+    let r = await say({ op: 'find', q });
+    if (!r && me.run && f.q === q) { await new Promise((done) => setTimeout(done, 1000)); if (me.run && f.q === q) r = await say({ op: 'find', q }); } // lost: once more
+    if (!me.run || f.q !== q) return;
+    Object.assign(f, { found: r?.files || [], foundFor: q, less: !!r?.more, note: !r ? 'No answer from that PC. Type again to search.' : r.error || '' }); // never the hits of the word before
+    draw();
   }
   function tabs() {
     return [el('button', { class: `pv-tab${f.at ? '' : ' on'}`, text: 'Monitor', onclick: () => { f.at = ''; show(); draw(); } }), ...f.tabs.map((t) => { const b = el('div', { class: `pv-tab${f.at === t.key ? ' on' : ''}`, title: t.path }, el('button', { text: `${nameOf(t.path)}${t.diff ? ' (changes)' : ''}`, onclick: () => { f.at = t.key; show(); draw(); load(t); } }), el('button', { class: 'x', text: '×', title: 'Close', onclick: () => close(t.key) })); b.dataset.id = t.key; return b; })];

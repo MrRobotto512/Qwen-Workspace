@@ -35,7 +35,7 @@ const TOKENS = [
 // only placeholders are spared; otherwise the value must also not look like code.
 const CONTEXTUAL = [
   // scheme://user:password@host
-  { sure: true, re: /(\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@'"]+:)([^\s@/'"]{3,})(?=@)/gi },
+  { sure: true, re: /([a-z][a-z0-9+.-]{0,30}:\/\/[^\s:/@'"]+:)([^\s@/'"]{3,})(?=@)/gi },
   // Authorization: Bearer xxx / Basic xxx
   { sure: true, re: /(\bAuthorization["']?\s*[:=]\s*["']?(?:Bearer|Basic|Token)\s+)([A-Za-z0-9._~+/=-]{8,})/gi },
   // API_KEY=xxx, "apiKey": "xxx", password: 'xxx', client_secret = "xxx"

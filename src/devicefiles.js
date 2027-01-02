@@ -55,7 +55,7 @@ function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () 
     const now = `${Math.round(st.mtimeMs)}-${st.size}`, name = path.basename(w.real);
     if (isSecret(name) || isSecret(path.basename(String(rel)))) return bad('This file holds secrets, so it is not shown on other PCs.');
     if (rev && rev === now) return { same: true, rev: now };
-    if (PICTURE.test(name) && st.size < 30 * 1024 * 1024) { const p = picture(await fsp.readFile(w.real)); return p ? { path: w.at, picture: p.toString('base64'), rev: now } : bad('This picture can\'t be shown.'); }
+    if (PICTURE.test(name) && st.size < 30 * 1024 * 1024) { const p = picture(await fsp.readFile(w.real)); return p ? { path: w.at, picture: p.toString('base64'), rev: now } : bad('This picture can\'t be shown.', { rev: now }); }
     if (st.size > MAX_TEXT) return bad(`This file is too large to show (${(st.size / 1e6).toFixed(1)} MB).`);
     const buf = await fsp.readFile(w.real);
     if (buf.subarray(0, 8000).includes(0)) return bad('This is not a text file.');

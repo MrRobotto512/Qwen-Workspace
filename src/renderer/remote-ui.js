@@ -21,6 +21,8 @@ async function handleRemoteAsk({ id, kind, payload }) {
 
 // What Qwen changed in the chat on screen, for another PC (src/devicefiles.js).
 const counted = new WeakMap(); // a change → { stamp, add, del }: counting lines is work, and it is asked for again and again
+let serials = 0;
+const serial = new WeakMap(); // a change → a number of its own: another chat may have changed the same file
 async function changesForDevice({ op, path, rev, root }) {
   const moving = { error: 'Another project is being opened there.' };
   if (state.ws?.root !== root) return moving;
@@ -37,7 +39,8 @@ async function changesForDevice({ op, path, rev, root }) {
   }
   const c = all.get(path);
   if (!c) return { error: 'This change is not there any more.' };
-  const is = `${(await api.stamps([path]))[0]}|${c.deleted ? 'D' : ''}|${c.original === null ? -1 : c.original.length}`;
+  if (!serial.has(c)) serial.set(c, ++serials);
+  const is = `${(await api.stamps([path]))[0]}|${c.deleted ? 'D' : ''}|${serial.get(c)}`;
   if (rev === is) return { same: true, rev: is };
   const after = await now(path, c);
   return state.ws?.root !== root ? moving : after === null ? { error: 'This file can\'t be shown.' } : { before: c.original ?? '', after, rev: is };

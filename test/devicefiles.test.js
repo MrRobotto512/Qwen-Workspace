@@ -60,6 +60,7 @@ test('a strange long text does not hold up the cleaning', () => {
   const R = require('../src/redact.js'), t0 = Date.now();
   R.redactText('a.'.repeat(300_000), R.createVault(), []);
   assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
+  assert.ok(!R.redactText(`${'x'.repeat(40)}postgres://me:hunter2secret@db.example/x`, R.createVault(), []).text.includes('hunter2secret'));
   assert.ok(!R.redactText('postgres://me:hunter2secret@db.example/x', R.createVault(), []).text.includes('hunter2secret'));
 });
 test('found by name, the best first', async () => {
