@@ -7,6 +7,7 @@
 //  4. new work for 12 steps, then the same command again and again: kept going past 10, stopped
 //     at 20, and the notice says it kept going and then stopped making new changes.
 // Run under a display: xvfb-run -a npm run test:e2e:stepbudget
+// (The looping commands say "sleep": waiting commands may repeat, others are stopped sooner by cmdrepeat.js.)
 import { electron } from './launch.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -57,11 +58,11 @@ const server = http.createServer((req, res) => {
     }
     if (/fade out/.test(u)) {
       const n = bodies.fade.push(b);
-      return sse(res, n <= 12 ? call(`d${n}`, 'write_file', { path: `fade${n}.txt`, content: `fade ${n}\n` }) : call(`d${n}`, 'run_command', { command: 'node -e "console.log(8)"' }));
+      return sse(res, n <= 9 ? call(`d${n}`, 'write_file', { path: `fade${n}.txt`, content: `fade ${n}\n` }) : call(`d${n}`, 'run_command', { command: `node -e "console.log('sleep 8')"` }));
     }
     if (/check the build/.test(u)) {
       const n = bodies.loop.push(b);
-      return sse(res, call(`c${n}`, 'run_command', { command: 'node -e "console.log(7)"' }));
+      return sse(res, call(`c${n}`, 'run_command', { command: `node -e "console.log('sleep 7')"` }));
     }
     sse(res, say('ok'));
   });

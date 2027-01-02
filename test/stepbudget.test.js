@@ -158,3 +158,12 @@ test('the stop notice follows the check, not a last step that happened to do new
   assert.strictEqual(SB.stopReason(b), 'limit');
   assert.match(SB.stopText(b), /may be stuck in a loop/);
 });
+
+test('fixing takes looking: edits with searches, a failing test and reads in between go on', () => {
+  const b = SB.create(60);
+  const change = { fresh: true, change: true };
+  const r = run(b, (s) => (s === 75 ? 'done' : s === 44 || s === 48 || s === 53 ? change : s === 54 || s === 58 ? { fresh: true } : {}));
+  assert.strictEqual(r.finished, 75);
+  const old = SB.create(60);
+  assert.strictEqual(run(old, (s) => (s >= 40 && s < 50 ? change : { fresh: true })).stopped, 60, 'no change for eight steps');
+});

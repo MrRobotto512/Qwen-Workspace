@@ -40,6 +40,15 @@ function describe() {
   }));
 }
 
+// Where programs are found now: one installed while the app runs (uv, Node) is not in the path
+// the app was started with. Set by main.js.
+let pathNow = () => '';
+const setPath = (f) => { pathNow = f; };
+function programPath() {
+  const p = pathNow();
+  return p ? { PATH: p } : {};
+}
+
 function makeTransport(cfg) {
   if (cfg.type === 'http' || cfg.url) {
     return new StreamableHTTPClientTransport(new URL(cfg.url));
@@ -49,7 +58,7 @@ function makeTransport(cfg) {
     command: cfg.command,
     args: Array.isArray(cfg.args) ? cfg.args : [],
     // The server's own env plus a few overrides; never the full parent environment.
-    env: { ...getDefaultEnvironment(), ...(cfg.env || {}) },
+    env: { ...getDefaultEnvironment(), ...programPath(), ...(cfg.env || {}) },
     cwd: cfg.cwd || undefined,
     stderr: 'ignore'
   });
@@ -152,4 +161,4 @@ function cleanMcpError(err) {
   return msg.slice(0, 400);
 }
 
-module.exports = { connectAll, connectOne, disconnectOne, callTool, describe, setOnChange, parseToolName, toolName, sanitizeId, flattenContent, MAX_IMAGES };
+module.exports = { setPath, connectAll, connectOne, disconnectOne, callTool, describe, setOnChange, parseToolName, toolName, sanitizeId, flattenContent, MAX_IMAGES };

@@ -38,7 +38,10 @@ function headTail(text, max, headShare = 0.4) {
 const savedNote = (file, lines) => `[The full output (${lines} lines) is saved in ${file}: read_file it with start_line to see the part that was cut.]`;
 
 // ---------- pruning old results ----------
-const PRUNE_AT = 0.6; // share of the window at which old results are pruned
+// Share of the window at which old results are pruned. It was 0.6 until v0.81: a field test had Qwen
+// read eight modules it needed side by side (46K tokens, in a 65K window), lose them at 60%, and
+// read them again, four times over, without one edit.
+const PRUNE_AT = 0.78;
 const KEEP_RESULT = 600; // results this short are kept as they are
 
 // Prune in big, rare chunks (v0.64, from Strata's message-boundary cache): the model server
@@ -48,7 +51,7 @@ const KEEP_RESULT = 600; // results this short are kept as they are
 // keeps only the newest PRUNE_TAIL of the window whole and shortens everything before it at
 // once, and the next prune waits until the conversation has grown PRUNE_STEP of the window
 // since then, so most steps change nothing behind the newest message.
-const PRUNE_TAIL = 0.15;
+const PRUNE_TAIL = 0.3;
 const PRUNE_STEP = 0.15;
 // A prune makes the model server read the prompt again, all of it with Qwen3.5 and newer, which
 // cannot go back to a point in the middle. A field report (v0.78): one old result shortened per
@@ -86,10 +89,28 @@ function callLabel(call) {
   return `${name}${what ? ` ${String(what).replace(/\s+/g, ' ').slice(0, 80)}` : ''}`;
 }
 
+// What a file defines, with line numbers, so that only the part needed is read again.
+const DEFINES = /^\s{0,4}(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?\s+([\w$]+)|class\s+([\w$]+)|(?:const|let|var)\s+([\w$]+)\s*=|def\s+(\w+)|(?:pub\s+)?(?:fn|struct|enum|impl)\s+(\w+)|([\w$.]+\[["'][^"']+["']\])\s*=|(#{1,3}\s+\S.{0,50}))/;
+function outline(lines, first) {
+  const out = [];
+  lines.forEach((l, i) => {
+    const m = DEFINES.exec(l);
+    const name = m && m.slice(1).find(Boolean);
+    if (name) out.push(`${name.trim()} ${first + i}`);
+  });
+  if (out.length <= 30) return out.join(', ');
+  const step = out.length / 30;
+  return `${Array.from({ length: 30 }, (_, i) => out[Math.floor(i * step)]).join(', ')} and ${out.length - 30} more`;
+}
 // One line in place of an old result: what ran, how it went, how big it was.
 function summarizeResult(call, content) {
   const t = String(content || '');
   const lines = t.split('\n');
+  const read = call?.function?.name === 'read_file' && /^.{1,300} \((\d+) lines\)(?:, showing lines (\d+)-(\d+))?:$/.exec(lines[0]);
+  if (read) {
+    const has = outline(lines.slice(1), Number(read[2]) || 1);
+    return `[Earlier result of ${callLabel(call)}: ${read[2] ? `lines ${read[2]}-${read[3]} of ${read[1]}` : `${read[1]} lines`}, shortened to save room.${has ? ` It has (name and line): ${has}.` : ''} Read again only the lines you need, with start_line and end_line.]`;
+  }
   const first = lines.find((l) => l.trim()) || '';
   const exit = /^Exit code: (-?\d+)/m.exec(t);
   const errs = (t.match(/\b(error|failed|exception|traceback)\b/gi) || []).length;
@@ -117,7 +138,8 @@ function shrinkCallArgs(call) {
 // Prune messages before `keepFrom` (the recent part stays whole). Returns { messages, pruned,
 // saved } — `saved` in characters. The first message and every user message stay; ids, roles and
 // the order of tool calls and results never change.
-function pruneHistory(messages, keepFrom) {
+// `reads`: what was read of files goes after `keepFrom` too (there are notes on it).
+function pruneHistory(messages, keepFrom, { reads = false } = {}) {
   const out = messages.slice();
   const calls = new Map(); // tool_call_id -> call
   for (const m of out) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
@@ -132,8 +154,9 @@ function pruneHistory(messages, keepFrom) {
   }
   let pruned = 0;
   let saved = 0;
-  for (let i = 1; i < Math.min(keepFrom, out.length); i++) {
+  for (let i = 1; i < (reads ? out.length : Math.min(keepFrom, out.length)); i++) {
     const m = out[i];
+    if (i >= keepFrom && !(m.role === 'tool' && calls.get(m.tool_call_id)?.function?.name === 'read_file')) continue;
     if (m.role === 'tool' && String(m.content || '').length > KEEP_RESULT && !/^\[Earlier result of /.test(m.content)) {
       const call = calls.get(m.tool_call_id);
       const text = laterSame.has(i) ? `[Same as a later result of ${callLabel(call)} — see below.]` : summarizeResult(call, m.content);
@@ -159,7 +182,87 @@ function pruneHistory(messages, keepFrom) {
   return { messages: out, pruned, saved };
 }
 
-const ToolBudgetExports = { PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
+// ---------- notes before old files go ----------
+// A field test (v0.81): eight modules and the page they belong to just did not fit side by side.
+// Qwen read them all, lost the first ones to make room, read those again, and never began. So
+// before several files it read go, the model writes down what it needs from them.
+const NOTES_FROM = 3; // whole or part files about to go
+const filesGoing = (messages, keepFrom) => {
+  const calls = new Map();
+  for (const m of messages) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
+  const out = new Set();
+  messages.slice(0, keepFrom).forEach((m) => {
+    if (m.role !== 'tool' || String(m.content || '').length <= KEEP_RESULT || /^\[(?:Earlier result of|Same as a later)/.test(m.content)) return;
+    const call = calls.get(m.tool_call_id);
+    if (call?.function?.name === 'read_file') out.add(argsOf(call).path || '?');
+  });
+  return [...out];
+};
+// The files still in the conversation as text: the newest read of each part, { path, head, text }.
+function filesInView(messages) {
+  const calls = new Map();
+  for (const m of messages) for (const tc of m.tool_calls || []) calls.set(tc.id, tc);
+  const out = new Map();
+  for (const m of messages) {
+    const call = m.role === 'tool' && calls.get(m.tool_call_id);
+    const t = String(m.content || '');
+    if (call?.function?.name !== 'read_file' || !/^.{1,300} \(\d+ lines\)(?:, showing lines \d+-\d+)?:\n/.test(t)) continue;
+    const head = t.slice(0, t.indexOf('\n') - 1);
+    out.delete(head);
+    const at = /showing lines (\d+)-(\d+)$/.exec(head);
+    out.set(head, { path: argsOf(call).path || '', head, total: Number(/\((\d+) lines\)/.exec(head)[1]), from: at ? Number(at[1]) : 1, to: at ? Number(at[2]) : Number(/\((\d+) lines\)/.exec(head)[1]), text: t.slice(t.indexOf('\n') + 1) });
+  }
+  return [...out.values()];
+}
+// A request of its own, without tools: asked within the conversation, the model called a tool
+// or thought for minutes instead. `room`: characters for all files together.
+function notesRequest({ task, before, done, files, room }) {
+  const share = Math.max(2000, Math.floor(room / Math.max(1, files.length)));
+  const spare = files.reduce((n, f) => n + Math.max(0, share - f.text.length), 0);
+  const big = files.filter((f) => f.text.length > share).length;
+  const max = share + (big ? Math.floor(spare / big) : 0);
+  const text = files.map((f) => `<file name="${f.head}">\n${headTail(f.text, max, 0.6).text}\n</file>`).join('\n');
+  return [
+    { role: 'system', content: 'You write working notes for a coding agent whose memory is too small to keep these files in view. The agent will have only your notes and can look up single lines. Be exact: copy names, signatures, parameter order, units and marker texts as they stand in the files. Write no code except signatures. No introduction.' },
+    { role: 'user', content: `${text}\n\n<task>\n${String(task || '').slice(0, 8000)}\n</task>${done ? `\n\n<done_so_far>\n${done}\n</done_so_far>` : ''}${before ? `\n\n<earlier_notes>\n${before}\n</earlier_notes>` : ''}\n\nWrite the notes the agent needs to finish the task, in at most 900 words:\n1. INTERFACES: what the files expect from each other: every helper they call that is missing or shared, with its exact signature and what the callers pass and use of the result; the shape of what the modules return; how they are registered, with all registered names.\n2. WHERE: in the files to change, the functions and markers that matter, with line numbers.\n3. NEXT: the changes in order, one per line: file, place, what to do. The files are shown as they are now, with all changes made so far: leave out what is done. If the task asks for no change, write under FINDINGS instead what the files say about it.` }
+  ];
+}
+const notesMessage = (notes) => `<system-reminder>
+The text of the files you read was taken out to make room. These are working notes on them, made from their full text:
+
+${notes}
+
+Work from these notes: go on with the first point under NEXT. When a detail is missing, find it with search_code, or read only those lines with start_line and end_line. Whole files are not read again until they change.
+</system-reminder>`;
+// Characters to look up between two changes once there are notes: a page of 450 lines and a module.
+const LOOKUP_ROOM = 36_000;
+// Whether the user's words ask for something to be made or changed, rather than explained. In
+// doubt false: then lookups are not limited.
+// Only where a request begins: "explain how the build works" holds such a word as well.
+const DO = /(?:^|[.!?:;\n]\s*|\n\s*(?:\d+[.)]|[-*•])\s*|\b(?:please|then|and|also|now|to|you|let's|lets|just|first)\s+)(?:add|finish|build|implement|replace|create|write|change|update|make|refactor|remove|delete|rename|move|fix|repair|convert|merge|port|integrate|set up|clean up|optimi[sz]e|improve)\b/i;
+const ONLY_ASKS = /\b(?:don'?t|do not|without)\s+(?:\w+\s+){0,2}(?:change|changing|edit|editing|modify|modifying|touch|touching|write|writing|start)\b|\bonly (?:explain|review|plan|tell|list|describe)|\bjust (?:explain|review|plan|tell|list|describe)|\bI(?:'ll| will| want to| can)? (?:fix|change|do|write|add|make)\b[^.]{0,30}\bmyself\b/i;
+const QUESTION = /^(?:(?:please|hi|hey|hello|ok|okay)[\s,]+|(?:can|could|would) you\s+(?:please\s+)?)*(?:explain|review|describe|summari[sz]e|list|compare|analy[sz]e|audit|tell me|give me|show me|find out|look (?:through|at|into|for)|go through|walk me|check|what|why|how|where|which|who|when|is|are|does|do)\b/i;
+// A question that also says "then fix it" asks for a change.
+const THEN_DO = /\b(?:and|then)\s+(?:please\s+)?(?:fix|change|repair|update|replace|remove|add|implement|correct)\s+(?:it|them|this|that|those|these|the|what|any|all|every)\b/i;
+function asksForChange(text) {
+  const t = String(text || '').trim();
+  if (!DO.test(t) || ONLY_ASKS.test(t)) return false;
+  return !QUESTION.test(t) || THEN_DO.test(t);
+}
+// For a task that may ask for no change at all: said once, nothing is refused.
+const lookupHint = `\n[QWS: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens. If that is enough, answer the user or make the first change now.]`;
+const lookupRefusal = (next) => `Not run: since your notes you have looked up about ${Math.round(LOOKUP_ROOM / 3500)}K tokens and changed nothing. That is enough to begin. Your next call must change a file: make the first change under NEXT in your notes with edit_file or write_file, even if a detail is open; test_app will show what is wrong. After each change you can look up again.${next}`;
+// Whether lines from..to lie within what the notes were made from: [[from, to], ...].
+function covers(ranges, from, to) {
+  let at = from;
+  for (const [a, b] of [...ranges].sort((x, y) => x[0] - y[0])) if (a <= at && b >= at) at = b + 1;
+  return at > to;
+}
+// Reading a whole file again that the notes cover: this many lines or fewer are fine.
+const NOTED_LINES = 130;
+const notedRefusal = ({ path, lines }, text) => `Not run: your notes cover ${path} (${lines} lines), and it has not changed since. Read at most ${NOTED_LINES} lines at a time, or use search_code.${(() => { const o = outline(String(text || '').split(/\r?\n/), 1); return o ? ` It has (name and line): ${o}.` : ''; })()}`;
+
+const ToolBudgetExports = { NOTES_FROM, filesGoing, filesInView, notesRequest, notesMessage, NOTED_LINES, notedRefusal, LOOKUP_ROOM, lookupRefusal, lookupHint, asksForChange, covers, PRUNE_MIN, worthIt, budgetFor, headTail, savedNote, PRUNE_AT, PRUNE_TAIL, PRUNE_STEP, shouldPrune, KEEP_RESULT, callLabel, summarizeResult, shrinkCallArgs, pruneHistory };
 if (typeof module !== 'undefined' && module.exports) module.exports = ToolBudgetExports;
 if (typeof window !== 'undefined') window.ToolBudget = ToolBudgetExports;
 })();

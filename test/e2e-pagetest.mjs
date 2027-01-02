@@ -160,6 +160,29 @@ try {
   if (!/no change/.test(meta)) fail(`the edit row should read "no change": ${meta.slice(0, 400)}`);
   const pushback = bodies.flatMap((b) => b.messages || []).some((m) => m.role === 'user' && /Steps keep failing/.test(String(m.content)));
   if (pushback) fail('QWS pushed back with "Steps keep failing" on a working page');
+
+  // 4. a three.js page whose meshes are never drawn: three.js says nothing, the test does. (A
+  // stand-in that announces itself as three.js does; QWS_THREE: the folder of the real one.)
+  const real = process.env.QWS_THREE;
+  if (real) for (const f of ['three.module.js', 'three.core.js']) if (fs.existsSync(path.join(real, f))) fs.copyFileSync(path.join(real, f), path.join(ws, f));
+  fs.writeFileSync(path.join(ws, 'city.html'), real
+    ? `<canvas id="c"></canvas><script type="module">import * as THREE from './three.module.js';
+      const r = new THREE.WebGLRenderer({ canvas: document.getElementById('c') }); const s = new THREE.Scene(); const cam = new THREE.PerspectiveCamera(); cam.position.z = 5;
+      s.add(new THREE.AmbientLight()); const two = [new THREE.MeshStandardMaterial(), new THREE.MeshStandardMaterial()];
+      for (let i = 0; i < 6; i++) { const g = new THREE.BoxGeometry(); g.clearGroups(); const m = new THREE.InstancedMesh(g, two, 1); m.name = 'tower' + i; m.setMatrixAt(0, new THREE.Matrix4()); s.add(m); }
+      s.add(new THREE.Mesh(new THREE.BoxGeometry(), two[0])); r.render(s, cam);</script>`
+    : `<canvas id="c"></canvas><script>
+      const list = Array.from({ length: 6 }, (_, i) => ({ isMesh: true, isInstancedMesh: true, count: 1, instanceMatrix: { count: 1 }, name: 'tower' + i, material: [{}, {}], geometry: { attributes: { position: { count: 1, array: [0, 0, 0] } }, groups: [] }, matrixWorld: { elements: [1, 0, 0] } }));
+      for (const detail of [{ isScene: true, traverseVisible: (f) => list.forEach(f) }, { info: { render: { calls: 1, triangles: 12 } }, domElement: {} }]) __THREE_DEVTOOLS__.dispatchEvent(new CustomEvent('observe', { detail }));</script>`);
+  const city = await win.evaluate(async () => { const r = await api.guiTestPage({ file: 'city.html' }); return { ...SceneCheck.report(r.scene), errors: r.errors, error: r.error }; });
+  if (city.bad !== 6 || !/NEVER DRAWN[^]*6 meshes have an array of materials but a geometry without groups \(tower0/.test(city.text) || !/6 InstancedMesh have room for one copy only/.test(city.text) || city.errors.length) fail(`the three.js page: ${JSON.stringify(city)}`);
+  if (real) console.log(city.text);
+  // 5. an error names the calls that led to it, with their code
+  fs.writeFileSync(path.join(ws, 'calls.html'), '<script>\nfunction tree(rng) {\n  return rng() * 2;\n}\nfunction place(R) { return tree(R); }\nconst R = { range: 1 };\nasync function boot() {\n  await 0;\n  place(R);\n}\nboot();\n</script>\n');
+  const calls = await win.evaluate(async () => GuiTest.summarizePage(await api.guiTestPage({ file: 'calls.html' }), false));
+  if (!/rng is not a function[^]*How it came to "TypeError: rng is not a function":\n  failed in tree \(calls\.html:3\): return rng\(\) \* 2;\n  called from place \(calls\.html:5\): function place\(R\)[^\n]*\n  called from boot \(calls\.html:9\): place\(R\);/.test(calls)) fail(`the calls before the error: ${calls.slice(0, 700)}`);
+  const plain = await win.evaluate(async () => (await api.guiTestPage({ file: 'counter.html' })).scene ?? null);
+  if (plain !== null) fail(`a page without three.js: ${JSON.stringify(plain)}`);
 } catch (e) {
   fail(String(e).split('\n')[0]);
 } finally {

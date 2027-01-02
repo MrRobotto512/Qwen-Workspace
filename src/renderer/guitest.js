@@ -247,6 +247,7 @@ function summarizePage(r, sent) {
   lines.push(errs.length
     ? `Console errors (${errs.length}) — fix these first:\n${errs.slice(0, 15).map((e) => `- ${e}`).join('\n')}${errs.length > 15 ? `\n- … ${errs.length - 15} more` : ''}`
     : 'No console errors.');
+  for (const t of r.traces || []) lines.push(`How it came to "${t.message}":\n${t.frames.map((f, i) => `${i ? '  called from' : '  failed in'} ${f.name} (${f.file}:${f.line})${f.code ? `: ${f.code}` : ''}`).join('\n')}`);
   if (r.logs?.length) lines.push(`Console output (last ${r.logs.length}):\n${r.logs.map((l) => `  ${l}`).join('\n')}`);
   if (r.shot) {
     lines.push(sent

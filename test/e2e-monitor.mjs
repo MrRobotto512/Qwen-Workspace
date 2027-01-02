@@ -23,12 +23,27 @@ const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-monitor-'));
 const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-smi-'));
 fs.writeFileSync(path.join(bin, 'nvidia-smi'), `#!/bin/sh
 case "$1" in
-*utilization*) printf x >> '${path.join(bin, 'asked')}'; echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20, 200.00, 4, 16"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A], [N/A], 3, 4";;
+*utilization*) printf x >> '${path.join(bin, 'asked')}'; echo "NVIDIA GeForce RTX 4070, 92, 11302, 12282, 61, 143.20, 200.00, 4, 16, 00000000:0B:00.0, Disabled"; echo "NVIDIA GeForce RTX 3060, 7, 5900, 12288, 44, [N/A], [N/A], 3, 4, 00000000:0C:00.0, Enabled";;
 -q) printf 'Attached GPUs : 2\nGPU 00000000:01:00.0\n    PCI\n        Tx Throughput                     : 21000 KB/s\n        Rx Throughput                     : 3475000 KB/s\nGPU 00000000:0C:00.0\n    PCI\n        Tx Throughput                     : N/A\n        Rx Throughput                     : N/A\n';;
 *) echo "NVIDIA GeForce RTX 4070, 12282"; echo "NVIDIA GeForce RTX 3060, 12288";;
 esac
 `.replace(/\n(?=[ G]|')/g, '\\n'), { mode: 0o755 });
 fs.writeFileSync(path.join(ws, 'page.html'), Array.from({ length: 200 }, (_, i) => `<p>line ${i}</p>`).join('\n'));
+const ollamaLog = path.join(bin, 'server.log');
+fs.writeFileSync(ollamaLog, `msg="starting llama-server" cmd="x"
+llama_model_loader: - kv   5:                               general.name str              = Qwen4 35B A3B
+llama_prepare_model_devices: using device CUDA0 (NVIDIA GeForce RTX 4070) (0000:0b:00.0) - 11106 MiB free
+llama_prepare_model_devices: using device CUDA1 (NVIDIA GeForce RTX 3060) (0000:0c:00.0) - 11253 MiB free
+load_tensors:        CUDA0 model buffer size =   614.25 MiB
+load_tensors:        CUDA1 model buffer size =   983.28 MiB
+load_tensors:    CUDA_Host model buffer size = 32798.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =   312.50 MiB
+llama_kv_cache:      CUDA1 KV buffer size =   312.50 MiB
+impl:      CUDA0 MoE cache size =  6607.89 MiB for 9732.00 MiB of host experts, 0% of the misses on the CPU
+impl: 21 layers, q6_K:  1737 slots (67.9%, 21.7 tokens worth)
+impl:      CUDA1 MoE cache size =  6465.25 MiB for 9366.00 MiB of host experts, 0% of the misses on the CPU
+impl: 20 layers, q4_K:  1589 slots (69.0%, 22.1 tokens worth)
+`);
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789ABCD';
 const read = (a, b) => ['read_file', { path: 'page.html', start_line: a, end_line: b }];
 const script = [read(1, 120), read(100, 200), read(1, 100), read(101, 200), read(1, 110), ['run_command', { command: `node -e "1" ${KEY}` }]];
@@ -57,7 +72,7 @@ const server = http.createServer((req, res) => {
   });
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', PATH: `${bin}:${process.env.PATH}` } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(String(e)));
@@ -78,7 +93,7 @@ try {
   let go;
   hold = new Promise((r) => (go = r));
   await win.evaluate(() => { document.querySelector('#prompt').value = 'look at my purple elephant page'; document.querySelector('#btn-send').onclick(); });
-  await shows('Monitor\\s+Live[^]*Thinking[^]*about \\d+ tokens written[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+Load\\s+92%[^]*11\\.0 of 12\\.0 GB[^]*61 °C[^]*143 of 200 W[^]*Gen 4 x16\\s+to card 3\\.5 GB/s\\s+from card 21 MB/s[^]*RTX 3060\\s+Load\\s+7%[^]*44 °C\\s+PCIe\\s+Gen 3 x4\\s+Processor', 'live figures');
+  await shows('Monitor\\s+Live[^]*Thinking[^]*about \\d+ tokens written[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+Doing\\s+Thinking · Qwen4 35B A3B\\s+Its part\\s+21 of 41 layers\\s+Holds\\s+0\\.6 GB fixed · 6\\.5 GB cache · 0\\.3 GB context\\s+Load\\s+92%[^]*11\\.0 of 12\\.0 GB\\s+7\\.4 GB model · 3\\.7 GB everything else[^]*61 °C[^]*143 of 200 W[^]*Gen 4 x16\\s+to card 3\\.5 GB/s\\s+from card 21 MB/s[^]*RTX 3060\\s+also runs the screen\\s+Doing[^]*20 of 41 layers[^]*Load\\s+7%[^]*44 °C\\s+PCIe\\s+Gen 3 x4\\s+Processor', 'live figures');
   const cores = await win.evaluate(() => [document.querySelectorAll('.mon-core').length, navigator.hardwareConcurrency]);
   if (!cores[0] || cores[0] !== cores[1]) fail(`one bar per processor thread: ${cores}`);
   await shows('Loaded models\\s+mock:7b', 'the loaded model');

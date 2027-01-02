@@ -50,6 +50,7 @@ const DEFAULT_SETTINGS = {
   ollamaNodes: [], // extra Ollama servers [{ id, name, baseUrl, enabled, keepAlive }]; "This PC" (baseUrl above) is implicit
   escalation: { failStreak: false, failStreakN: 2, bigPlan: false, bigPlanN: 5 }, // planner-handoff triggers, all off by default
   branchPerTask: false, // agent tasks that edit files start a qwen/<task> branch
+  monitorShare: { enabled: false, devices: [] }, // the monitor, read-only, for allowed devices on this network
   remoteAccess: { enabled: false, port: 8931, token: '' }, // let paired devices view and drive this app's conversations
   devices: [], // paired peers: [{ id, name, url, token }]
   lessonsEnabled: true,
@@ -165,7 +166,7 @@ async function walk(dir, out, limit, maxDepth = 12, depth = 0) {
     if (out.length >= limit) return;
     const abs = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (IGNORED_DIRS.has(e.name)) continue;
+      if (IGNORED_DIRS.has(e.name) || (path.basename(dir) === '.qwen' && ['debug', 'output'].includes(e.name))) continue; // debug reports and saved output: the app's own, full of old text
       out.push(toRel(abs) + '/');
       await walk(abs, out, limit, maxDepth, depth + 1);
     } else if (e.isFile()) {
@@ -263,6 +264,7 @@ app.whenReady().then(() => {
   log('app', `started · ${aboutThisPc()}`);
   createWindow();
   mcp.setOnChange(() => mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.send('mcp:changed', mcp.describe()));
+  mcp.setPath(() => { const e = commandEnv(); return e[Object.keys(e).find((k) => k.toUpperCase() === 'PATH')] || ''; });
   mcp.connectAll(loadSettings().mcpServers).catch(() => {});
   gitAvailable().then((ok) => ok && ensureGitLongPaths()).catch(() => {});
   syncRemote();
@@ -286,6 +288,8 @@ ipcMain.handle('settings:set', (_e, patch, { ifNoModel } = {}) => {
   if (s.remoteAccess?.enabled && !s.remoteAccess.token) {
     s.remoteAccess = { ...s.remoteAccess, token: remoteSessions.makeToken() };
   }
+  // The list of allowed devices changes here only (monitor:share...), not with a saved page.
+  s.monitorShare = { enabled: !!s.monitorShare?.enabled, devices: was.monitorShare?.devices || [] };
   saveSettings(s);
   syncRemote();
   return s;
@@ -355,6 +359,7 @@ ipcMain.handle('fs:exists', async (_e, rel) => {
 ipcMain.handle('fs:write', async (_e, rel, content) => {
   const abs = resolveInWorkspace(rel);
   await fsp.mkdir(path.dirname(abs), { recursive: true });
+  savedHere(abs);
   await fsp.writeFile(abs, content, 'utf8');
   return true;
 });
@@ -505,8 +510,42 @@ function posixGroupAlive(pgid) {
 ipcMain.handle('cmd:background', () => backgroundList());
 ipcMain.handle('cmd:stopBackground', (_e, id) => stopBackground((b) => id == null || b.id === id));
 
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet } = {}) => {
+// A command of the agent: the project's text files before and after it (cmdfiles.js).
+const CmdFiles = require('./cmdfiles.js');
+const Outflow = require('./outflow.js');
+const SceneCheck = require('./renderer/scenecheck.js');
+let filesKnown = { root: null, files: null };
+let watching = 0; // commands running with a look before and after
+let watchId = 0;
+const savedAt = new Map(); // file -> when QWS itself last saved it (the editor, an edit, a revert)
+const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWorkspace('.'), abs).replace(/\\/g, '/'), Date.now()); };
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own } = {}) => {
   const cwd = resolveInWorkspace('.');
+  if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+  const look = async () => {
+    const known = filesKnown.root === cwd ? filesKnown.files : null;
+    const seen = await CmdFiles.snapshot(cwd, IGNORED_DIRS, known).catch(() => null);
+    // A look that ran out of time leaves what is known of the rest, so the next one gets further.
+    if (seen) filesKnown = { root: cwd, files: seen.complete || !known ? seen.files : new Map([...known, ...seen.files]) };
+    return seen;
+  };
+  const alone = watching === 0;
+  const mine = ++watchId;
+  watching++;
+  try {
+    const before = await look();
+    const from = Date.now();
+    const r = await runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
+    const after = before && (await look());
+    if (!after) return r;
+    // Another command meanwhile: whose change it is can't be told, so nothing is put back.
+    const change = await CmdFiles.settle(cwd, before, after, String(rawCommand || ''), { own: Array.isArray(own) ? own : [], restore: alone && watchId === mine, mine: (rel) => (savedAt.get(rel) || 0) >= from });
+    return { ...r, change: { ...change, complete: before.complete && after.complete } };
+  } finally {
+    if (--watching === 0) savedAt.clear();
+  }
+});
+async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
   const shimmed = await shimPython3(rawCommand, cwd);
   let { command, note } = shimmed;
   if (process.platform === 'win32') {
@@ -532,11 +571,24 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
     child.stdin?.end();
     let output = note;
     let done = false;
+    let printed = 0;
+    let flooded = false;
+    const shown = Outflow.outflow((t) => mainWindow?.webContents.send('cmd:output', t));
     let lastOutputAt = Date.now();
     let upAt = 0;
     const append = (d) => {
       const t = d.toString();
-      if (!quiet) mainWindow?.webContents.send('cmd:output', t); // quiet: the app's own look at git
+      if (flooded) return;
+      if (!quiet) shown.add(t); // quiet: the app's own look at git
+      printed += t.length;
+      if (printed > Outflow.FLOOD && !flooded && !done) {
+        flooded = true;
+        killTree(child);
+        const why = '\n[stopped by QWS: the command printed more than 50 MB. Narrow it down, for example to one folder, or send its output to a file.]\n';
+        if (!quiet) shown.add(why);
+        finish(-1, why);
+        return;
+      }
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
       lastOutputAt = Date.now();
@@ -552,6 +604,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
       clearInterval(watch);
       clearTimeout(grace);
       output += extra;
+      shown.flush(); // before the exit code shows
       if (output.length > MAX_CMD_OUTPUT) output = '[...output truncated...]\n' + output.slice(-MAX_CMD_OUTPUT);
       resolve({ code, output });
     };
@@ -613,7 +666,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
       finish(code);
     });
   });
-});
+}
 
 // ---------- syntax check after a write (src/syntaxcheck.js) ----------
 const SyntaxCheck = require('./syntaxcheck.js');
@@ -738,7 +791,7 @@ function runQuiet(cmd, args, timeoutMs = 20_000) {
     let out = '';
     let child;
     try {
-      child = spawn(cmd, args, { windowsHide: true });
+      child = spawn(cmd, args, { windowsHide: true, env: commandEnv() }); // finds what was installed meanwhile
     } catch (e) {
       return resolve({ code: -1, out: e.message });
     }
@@ -795,6 +848,23 @@ async function guiActions(source, actions, shot) {
 // file); clicks and keys go straight to the page as input events, so no OS automation is needed.
 const PAGE_W = 1024;
 const PAGE_H = 768;
+// The line of code of each call, for files of the project.
+async function withCode(traces) {
+  const texts = new Map();
+  for (const t of traces) {
+    for (const f of t.frames) {
+      f.file = path.basename(decodeURIComponent(new URL(f.url).pathname));
+      if (!f.url.startsWith('file:')) continue;
+      if (!texts.has(f.url)) {
+        const abs = fileURLToPath(f.url.replace(/[?#].*$/, ''));
+        resolveInWorkspace(abs); // throws outside the project
+        texts.set(f.url, (await fsp.readFile(abs, 'utf8')).split(/\r?\n/));
+      }
+      f.code = (texts.get(f.url)[f.line - 1] || '').trim().slice(0, 160);
+    }
+  }
+  return traces;
+}
 ipcMain.handle('gui:testPage', async (_e, opts) => {
   const parsed = GuiTest.parseActions(opts?.actions);
   if (parsed.error) return { error: parsed.error };
@@ -860,6 +930,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
   });
   const errors = new Map(); // message -> count
   const logs = [];
+  const traces = []; // calls that led to an error
   let crashed = null;
   let loadError = null;
   const wc = win.webContents;
@@ -869,7 +940,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
     const where = d.sourceId ? ` (${path.basename(String(d.sourceId))}${d.lineNumber ? `:${d.lineNumber}` : ''})` : '';
     const text = `${String(d.message).slice(0, 300)}${where}`;
     if (levelName(d.level) === 'error') errors.set(text, (errors.get(text) || 0) + 1);
-    else if (logs.length < 200) logs.push(text);
+    else if (logs.length < 200 && !/Electron Security Warning/.test(text)) logs.push(text); // (about this window, not the page)
   });
   wc.on('render-process-gone', (_ev, details) => { crashed = details?.reason || 'renderer gone'; });
   wc.on('did-fail-load', (_ev, code, desc, url, isMain) => { if (isMain) loadError = `${desc} (${code}) for ${url}`; });
@@ -895,6 +966,28 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
       return null;
     }
   };
+  // Listen for three.js scenes from the start (scenecheck.js). Without it the test goes on as before.
+  try {
+    await win.loadURL('about:blank'); // there is nothing to attach to before a first page
+    wc.debugger.attach('1.3');
+    // Who called what: the console names only the line that failed, and the mistake is often in
+    // the call before it (a field test: "rng is not a function", passed in three calls earlier).
+    wc.debugger.on('message', (_ev, method, params) => {
+      const d = method === 'Runtime.exceptionThrown' && params.exceptionDetails;
+      if (!d || traces.length >= 3) return;
+      const frames = (d.stackTrace?.callFrames || []).filter((f) => /^(?:file|https?):/.test(f.url)).slice(0, 6);
+      const message = String(d.exception?.description || d.text || '').split('\n')[0].slice(0, 200);
+      const at = frames[0] && `${frames[0].url}:${frames[0].lineNumber}`;
+      // An error in every frame of an animation is one error.
+      if (frames.length > 1 && !traces.some((t) => t.message === message && `${t.frames[0].url}:${t.frames[0].line - 1}` === at)) traces.push({ message, frames: frames.map((f) => ({ name: f.functionName || '(top level)', url: f.url, line: f.lineNumber + 1 })) });
+    });
+    await Promise.race([
+      wc.debugger.sendCommand('Page.enable').then(() => wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: SceneCheck.LISTEN })).then(() => wc.debugger.sendCommand('Runtime.enable')),
+      sleep(2000)
+    ]);
+  } catch {
+    /* another debugger, or none */
+  }
   const t0 = Date.now();
   let loaded = false;
   try {
@@ -995,6 +1088,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
         out.interactive = Number(facts.interactive) || 0;
         out.hasCanvas = !!facts.canvas;
         out.wantsCanvas = !!facts.wantsCanvas;
+        out.scene = await wc.executeJavaScript(SceneCheck.CHECK, true).catch(() => null);
       }
     }
   } catch (e) {
@@ -1003,6 +1097,7 @@ ipcMain.handle('gui:testPage', async (_e, opts) => {
     out.crashed = crashed;
     out.errors = [...errors].map(([m, n]) => (n > 1 ? `${m} ×${n}` : m));
     out.logs = logs.slice(-20);
+    out.traces = await withCode(traces).catch(() => []);
     if (!win.isDestroyed()) win.destroy();
   }
   return out;
@@ -1602,6 +1697,9 @@ async function streamOllama(s, payload, signal, send) {
     options: { temperature: Number(s.temperature), num_ctx: contextLength }
   };
   if (payload.tools?.length) body.tools = payload.tools;
+  // A short answer, straight away: a reasoning model thought for two minutes about its notes and
+  // then wrote none. (Neither setting loads the model anew.)
+  if (payload.brief) { body.think = false; body.options.num_predict = Number(payload.brief); }
   const res = await postTuned(root, s.model, contextLength, (tuned) => fetch(`${root}/api/chat`, {
     method: 'POST',
     headers: apiHeaders(s),
@@ -1860,7 +1958,28 @@ const remoteDeps = {
   stop: (id) => askRenderer('stop', { id })
 };
 
+const monitorShare = require('./monitorshare');
+const shareDeps = {
+  name: () => os.hostname(),
+  devices: () => loadSettings().monitorShare?.devices || [],
+  allow: ({ id, name }) => {
+    const s = loadSettings();
+    const devices = (s.monitorShare?.devices || []).filter((d) => d.id !== id);
+    s.monitorShare = { ...s.monitorShare, devices: [...devices, { id, name, at: Date.now() }].slice(-20) };
+    saveSettings(s);
+  },
+  ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed === true,
+  snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 1, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; }
+};
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDeps.devices().map((d) => ({ id: d.id, name: d.name, at: d.at })) }));
+ipcMain.handle('monitor:shareForget', (_e, id) => {
+  const s = loadSettings();
+  s.monitorShare = { ...s.monitorShare, devices: (s.monitorShare?.devices || []).filter((d) => d.id !== id) };
+  saveSettings(s);
+});
+
 function syncRemote() {
+  monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });
   remoteSessions.syncServer(loadSettings(), remoteDeps, (m) => console.log(m));
 }
 
@@ -1901,6 +2020,11 @@ ipcMain.handle('shell:openExternal', (_e, url) => {
 
 // ---------- hardware & local models ----------
 let loadAsked = null; // one look at a time
+// What each card holds of the loaded models: [[{ name, layers, modelMB, ... }], ...], a list per card.
+ipcMain.handle('monitor:gpuJobs', async (_e, pcis, loaded) => {
+  const g = require('./gpujobs');
+  return g.jobs(await g.loadsNow(), (Array.isArray(pcis) ? pcis : []).slice(0, 16).map((pci) => ({ pci: String(pci) })), Math.min(8, Number(loaded) || 0));
+});
 ipcMain.handle('monitor:hardware', (_e, withCards) => (loadAsked ||= liveLoad({ withCards: withCards !== false }).finally(() => { loadAsked = null; })));
 ipcMain.handle('system:specs', async (_e, force) => withGpuPlan(await detectSpecs(force), loadSettings()));
 
@@ -3381,6 +3505,9 @@ function commandEnv() {
   const login = loginShellPath();
   if (login) parts.push(login);
   if (g.after.length) parts.push(g.after.join(path.delimiter));
+  // Started from a Git Bash window, the app inherits a PATH where Git's find comes before
+  // Windows' own: `find /c /v ""`, which counts lines, then walked the whole C: drive.
+  if (process.platform === 'win32') parts.unshift(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32'));
   env[key] = parts.filter(Boolean).join(path.delimiter);
   return env;
 }

@@ -50,10 +50,10 @@ let cpuAt = 0;
 let linkAt = 0;
 let link = []; // per card: MB/s to and from it
 const field = (x) => (Number.isFinite(Number(x)) ? Number(x) : 0); // "[N/A]" on some cards
-const CARD_FIELDS = ['name', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit', 'pcie.link.gen.current', 'pcie.link.width.current'];
+const CARD_FIELDS = ['name', 'utilization.gpu', 'memory.used', 'memory.total', 'temperature.gpu', 'power.draw', 'power.limit', 'pcie.link.gen.current', 'pcie.link.width.current', 'pci.bus_id', 'display_active'];
 function parseCards(out) {
   return String(out || '').trim().split(/\r?\n/).filter(Boolean).map((l) => l.split(',').map((x) => x.trim())).filter((x) => x.length >= 6)
-    .map(([name, util, used, total, temp, watts, limit, gen, width]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts), limitW: field(limit), pcieGen: field(gen), pcieWidth: field(width) }));
+    .map(([name, util, used, total, temp, watts, limit, gen, width, pci, screen]) => ({ name, util: field(util), usedMB: field(used), totalMB: field(total), temp: field(temp), watts: field(watts), limitW: field(limit), pcieGen: field(gen), pcieWidth: field(width), pci: pci || '', screen: /^enabled|^yes/i.test(screen || '') }));
 }
 // "Rx Throughput : 3475000 KB/s" in `nvidia-smi -q`, one pair per card in the same order. Rx is
 // what the card receives.
@@ -94,7 +94,37 @@ function stopDisk() {
   disk.proc?.kill();
   disk = { proc: null, askedAt: 0, last: null, before: null };
 }
-const DISK_SCRIPT = (pid) => `while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"; [Console]::WriteLine("$($d.DiskReadBytesPersec) $($d.DiskWriteBytesPersec)"); Start-Sleep -Seconds 2 }`;
+// Windows gives the processor's temperature to administrators only, if at all. LibreHardwareMonitor
+// and MSI Afterburner share theirs with every program while they run: whichever is there is read
+// (0x80 is Afterburner's number for the processor's temperature), and looked for again now and then.
+const TEMP_SCRIPT = [
+  'function LhmTemp { $t = Get-CimInstance -Namespace root/LibreHardwareMonitor -ClassName Sensor -Filter "SensorType=\'Temperature\'" -ErrorAction Stop | Where-Object { $_.Identifier -match \'cpu\' -and $_.Name -match \'Package|Tctl|Tdie|CPU\' } | Sort-Object { $_.Name -notmatch \'Package|Tctl\' } | Select-Object -First 1; if ($t) { [double]$t.Value } }',
+  'function MahmTemp { $m = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting(\'MAHMSharedMemory\', \'Read\'); try { $v = $m.CreateViewAccessor(0, 0, \'Read\'); $h = $v.ReadUInt32(8); $n = $v.ReadUInt32(12); $z = $v.ReadUInt32(16); for ($i = 0; $i -lt $n; $i++) { if ($v.ReadUInt32($h + $i * $z + 1320) -eq 128) { [double]$v.ReadSingle($h + $i * $z + 1300); break } }; $v.Dispose() } finally { $m.Dispose() } }',
+  // Its newer versions have no WMI, but a small web server on this PC.
+  'function WebTemp { $r = Invoke-RestMethod -Uri http://127.0.0.1:8085/data.json -TimeoutSec 1 -ErrorAction Stop; $todo = New-Object Collections.Stack; $todo.Push($r); $best = $null; while ($todo.Count) { $x = $todo.Pop(); if ("$($x.SensorId)" -match \'^/(amd|intel)?cpu/.*temperature/\' -and $x.Text -match \'Package|Tctl|Tdie|CPU\' -and "$($x.Value)" -match \'(\\d+)\') { $n = [double]$Matches[1]; if ($null -eq $best -or $x.Text -match \'Package|Tctl\') { $best = $n } }; foreach ($k in $x.Children) { $todo.Push($k) } }; if ($best) { $best } }',
+  '$from = $null; $wait = 0'
+].join('; ');
+const TEMP_READ = '$t = $null; if (-not $from -and $wait-- -le 0) { $wait = 30; foreach ($f in \'LhmTemp\', \'MahmTemp\', \'WebTemp\') { try { $x = & $f; if ($x -gt 1 -and $x -lt 130) { $from = $f; break } } catch {} } }; if ($from) { try { $t = & $from } catch { $from = $null } }; $c = if ($t -gt 1 -and $t -lt 130) { [int]$t } else { \'-\' }';
+const DISK_SCRIPT = (pid) => `${TEMP_SCRIPT}; while (Get-Process -Id ${pid} -ErrorAction SilentlyContinue) { $d = Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -Filter "Name='_Total'"; ${TEMP_READ}; [Console]::WriteLine("$($d.DiskReadBytesPersec) $($d.DiskWriteBytesPersec) $c"); Start-Sleep -Seconds 2 }`;
+// "2200000 0 63" -> speeds in MB/s and the temperature, null where nobody shares one.
+function parseSensors(text) {
+  const m = /(\d+) (\d+) (\d+|-)\s*$/.exec(String(text).trim());
+  return m ? { read: Number(m[1]) / 1e6, write: Number(m[2]) / 1e6, cpuTemp: m[3] === '-' ? null : Number(m[3]) } : null;
+}
+// Linux: the processor's own sensor (k10temp: AMD, coretemp: Intel).
+function linuxCpuTemp(root = '/sys/class/hwmon') {
+  try {
+    for (const d of fs.readdirSync(root)) {
+      const name = fs.readFileSync(`${root}/${d}/name`, 'utf8').trim();
+      if (!/^(?:k10temp|zenpower|coretemp|cpu_thermal)$/.test(name)) continue;
+      const t = Number(fs.readFileSync(`${root}/${d}/temp1_input`, 'utf8')) / 1000;
+      if (t > 1 && t < 130) return Math.round(t);
+    }
+  } catch {
+    /* no such sensor */
+  }
+  return null;
+}
 function diskNow(platform = process.platform) {
   disk.askedAt = Date.now();
   if (platform === 'win32') {
@@ -105,8 +135,8 @@ function diskNow(platform = process.platform) {
       p.on('error', gone);
       p.on('exit', gone);
       p.stdout.on('data', (d) => {
-        const m = /(\d+) (\d+)\s*$/.exec(String(d).trim());
-        if (m) disk.last = { read: Number(m[1]) / 1e6, write: Number(m[2]) / 1e6 };
+        const got = parseSensors(d);
+        if (got) disk.last = got;
         if (Date.now() - disk.askedAt > 10_000) stopDisk();
       });
     }
@@ -140,7 +170,9 @@ async function liveLoad({ withCards = true } = {}) {
   cpuBefore = now;
   cpuAt = Date.now();
   const ramGB = os.totalmem() / 1024 ** 3;
-  return { cards, cores, cpuPct: cores.length ? Math.round(cores.reduce((a, b) => a + b, 0) / cores.length) : 0, threads: cores.length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3, disk: diskNow() };
+  const io = diskNow();
+  const cpuTemp = process.platform === 'linux' ? linuxCpuTemp() : io?.cpuTemp ?? null;
+  return { cards, cores, cpuPct: cores.length ? Math.round(cores.reduce((a, b) => a + b, 0) / cores.length) : 0, threads: cores.length, ramGB, ramUsedGB: ramGB - os.freemem() / 1024 ** 3, disk: io, cpuTemp, tempNote: process.platform === 'win32' && !!io && cpuTemp == null };
 }
 
 async function detectGpus(ramGB) {
@@ -233,4 +265,4 @@ function withGpuPlan(specs, settings = {}) {
   return { ...specs, gpu: plannedGpu(specs.gpus, { use: settings.gpuUse || 'all', customGB: settings.gpuCustomGB }), gpuLargest: specs.gpu };
 }
 
-module.exports = { liveLoad, parseCards, parseLink, threadLoad, stopDisk, cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };
+module.exports = { parseSensors, linuxCpuTemp, liveLoad, parseCards, parseLink, threadLoad, stopDisk, cardMemory, detectSpecs, plannedGpu, withGpuPlan, PER_CARD_OVERHEAD_GB };

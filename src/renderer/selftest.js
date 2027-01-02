@@ -77,7 +77,9 @@ function judge(report, { game = true } = {}) {
   const lines = steps.map((s) => `${s.passed ? '✓' : '✗'} ${s.step}: ${s.detail}`);
   const failed = steps.filter((s) => !s.passed).map((s) => s.step);
   const who = asGame ? 'the game' : 'the page';
-  return { ok: true, passed, steps, text: `Self-test (measured by ${who} itself): ${passed ? `every step passed (${steps.length})` : `${failed.length} of ${steps.length} steps failed (${failed.join(', ')}) — ${asGame ? 'the game' : 'it'} is not done`}.\n${lines.join('\n')}` };
+  const absent = asGame ? CORE.filter(([c]) => !given.some((x) => norm(x.step) === c)).map(([c]) => `"${c}"`) : [];
+  const how = absent.length ? `\nNothing is broken in ${absent.join(', ')}: window.selfTest() does not test it yet. Add ${absent.length === 1 ? 'a step' : 'steps'} with exactly ${absent.length === 1 ? 'this name' : 'these names'} to the list it returns, each measured after scripted input: "move": press a movement key and compare the position before and after; "act": use the main action (for a city to walk in: switch the mode, or pick something) and compare the state; "hud": read the text on the screen. Example: {"step": "move", "passed": after !== before, "detail": "x 0 → 4.2"}.` : '';
+  return { ok: true, passed, steps, text: `Self-test (measured by ${who} itself): ${passed ? `every step passed (${steps.length})` : `${failed.length} of ${steps.length} steps failed (${failed.join(', ')}) — ${asGame ? 'the game' : 'it'} is not done`}.\n${lines.join('\n')}${how}` };
 }
 
 // The line test_app adds for a page that looks like a game (it draws on a <canvas>) but has no

@@ -229,3 +229,28 @@ test('hardware figures: cards with and without power and link, and every process
   assert.deepStrictEqual(H.threadLoad([th(100, 0), th(100, 0)], [th(125, 75), th(200, 0)]), [75, 0]);
   assert.deepStrictEqual(H.threadLoad(null, [th(1, 1)]), [0]);
 });
+
+test('thread bars stand in even rows', () => {
+  assert.deepStrictEqual([4, 12, 16, 24, 32, 64, 0].map((n) => M.perRow(n, 24)), [4, 12, 16, 24, 16, 22, 1]);
+  assert.deepStrictEqual([12, 16, 24, 32].map((n) => M.perRow(n, 12)), [12, 8, 12, 11]);
+});
+
+test('average and highest speeds of a task', () => {
+  const step = (prompt, reused, promptMs, output, rate) => ({ kind: 'response', ok: true, at: 5, promptTokens: prompt, cachedTokens: reused, promptMs, completionTokens: output, genTokPerSec: rate });
+  const s = M.speedStats(M.steps([step(10_000, 0, 10_000, 100, 50), step(12_000, 10_000, 1000, 300, 100), step(12_100, 12_000, 20, 30, 400), step(12_200, null, 900, 5, 999)]));
+  assert.deepStrictEqual([Math.round(s.write.avg), s.write.max, Math.round(s.read.avg), s.read.max], [85, 100, 1091, 2000]);
+  assert.deepStrictEqual(M.speedStats([]), { write: null, read: null });
+});
+
+test('disk speeds and the processor temperature, where someone shares it', () => {
+  const H = require('../src/hardware.js');
+  const fs = require('fs');
+  const dir = fs.mkdtempSync(require('path').join(require('os').tmpdir(), 'qw-hwmon-'));
+  assert.deepStrictEqual(H.parseSensors('1 2 3\r\n2200000 0 63\r\n'), { read: 2.2, write: 0, cpuTemp: 63 });
+  assert.deepStrictEqual(H.parseSensors('5000000 1000000 -'), { read: 5, write: 1, cpuTemp: null });
+  assert.strictEqual(H.parseSensors('error'), null);
+  for (const [i, name, temp] of [[0, 'nvme', '41000'], [1, 'k10temp', '62750']]) { fs.mkdirSync(`${dir}/hwmon${i}`); fs.writeFileSync(`${dir}/hwmon${i}/name`, `${name}\n`); fs.writeFileSync(`${dir}/hwmon${i}/temp1_input`, temp); }
+  assert.strictEqual(H.linuxCpuTemp(dir), 63);
+  assert.strictEqual(H.linuxCpuTemp('/nowhere'), null);
+  fs.rmSync(dir, { recursive: true });
+});

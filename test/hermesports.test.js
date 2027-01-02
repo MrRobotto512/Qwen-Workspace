@@ -151,3 +151,29 @@ test('secrets are hidden with stable placeholders and restored for writes', () =
   const pem = RD.redactText('-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----', RD.createVault());
   assert.match(pem.text, /^«redacted secret #1 \(private key…\)»$/);
 });
+
+test('an old read leaves an outline with line numbers, so only the part needed is read again', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  const call = { function: { name: 'read_file', arguments: '{"path":"modules/a.js"}' } };
+  const body = ['// head', 'const PAL = {};', 'function wall(a){', '    const inner = 1;', '        let deep = 2;', '}', 'REGISTRY["glass-tower"] = function create(){', '};'].join('\n');
+  const t = T.summarizeResult(call, `modules/a.js (260 lines), showing lines 101-108:\n${body}\n[152 more lines. Call read_file with start_line=109 to continue.]`);
+  assert.match(t, /lines 101-108 of 260.*PAL 102, wall 103, inner 104, REGISTRY\["glass-tower"\] 107\. Read again only the lines you need/);
+  assert.ok(/^\[Earlier result of /.test(t));
+  const many = T.summarizeResult(call, `a.js (400 lines):\n${Array.from({ length: 400 }, (_, i) => `function f${i}(){}`).join('\n')}`);
+  assert.ok(/and 370 more/.test(many) && many.length < 900);
+});
+
+test('notes cover the lines they were made from, and no others', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  assert.ok(T.covers([[200, 400], [1, 200]], 1, 390) && !T.covers([[1, 40]], 1, 200) && !T.covers([[1, 40], [60, 90]], 30, 80) && !T.covers([], 1, 1));
+  const call = (id, path) => ({ role: 'assistant', content: '', tool_calls: [{ id, function: { name: 'read_file', arguments: JSON.stringify({ path }) } }] });
+  const v = T.filesInView([call('1', 'a.js'), { role: 'tool', tool_call_id: '1', content: 'a.js (900 lines), showing lines 41-80:\nx' }, call('2', 'b.js'), { role: 'tool', tool_call_id: '2', content: 'b.js (3 lines):\ny' }]);
+  assert.deepStrictEqual(v.map((f) => [f.path, f.from, f.to, f.total, f.text]), [['a.js', 41, 80, 900, 'x'], ['b.js', 1, 3, 3, 'y']]);
+});
+
+test('a task that asks for a change, and one that only asks', () => {
+  const { asksForChange } = require('../src/renderer/toolbudget.js');
+  for (const t of ['Fix the login', 'NemoChunk.html is a city.\n\nFinish it:\n1. Add T', 'please add a dark mode', 'can you make the button blue?', 'Check the code for bugs and fix them', 'The login is broken. Fix it.', 'I want you to add a menu']) assert.ok(asksForChange(t), t);
+  for (const t of ['Review these modules and say what to fix', 'explain how the merge works', 'Can you explain what to change?', 'Plan how to add a login, do not change anything', 'just list what you would fix', 'hello', '',
+    'Give me an overview of how the build works', 'Look through the project and tell me where the move logic lives', 'Find out how the update check works and tell me', 'Tell me how the write path works', 'Check the code for bugs and give me a list, I will fix them myself']) assert.ok(!asksForChange(t), t);
+});

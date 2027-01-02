@@ -722,7 +722,7 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .mon-dot.writing, .mon-dot.thinking, .mon-dot.silent { background: var(--green, #4ade80); }
 .mon-dot.reading, .mon-dot.loading, .mon-dot.tool { background: var(--accent); }
 .mon-dot.waiting { background: var(--yellow, #e3b341); }
-.mon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(138px, 1fr)); gap: 8px; }
+.mon-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(138px, 1fr)); gap: 8px; }
 .mon-tile { padding: 7px 10px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .mon-t { font-size: 12px; color: var(--text-2); }
 .mon-v { margin: 1px 0; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -747,18 +747,24 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 .mon-strip .on { padding: 1px 7px; border-radius: 4px; background: var(--accent-bg); color: var(--accent-2); font-weight: 600; }
 .mon-step { margin-left: auto; }
 .mon-progress { margin: 5px 0 10px; }
-.mon-panels { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 8px; margin-top: 8px; }
+/* Every row fills the width: the cards side by side, then the processor, then memory and disks. */
+.mon-panels { display: grid; gap: 8px; margin-top: 8px; container-type: inline-size; }
+.mon-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(225px, 1fr)); gap: 8px; }
+.mon-lines { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0 20px; }
 .mon-panel { padding: 8px 10px; background: var(--bg-2); border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .mon-pt { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 4px; font-size: 12.5px; }
 .mon-line { display: grid; grid-template-columns: 74px minmax(84px, auto) 1fr; align-items: center; gap: 6px; min-height: 20px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.mon-line.mon-wide { grid-template-columns: 76px 1fr; }
+.mon-line.mon-wide .mon-x { white-space: normal; }
 .mon-line .mon-n { color: var(--text-2); }
 .mon-line.small .mon-x { color: var(--text-3); white-space: nowrap; }
 .mon-line.hot .mon-x { color: var(--yellow); }
 .mon-line svg { display: block; width: 100%; height: 14px; }
 .mon-line polyline { fill: none; stroke: var(--accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .mon-line .mon-bar { margin-top: 0; }
-.mon-panel.wide { grid-column: 1 / -1; }
-.mon-cores { display: grid; grid-template-columns: repeat(auto-fill, minmax(21px, 1fr)); gap: 3px; margin-top: 6px; }
+.mon-note .mon-s { grid-column: 2 / -1; }
+.mon-cores { display: grid; grid-template-columns: repeat(var(--narrow), minmax(0, 1fr)); gap: 3px; margin-top: 6px; }
+@container (min-width: 560px) { .mon-cores { grid-template-columns: repeat(var(--wide), minmax(0, 1fr)); } }
 .mon-core { position: relative; height: 34px; border-radius: 3px; background: var(--bg-0); overflow: hidden; display: flex; align-items: flex-end; justify-content: center; }
 .mon-corefill { position: absolute; left: 0; right: 0; bottom: 0; background: var(--accent); opacity: .55; }
 .mon-corefill.full { background: var(--yellow); }

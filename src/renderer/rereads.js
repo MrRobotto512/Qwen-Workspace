@@ -37,6 +37,23 @@ function commandRead(command) {
   return { path, start: skip + 1, end: first ? skip + first : null };
 }
 
+// The same through a small program: node -e "...readFileSync('a.js')...for(let i=0;i<126;i++)console.log(L[i])"
+// (a field test: two dozen of them, all modules three times over). Only for counting, never for approvals.
+const NODE = /^\s*node\s+(?:-e|--eval|-p)\s/i;
+const WRITES = /write|append|unlink|\brm\b|rmSync|rename|copyFile|mkdir|child_process|exec|spawn|fetch|http|\beval\b|&&|\|\||[^=]>\s*[\w"']+\.\w+\s*$/i;
+const scriptLooks = (command) => NODE.test(command) && /readFileSync|readdirSync/.test(command) && /console\.log|\s-p\s/.test(command) && !WRITES.test(command.replace(/=>/g, ''));
+function scriptRead(command) {
+  const t = String(command || '');
+  if (!scriptLooks(t) || /readdirSync|indexOf|includes|match|\.test\(|filter|search/.test(t)) return null;
+  const files = [...new Set([...t.matchAll(/readFileSync\(\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1].replace(/\\+/g, '/').replace(/^\.\//, '')))];
+  if (files.length !== 1 || !PATH.test(files[0])) return null;
+  const loop = /\b(?:let|var)\s+(\w+)\s*=\s*(\d+)\s*;\s*\1\s*<(=?)\s*(\d+)/.exec(t);
+  if (loop) return { path: files[0], start: Number(loop[2]) + 1, end: Number(loop[4]) + (loop[3] ? 1 : 0) };
+  const cut = /split\([^)]*\)\s*\.slice\(\s*(\d+)\s*(?:,\s*(\d+)\s*)?\)/.exec(t);
+  if (cut) return { path: files[0], start: Number(cut[1]) + 1, end: cut[2] ? Number(cut[2]) : null };
+  return /\.(?:slice|substring|substr|length)\b/.test(t) ? null : { path: files[0], start: 1, end: null };
+}
+
 // Count one read. `watch`: an object kept for the task, { files: {} }. `print`: a fingerprint of
 // the file now. Returns how often the least-read of these lines has been read since a change.
 function note(watch, { path, start, end, lines, print }) {
@@ -79,7 +96,7 @@ function refusal({ path, start, end, lines, times }) {
 }
 
 // Results that hold no text of the file.
-const STUB = /^(?:Not run: you have read|You already ran this exact call|Cancelled|Error|\[Earlier result of|\[Same as a later result)/;
+const STUB = /^(?:Not run: (?:you have r(?:ead|un)|this command has failed)|You already ran this exact call|Cancelled|Error|\[Earlier result of|\[Same as a later result)/;
 
 // Take earlier copies of the same read out of a conversation: a row of identical turns is the
 // strongest hint to make one more. Only turns that did nothing but read `path`; the last copy of
@@ -98,7 +115,7 @@ function collapse(messages, readPathOf) {
 }
 const unstickText = (path) => `You were reading ${path} in circles, so the repeated reads were taken out of this conversation. What you read is still above, once. Decide now what the next change is, make it with one tool call, and check it afterwards by running it, not by reading the file again.`;
 
-const RereadsExports = { ease, REFUSE, next, refusal, collapse, unstickText, WARN, commandRead, note, worked, notice };
+const RereadsExports = { scriptLooks, scriptRead, ease, REFUSE, next, refusal, collapse, unstickText, WARN, commandRead, note, worked, notice };
 if (typeof module !== 'undefined' && module.exports) module.exports = RereadsExports;
 if (typeof window !== 'undefined') window.Rereads = RereadsExports;
 })();
