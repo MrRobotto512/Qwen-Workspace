@@ -1092,6 +1092,8 @@ static size_t fitLine(int font, const char *t, int max, char line[220], size_t *
   line[all] = 0;
   int w = 0, count = 0;
   if (all && !TTF_MeasureUTF8(fonts[font], line, max, &w, &count)) while (count-- > 0 && end < all) do end++; while (((unsigned char)t[end] & 0xC0) == 0x80);
+  // It counts shapes, and some letters are drawn as two: shorter until the row really fits.
+  for (line[end] = 0; end > 1 && !TTF_SizeUTF8(fonts[font], line, &w, NULL) && w > max; line[end] = 0) do end--; while (((unsigned char)t[end] & 0xC0) == 0x80);
   for (size_t k = end; k > 0 && !fit; k--) if (t[k] == ' ' || !t[k] || t[k] == '\n') fit = k; // at a space
   if (!fit || !t[end] || t[end] == '\n') fit = end;
   memcpy(line, t, fit);

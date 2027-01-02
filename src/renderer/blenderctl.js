@@ -15,6 +15,17 @@ const isBlenderTool = (server, tool) => server === 'blender' && /^(?:get_scene_i
 // The script with every string replaced by «n» and comments dropped, so words in a text are not
 // taken for code.
 const RUNS = /\bops\b|:=|__|\b(?:save|write|unpack|export|open|exec|eval|compile|getattr|setattr|globals|locals|vars|remove)\w*\s*\(/;
+// What stands in the braces of an f-string, also in one that is not closed: since Python 3.12 the
+// same quotes may be used inside, and the text seems to end there.
+function inBraces(t) {
+  let depth = 0;
+  let out = '';
+  for (const ch of t.replace(/\{\{|\}\}(?!\})/g, ' ')) {
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth = Math.max(0, depth - 1); out += '\n'; } else if (depth) out += ch;
+  }
+  return out;
+}
 function tokens(script) {
   const texts = [];
   // Python ends a line at a lone \r too, and reads wide letters in names as plain ones.
@@ -25,7 +36,7 @@ function tokens(script) {
       text: raw ? t : t.replace(/\\\\/g, '\\'),
       fields: /f/i.test(kind) && /[{}]/.test(t),
       // Code in an f-string's braces runs as well: f"{bpy.ops.wm.save_mainfile()}".
-      runs: /f/i.test(kind) && RUNS.test((/\{[^]*\}/.exec(t) || [''])[0].normalize('NFKC')),
+      runs: /f/i.test(kind) && RUNS.test(inBraces(t).normalize('NFKC').replace(/\.__name__\b/g, '')),
       // An escape such as \t in C:\temp makes it another path than it looks.
       known: !/\n/.test(t) && (raw || !/\\[abfnrtvxuUN0-7'"\n]/.test(t.replace(/\\\\/g, '')))
     });
