@@ -1,0 +1,55 @@
+'use strict';
+
+// What QWS is asking right now, for a device that shows the monitor (v0.83), and its answer. The
+// answer counts only for the question with the same number, while that is open. What can't be
+// judged on a small screen stays on the PC: risky actions, and text too long to show in full.
+
+(() => {
+const LONG = 900;
+let n = 0;
+const newId = () => `${Date.now().toString(36)}-${++n}`;
+const pretty = (args) => { try { return JSON.stringify(JSON.parse(args || '{}'), null, 1); } catch { return String(args || ''); } };
+
+// `p`: a pending question or approval card, as app.js keeps it. `diff`: unifiedDiff.
+function describe(p, kind, diff) {
+  if (kind === 'question') {
+    const questions = p.questions.slice(0, 4).map((q) => ({ text: String(q.question).slice(0, 500), options: (q.options || []).slice(0, 6).map((o) => String(o).slice(0, 120)) }));
+    return { id: p.id, kind, title: questions.length > 1 ? `Qwen has ${questions.length} questions` : 'Qwen has a question', questions };
+  }
+  const o = p.opts;
+  const text = o.kind === 'edit' ? String(diff(o.original || '', o.modified || '') || '').trim() : o.kind === 'mcp' || o.kind === 'browser' ? pretty(o.args) : String(o.command || '');
+  const risky = !!(o.dangerous || o.danger || o.psOffer);
+  const why = risky ? 'This could delete or overwrite something, or QWS can\'t tell what it does. Decide on the PC.' : text.length > LONG ? 'This is too long to show here in full. Decide on the PC.' : '';
+  return { id: p.id, kind: 'approval', title: String(o.question || 'Allow this?').slice(0, 300), text: text.length > LONG ? `${text.slice(0, LONG)}…` : text, ...(why ? { onPC: why } : {}) };
+}
+// The values for the open question, or an error. Approval: true or false. Question: one text each.
+function check(ask, value) {
+  if (ask.onPC && value !== false) return { error: ask.onPC }; // saying no is always possible
+  if (ask.kind === 'approval') return typeof value === 'boolean' ? { value } : { error: 'yes or no' };
+  if (value === null) return { value: null }; // skipped
+  if (!Array.isArray(value) || value.length !== ask.questions.length || value.some((v) => typeof v !== 'string' || !v.trim())) return { error: 'one answer for each question' };
+  return { value: value.map((v) => v.trim().slice(0, 1000)) };
+}
+const DeviceAskExports = { LONG, newId, describe, check };
+if (typeof module !== 'undefined' && module.exports) { module.exports = DeviceAskExports; return; }
+
+// The first open one of the conversation on screen or its subtasks.
+function open() {
+  const c = state.conv;
+  for (const k of c ? [c, ...(c.subagents || [])] : []) {
+    if (k.pendingApproval?.opts) return { p: k.pendingApproval, ask: describe(k.pendingApproval, 'approval', unifiedDiff) };
+    if (k.pendingQuestion?.questions) return { p: k.pendingQuestion, ask: describe(k.pendingQuestion, 'question') };
+  }
+  return null;
+}
+function answer({ id, value, device }) {
+  const now = open();
+  if (!now || now.ask.id !== id) return { error: 'This was answered already' };
+  const r = check(now.ask, value);
+  if (r.error) return r;
+  now.p.finish(r.value);
+  toast({ key: 'device-answer', icon: 'server', timeout: 8000, text: `Answered on ${device}: ${now.ask.title}${typeof r.value === 'boolean' ? (r.value ? ' — allowed' : ' — rejected') : ''}` });
+  return { ok: true };
+}
+window.DeviceAsk = { ...DeviceAskExports, open: () => open()?.ask || null, answer };
+})();

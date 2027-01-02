@@ -14,6 +14,8 @@ async function handleRemoteAsk({ id, kind, payload }) {
     else if (kind === 'stop') result = remoteStopConversation(payload || {});
     else if (kind === 'monitor') result = { ok: true, monitor: await Monitor.snapshot() };
     else if (kind === 'pairMonitor') result = { ok: true, allowed: await askPairMonitor(payload || {}) };
+    else if (kind === 'deviceAnswer') result = DeviceAsk.answer(payload || {});
+    else if (kind === 'pictureOf') result = { ok: true, src: await Pictures.sourceOf(payload?.name) };
     else result = { ok: false, code: 400, error: 'Unknown action' };
   } catch (e) {
     result = { ok: false, code: 500, error: cleanError(e) };
@@ -103,11 +105,12 @@ function remoteStopConversation({ id }) {
 // A device on the network asks to see the monitor: allowed here, by the user, once.
 function askPairMonitor({ name, pin }) {
   return new Promise((resolve) => {
+    const may = (v) => () => { resolve(v); setTimeout(renderShareDevices, 500); };
     const t = toast({
       key: 'pair-monitor',
       icon: 'server',
-      text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin}. It can only look, not change anything.`],
-      actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow', primary: true, onClick: () => { resolve(true); setTimeout(renderShareDevices, 500); } }]
+      text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin.slice(0, 3)} ${pin.slice(3)}. It sees the figures, the plan and the pictures of the task. If it may also answer, whoever holds it can approve steps for you.`],
+      actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow, may answer too', onClick: may('answer') }, { label: 'Allow, only look', primary: true, onClick: may('look') }]
     });
     setTimeout(() => { t.close(); resolve(false); }, 110_000);
   });
@@ -120,8 +123,12 @@ async function renderShareDevices() {
   if (!st) return;
   box.replaceChildren(
     ...(st.problem ? [el('div', { class: 'hint danger-text', text: st.problem })] : []),
-    ...st.devices.map((d) => el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
-      el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')))));
+    ...st.devices.map((d) => {
+      const may = el('input', { type: 'checkbox', checked: d.answer, onchange: async () => { await api.monitorShareAnswer(d.id, may.checked); renderShareDevices(); } });
+      return el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.answer ? ' and answer' : ''}${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
+        el('label', { class: 'check', title: 'It can answer Qwen\'s questions and approve steps that are not risky' }, may, ' may answer'),
+        el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')));
+    }));
 }
 
 // ---------- viewer: paired devices in History ----------

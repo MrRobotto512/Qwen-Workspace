@@ -14,6 +14,7 @@ const { liveLoad, stopDisk, cardMemory, detectSpecs, withGpuPlan } = require('./
 const { Agent: UndiciAgent } = require('undici');
 const modelDispatcher = new UndiciAgent({ headersTimeout: 0, bodyTimeout: 0, connectTimeout: 30_000 });
 const web = require('./web');
+const crypto = require('crypto');
 const mcp = require('./mcp');
 
 const IGNORED_DIRS = new Set([
@@ -1959,24 +1960,53 @@ const remoteDeps = {
 };
 
 const monitorShare = require('./monitorshare');
+const deviceLink = require('./devicelink');
+// QWS's own key for the link to such devices: a file of its own, encrypted with the system's key
+// store where there is one. Never in the settings.
+let linkKey = null;
+function monitorKey() {
+  if (linkKey) return linkKey;
+  const { safeStorage } = require('electron');
+  const file = path.join(app.getPath('userData'), 'monitor-key.json');
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const der = j.safe ? Buffer.from(safeStorage.decryptString(Buffer.from(j.key, 'base64')), 'base64') : Buffer.from(j.key, 'base64');
+    linkKey = crypto.createPrivateKey({ key: der, type: 'pkcs8', format: 'der' });
+  } catch {
+    linkKey = deviceLink.newKey();
+    const der = linkKey.export({ type: 'pkcs8', format: 'der' }).toString('base64');
+    const safe = safeStorage.isEncryptionAvailable();
+    fs.writeFileSync(file, JSON.stringify({ safe, key: safe ? safeStorage.encryptString(der).toString('base64') : der }), { mode: 0o600 });
+  }
+  return linkKey;
+}
+const shareDevices = () => (loadSettings().monitorShare?.devices || []).filter((d) => d.v === 2); // the first app (v0.82) had no keys: allowed anew
+function setShareDevices(change) {
+  const s = loadSettings();
+  s.monitorShare = { ...s.monitorShare, devices: change(shareDevices()).slice(-20) };
+  saveSettings(s);
+}
 const shareDeps = {
   name: () => os.hostname(),
-  devices: () => loadSettings().monitorShare?.devices || [],
-  allow: ({ id, name }) => {
-    const s = loadSettings();
-    const devices = (s.monitorShare?.devices || []).filter((d) => d.id !== id);
-    s.monitorShare = { ...s.monitorShare, devices: [...devices, { id, name, at: Date.now() }].slice(-20) };
-    saveSettings(s);
-  },
-  ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed === true,
-  snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 1, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; }
+  privateKey: monitorKey,
+  devices: shareDevices,
+  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, at: Date.now() }]),
+  ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
+  answer: (a) => askRenderer('deviceAnswer', a, 8000),
+  snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
+  // A picture of the conversation on screen, as a small JPEG. SVG is left out: nativeImage has none.
+  picture: async (name) => {
+    const r = await askRenderer('pictureOf', { name }, 6000);
+    const img = r.src ? require('electron').nativeImage.createFromDataURL(r.src) : null;
+    if (!img || img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const by = Math.min(1, 1240 / width, 600 / height);
+    return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(82);
+  }
 };
-ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDeps.devices().map((d) => ({ id: d.id, name: d.name, at: d.at })) }));
-ipcMain.handle('monitor:shareForget', (_e, id) => {
-  const s = loadSettings();
-  s.monitorShare = { ...s.monitorShare, devices: (s.monitorShare?.devices || []).filter((d) => d.id !== id) };
-  saveSettings(s);
-});
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer })) }));
+ipcMain.handle('monitor:shareForget', (_e, id) => setShareDevices((l) => l.filter((d) => d.id !== id)));
+ipcMain.handle('monitor:shareAnswer', (_e, id, answer) => setShareDevices((l) => l.map((d) => (d.id === id ? { ...d, answer: !!answer } : d))));
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

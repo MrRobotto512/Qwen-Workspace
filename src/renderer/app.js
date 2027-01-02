@@ -1800,6 +1800,8 @@ function makeStepRow(c, container, call, rec) {
           el('button', { class: 'ghost', title: 'Let Qwen continue with its own assumptions', onclick: () => finish(null) }, 'Skip'),
           el('button', { class: 'primary', onclick: submit }, iconEl('arrowUp'), 'Send answers')));
         c.pendingQuestion = {
+          id: DeviceAsk.newId(),
+          questions,
           finish,
           cancel: () => finish(null),
           // Text typed in the message box answers the first unanswered question.
@@ -1836,7 +1838,7 @@ function makeStepRow(c, container, call, rec) {
           renderHistory();
           resolve(v);
         };
-        c.pendingApproval = { finish };
+        c.pendingApproval = { id: DeviceAsk.newId(), opts, finish };
         setActivity(c, 'Waiting for your approval');
         renderHistory();
         const review = () => openReview({ path: opts.path, original: opts.original, modified: opts.modified, pending: true, title: opts.question, onDecide: finish });

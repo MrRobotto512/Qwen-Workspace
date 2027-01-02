@@ -428,7 +428,8 @@ async function snapshot() {
   return {
     busy, phase, label: phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase],
     model: c ? String(state.settings.model || '') : '', node: remote?.name || '', seconds: task && end ? Math.max(0, r((end - task.at) / 1000)) : 0,
-    plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120) },
+    plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120), steps: todos.slice(0, 24).map((t) => ({ text: String(t.content || '').slice(0, 160), state: t.status === 'completed' ? 2 : t.status === 'in_progress' ? 1 : 0 })) },
+    activity: String(c?.activity || '').slice(0, 120), ask: DeviceAsk.open(), pictures: c ? Pictures.forDevice(c) : [],
     write: { now: p?.firstAt ? r(liveRate(live.tokens)) : 0, last: r(known.write), avg: r(stats.write?.avg), max: r(stats.write?.max), line: hist.rate.slice(-60).map(r) },
     read: { last: r(known.read), avg: r(stats.read?.avg), max: r(stats.read?.max) },
     context: { used: r(use.tokens), size: r(use.window) },
