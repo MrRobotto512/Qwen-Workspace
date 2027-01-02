@@ -13,10 +13,12 @@ const ALL = 24_000;
 
 // Markdown as plain text: the device has one font and no formatting. Every pattern is bounded:
 // a model that is stuck writes thousands of line breaks or brackets.
+// Qwen's thoughts: a block that begins a line. A text that only mentions the tag stays as it is.
+// `live`: the text is still being written, and its beginning may be cut off in the middle of them.
+const noThoughts = (t, live) => { const x = String(t || '').replace(/(^|\n)[ \t]*<think>[^]*?(?:<\/think>|$)/g, '$1'); return live ? x.replace(/^[^]*<\/think>/, '') : x; };
 function plain(md) {
   return String(md || '')
     .slice(0, RAW)
-    .replace(/<think>[^]*?(?:<\/think>|$)/g, '')
     .replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, '\n\n')
     .replace(/^```.*$/gm, '')
     .replace(/!\[([^\]\n]{0,200})\]\([^)\n]{0,500}\)/g, '$1')
@@ -53,15 +55,18 @@ function raw(display, { stepText, live = () => '' }) {
 }
 // Then in the main process: without secrets (`safe`), as plain text, and only now shortened. The
 // newest win when it is too much.
-function shape(list, safe) {
+// `full`: for another PC, which has the room.
+function shape(list, safe, full = false) {
+  const more = full ? 8 : 1;
   const hide = (t) => safe(t).replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[^]*$/, '«redacted»'); // one without its end, too
   const newest = list.findLastIndex((e) => e.w === 'qwen' && e.t.trim());
-  let left = ALL;
+  let left = ALL * more;
   const keep = [];
   for (let i = list.length - 1; i >= 0; i--) {
     const e = list[i];
-    const t = plain(hide(e.t));
-    const text = e.w === 'step' ? short(t.replace(/\s+/g, ' '), 160) : e.w === 'note' ? short(t, 400) : e.w === 'error' ? short(t, 600) : i === newest ? (e.live ? tail : short)(t, NEWEST) : short(t, EACH);
+    const said = e.w === 'qwen' ? noThoughts(hide(e.t), e.live) : hide(e.t);
+    const t = full && e.w === 'qwen' ? said.toWellFormed().trim() : plain(said); // another PC draws the Markdown itself
+    const text = e.w === 'step' ? short(t.replace(/\s+/g, ' '), 160) : e.w === 'note' ? short(t, 400) : e.w === 'error' ? short(t, 600) : i === newest ? (e.live ? tail : short)(t, full ? RAW : NEWEST) : short(t, EACH * more);
     if (!text) continue;
     left -= text.length + 20;
     if (left < 0) break;

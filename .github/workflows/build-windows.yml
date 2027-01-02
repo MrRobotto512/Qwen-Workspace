@@ -86,7 +86,6 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:recipes
       - run: xvfb-run -a npm run test:e2e:lessons
       - run: xvfb-run -a npm run test:e2e:toolargs
-      - run: xvfb-run -a npm run test:e2e:remote
       - name: The Switch app, built for this runner, against the real QWS
         run: |
           sudo apt-get install -y -q libsdl2-dev libsdl2-ttf-dev libsdl2-image-dev libmbedtls-dev libjansson-dev fonts-dejavu-core
@@ -104,6 +103,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:powershell
       - run: xvfb-run -a npm run test:e2e:guards
       - run: xvfb-run -a npm run test:e2e:install
+      - run: xvfb-run -a npm run test:e2e:peers
       - run: xvfb-run -a npm run test:e2e:screen
       - run: xvfb-run -a npm run test:e2e:background
       - run: xvfb-run -a npm run test:e2e:monitor

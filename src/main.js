@@ -52,8 +52,7 @@ const DEFAULT_SETTINGS = {
   escalation: { failStreak: false, failStreakN: 2, bigPlan: false, bigPlanN: 5 }, // planner-handoff triggers, all off by default
   branchPerTask: false, // agent tasks that edit files start a qwen/<task> branch
   monitorShare: { enabled: false, devices: [] }, // the monitor, read-only, for allowed devices on this network
-  remoteAccess: { enabled: false, port: 8931, token: '' }, // let paired devices view and drive this app's conversations
-  devices: [], // paired peers: [{ id, name, url, token }]
+  pairAgain: [], // PCs from before v0.90, paired with a code: [{ name, host }], to be paired anew
   lessonsEnabled: true,
   subagents: true, // with 2+ Ollama nodes, the agent may run independent subtasks in parallel on them
   checksGate: true, // run the project's approved .qwen/checks.json before and after agent tasks
@@ -117,6 +116,7 @@ function loadSettings() {
     if (!saved.approvalMode && saved.autoApproveCommands) saved.approvalMode = 'auto';
     delete saved.autoApproveEdits;
     delete saved.autoApproveCommands;
+    if (require('./peers').migrate(saved)) try { saveSettings({ ...DEFAULT_SETTINGS, ...saved }); } catch { /* it is done again at the next start; what was read counts all the same */ }
     return { ...DEFAULT_SETTINGS, ...saved };
   } catch {
     return { ...DEFAULT_SETTINGS };
@@ -288,10 +288,6 @@ ipcMain.handle('settings:set', (_e, patch, { ifNoModel } = {}) => {
   // being read. Checked here, with the save: two messages from the window leave a gap.
   if (ifNoModel && (was.modelPicked || was.model)) return was;
   const s = { ...was, ...patch };
-  // First enable of remote sessions mints the pairing code; it never changes on its own.
-  if (s.remoteAccess?.enabled && !s.remoteAccess.token) {
-    s.remoteAccess = { ...s.remoteAccess, token: remoteSessions.makeToken() };
-  }
   // The list of allowed devices changes here only (monitor:share...), not with a saved page.
   s.monitorShare = { enabled: !!s.monitorShare?.enabled, devices: was.monitorShare?.devices || [] };
   saveSettings(s);
@@ -1982,8 +1978,7 @@ async function streamAnthropic(s, payload, signal, send) {
   return { ok: true, content, reasoning, toolCalls, finishReason, usage: { promptTokens, completionTokens, cacheRead, cacheWrite, billedPromptTokens } };
 }
 
-// ---------- remote sessions (other devices viewing/driving this app) ----------
-const remoteSessions = require('./remote');
+// ---------- other devices and PCs ----------
 const os = require('os');
 
 // Actions that must run in the renderer (the agent loop lives there) go over a small
@@ -2015,30 +2010,6 @@ ipcMain.handle('remote:answer', (_e, id, result) => {
   remotePending.delete(id);
   return true;
 });
-
-const remoteDeps = {
-  token: () => loadSettings().remoteAccess?.token || '',
-  info: () => ({ app: 'qwen-workspace', version: app.getVersion(), device: os.hostname(), platform: process.platform, workspace: workspaceRoot || null }),
-  listConvs: () => readConvIndex(),
-  loadConv: (id) => {
-    if (!/^[\w-]+$/.test(String(id))) return null;
-    try {
-      return JSON.parse(fs.readFileSync(convFile(id), 'utf8'));
-    } catch {
-      return null;
-    }
-  },
-  startConversation: ({ text, title }) => askRenderer('start', { text, title }),
-  sendMessage: (id, { text }) => {
-    const meta = readConvIndex().find((c) => c.id === id);
-    if (!meta) return Promise.resolve({ ok: false, code: 404, error: 'No such conversation' });
-    if (meta.workspace && meta.workspace !== workspaceRoot) {
-      return Promise.resolve({ ok: false, code: 409, error: `That conversation belongs to ${meta.workspace}. Open that folder on the host first.` });
-    }
-    return askRenderer('message', { id, text });
-  },
-  stop: (id) => askRenderer('stop', { id })
-};
 
 const monitorShare = require('./monitorshare');
 const deviceLink = require('./devicelink');
@@ -2136,10 +2107,11 @@ const shareDeps = {
   snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
   message: (m) => askRenderer('deviceMessage', m, 8000),
   control: (m) => askRenderer('deviceControl', m, 30_000),
+  pcs: () => thePeers().briefs(),
   screen: (m, name) => theScreen().act(m, name),
   addresses: () => monitorShare.ownAddresses(os.networkInterfaces()),
   // The chat on screen, always without secrets, whatever the setting for models says.
-  chat: async () => {
+  chat: async (full) => {
     const r = await askRenderer('chat', {}, 6000);
     if (!r.chat) return { error: r.error || 'QWS is busy' };
     const R = require('./redact');
@@ -2147,7 +2119,7 @@ const shareDeps = {
     const known = R.knownSecrets(loadSettings());
     const safe = (t) => R.redactText(t, vault, known).text;
     const C = require('./renderer/devicechat');
-    return { id: r.chat.id, title: safe(r.chat.title), entries: C.shape(r.chat.entries, safe) };
+    return { id: r.chat.id, title: safe(r.chat.title), entries: C.shape(r.chat.entries, safe, full) };
   },
   // A picture of the conversation on screen, as a small JPEG. PNG and JPEG only: nativeImage reads no others.
   picture: async (name) => {
@@ -2165,30 +2137,37 @@ ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat'
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });
-  remoteSessions.syncServer(loadSettings(), remoteDeps, (m) => console.log(m));
+  thePeers().start();
 }
 
-ipcMain.handle('remote:state', () => remoteSessions.serverState());
-
-// The viewer side goes through main (renderer fetch would trip CORS/CSP): call a paired
-// device's API with its stored pairing code.
-ipcMain.handle('remote:call', async (_e, device, pathName, method = 'GET', body) => {
-  try {
-    const base = String(device?.url || '').trim().replace(/\/+$/, '');
-    if (!/^https?:\/\//.test(base)) return { ok: false, status: 0, error: 'The device URL must start with http://' };
-    if (!/^\/qw\//.test(String(pathName))) return { ok: false, status: 0, error: 'Bad path' };
-    const res = await fetch(base + pathName, {
-      method,
-      headers: { Authorization: `Bearer ${device.token || ''}`, 'Content-Type': 'application/json' },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(8000)
-    });
-    const data = await res.json().catch(() => ({}));
-    return { ok: res.ok, status: res.status, data };
-  } catch (err) {
-    return { ok: false, status: 0, error: err.cause?.code || err.message };
-  }
+// The user's other PCs (peers.js). What goes wrong there never stops this one.
+let peersStore = null;
+function thePeers() {
+  return (peersStore ||= require('./peers').createPeers({
+    key: monitorKey, file: path.join(app.getPath('userData'), 'pcs.json'), name: () => os.hostname(), nets: () => os.networkInterfaces(), own: monitorShare.SELF,
+    port: Number(process.env.QWS_SHARE_PORT) || undefined,
+    front: () => !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused(),
+    changed: (list) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('peers:changed', list); }
+  }));
+}
+app.on('will-quit', () => peersStore?.stop());
+ipcMain.handle('peers:list', () => thePeers().list());
+ipcMain.handle('peers:say', (_e, id, msg) => thePeers().say(String(id || ''), msg));
+ipcMain.handle('peers:find', () => thePeers().find());
+// An address, with a port if need be, or the name of a PC in the tailnet or the home network.
+ipcMain.handle('peers:pair', async (_e, { address, port, name } = {}) => {
+  const m = /^([\w.-]{1,120})(?::(\d{2,5}))?$/.exec(String(address || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''));
+  if (!m) return { state: 'bad', error: 'An address looks like 192.168.1.20, a name like alien.' };
+  let ip = m[1];
+  if (!require('./peers').isIp(ip)) ip = (await require('dns').promises.lookup(ip, { family: 4 }).catch(() => null))?.address || '';
+  if (!ip) return { state: 'bad', error: `"${m[1]}" was not found. Try its address.` };
+  if (!monitorShare.isNear(ip)) return { state: 'bad', error: 'Only PCs on your own network or in your tailnet can be added.' };
+  return thePeers().pair(ip, Number(port) || Number(m[2]) || Number(process.env.QWS_SHARE_PORT) || monitorShare.PORT, name);
 });
+ipcMain.handle('peers:pairState', () => thePeers().pairState());
+ipcMain.handle('peers:pairStop', () => thePeers().pairStop());
+ipcMain.handle('peers:confirm', () => thePeers().confirm());
+ipcMain.handle('peers:forget', (_e, id) => thePeers().forget(String(id || '')));
 
 // ---------- app info & updates ----------
 ipcMain.handle('app:info', () => ({ version: app.getVersion(), kind: updater.installKind(), releasesUrl: updater.RELEASES_URL, platform: process.platform }));

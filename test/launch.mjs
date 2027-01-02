@@ -22,5 +22,6 @@ function userData() {
 }
 
 export const electron = {
-  launch: (opts = {}) => _electron.launch({ ...opts, env: { ...(opts.env || process.env), QWS_USER_DATA: userData() } })
+  // `as`: a second QWS beside the first, with settings of its own.
+  launch: ({ as, ...opts } = {}) => { const at = as ? path.join(userData(), as) : userData(); fs.mkdirSync(at, { recursive: true }); return _electron.launch({ ...opts, env: { ...(opts.env || process.env), QWS_USER_DATA: at } }); }
 };

@@ -97,7 +97,7 @@ final class Core {
       synchronized (links) {
         id = ++last;
         links.put(id, l);
-        links.remove(id - 8); // old ones
+        links.remove(id - 64); // old ones
       }
       return "{\"s\":" + id + ",\"pub\":" + quote(Link.hex(l.pc)) + ",\"pin\":" + quote(l.pin) + "}";
     } catch (Exception e) { return error(e); }
@@ -107,7 +107,7 @@ final class Core {
     synchronized (links) { l = links.get(s); }
     if (l == null) return "{\"error\":\"over\"}";
     try {
-      byte[] r = l.say(json, json.matches("(?s)\\{\"do\":\"(monitor|chat|picture|screen|control\",\"op\":\"menu)\".*") ? 12_000 : 45_000); // what is asked all the time does not hold up what the user wants for long
+      byte[] r = l.say(json, json.matches("(?s)\\{\"do\":\"(monitor|chat|picture|screen|pcs|control\",\"op\":\"menu)\".*") ? 12_000 : 45_000); // what is asked all the time does not hold up what the user wants for long
       byte[] rest = java.util.Arrays.copyOfRange(r, 1, r.length);
       if (r[0] == 'P') return "{\"picture\":\"" + Base64.getEncoder().encodeToString(rest) + "\"}";
       return "{\"j\":" + quote(new String(rest, StandardCharsets.UTF_8)) + "}";
