@@ -68,6 +68,9 @@ static struct {
   int pcWanted;         // a known PC the user chose, -2 a new one, -1 none
   bool wantMenu;        // the menu page is on screen
   json_t *menu;         // the newest menu, until the screen takes it
+  bool wantAll;         // the page with all PCs is on screen
+  json_t *all;          // what the PC says of itself and the others, until the screen takes it
+  bool allOld;          // its QWS does not know that yet
   Queued order;         // something to steer
   char done[160];       // what became of it
   bool doneBad;
@@ -692,6 +695,25 @@ static void menuErrands(const Pc *pc, bool may) {
   }
   json_decref(j);
 }
+// All PCs: this one and those it works with, as it knows them.
+static void allErrands(const Pc *pc) {
+  static int beat;
+  int status;
+  SDL_LockMutex(lock);
+  bool want = S.wantAll;
+  SDL_UnlockMutex(lock);
+  if (!want) { beat = 0; return; }
+  if (beat++ % 3) return;
+  json_t *j = talkJson(pc, json_pack("{s:s}", "do", "pcs"), &status, ASKING);
+  if (!j) return;
+  SDL_LockMutex(lock);
+  bool ok = json_is_array(json_object_get(j, "pcs"));
+  S.allOld = !ok;
+  if (ok) { json_decref(S.all); S.all = json_incref(j); }
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+  json_decref(j);
+}
 // Asks until the PC allows this console, then fetches the figures again and again.
 static bool follow(Pc pc, int as) {
   int missed = 0;
@@ -730,7 +752,9 @@ static bool follow(Pc pc, int as) {
         memcpy(S.dataFrom, L.pc, 32);
         json_decref(S.chat);
         json_decref(S.menu);
-        S.chat = S.menu = NULL;
+        json_decref(S.all);
+        S.chat = S.menu = S.all = NULL;
+        S.allOld = false;
         S.wanted[0] = S.have[0] = S.done[0] = S.said[0] = 0;
       }
       json_decref(S.data);
@@ -744,6 +768,7 @@ static bool follow(Pc pc, int as) {
       chatOk = json_is_true(json_object_get(j, "mayChat"));
       chatErrands(&pc, chatOk);
       menuErrands(&pc, json_is_true(json_object_get(j, "mayControl")));
+      allErrands(&pc);
       SDL_LockMutex(lock);
       bool wantsUpdate = S.update == 1;
       SDL_UnlockMutex(lock);
@@ -1062,7 +1087,8 @@ static void drawLive(json_t *d, bool stale) {
   }
 }
 // ---------- the Progress page: a picture of the work, and the plan ----------
-static int page = 0;            // 0 the monitor, 1 progress, 2 the chat, 3 the menu
+#define PAGES 5
+static int page = 0;            // 0 the monitor, 1 progress, 2 the chat, 3 the menu, 4 all PCs
 static int back = 0;            // how many pictures before the newest one
 static SDL_Texture *picTex;
 static int picW, picH;
@@ -1484,6 +1510,45 @@ static void drawMenu(json_t *d) {
   }
   if (firstRow + MENU_ROWS < nRowsM) text(F16, 20, H - 50, 1240, 1, FAINT, "more below");
 }
+// ---------- all PCs ----------
+static json_t *allNow;
+static void drawAll(json_t *d) {
+  SDL_LockMutex(lock);
+  if (S.all && fromSeen()) { json_decref(allNow); allNow = S.all; S.all = NULL; }
+  bool old = S.allOld;
+  SDL_UnlockMutex(lock);
+  json_t *l = json_object_get(allNow, "pcs");
+  int n = (int)json_array_size(l), max = 5;
+  fill(20, 20, 14, 14, json_is_true(json_object_get(d, "busy")) ? GREEN : FAINT);
+  text(F26, 46, 10, 500, 0, TEXT, "All PCs");
+  text(F20, 560, 15, 700, 2, DIM, str(d, "pc"));
+  if (!n) text(F26, 20, 300, W - 40, 1, DIM, old ? "QWS on this PC is older than 0.90. Update it there." : "Looking…");
+  for (int i = 0; i < n && i < max; i++) {
+    json_t *p = json_array_get(l, i), *g = json_object_get(p, "gpus"), *cpu = json_object_get(p, "cpu");
+    bool on = json_is_true(json_object_get(p, "on")), waits = on && json_is_true(json_object_get(p, "waiting")), busy = on && json_is_true(json_object_get(p, "busy"));
+    int y = 56 + i * 122, x = 560;
+    panel(20, y, 1240, 114);
+    if (waits) fill(20, y, 6, 114, YELLOW);
+    fill(42, y + 20, 12, 12, !on ? RED : waits ? YELLOW : busy ? GREEN : FAINT);
+    text(F26, 66, y + 8, 460, 0, on ? TEXT : DIM, str(p, "name"));
+    char c[240];
+    const char *pr = str(p, "project"), *t = str(p, "title");
+    snprintf(c, sizeof c, "%.80s%s%.120s", pr, pr[0] && t[0] ? " · " : "", t);
+    text(F16, 66, y + 46, 470, 0, DIM, on ? c : "Not there");
+    text(F16, 66, y + 74, 470, 0, waits ? YELLOW : FAINT, !on ? "" : waits ? "Waiting for your answer" : busy ? str(p, "label") : "Nothing running");
+    int rows2 = (int)json_array_size(g) > 2 ? 2 : (int)json_array_size(g);
+    for (int k = 0; on && k <= rows2; k++) {
+      json_t *q = k < rows2 ? json_array_get(g, k) : cpu;
+      if (!json_is_object(q)) continue;
+      double share = num(q, k < rows2 ? "util" : "pct"), heat = num(q, "temp");
+      int yy = y + 12 + k * 32;
+      text(F16, x, yy, 170, 0, DIM, k < rows2 ? str(q, "name") : "Processor");
+      bar(x + 180, yy + 9, 330, 8, share / 100, share >= 90 ? YELLOW : ACCENT);
+      if (heat > 0) textf(F16, x + 520, yy, 160, 2, DIM, "%.0f%% · %.0f °C", share, heat); else textf(F16, x + 520, yy, 160, 2, DIM, "%.0f%%", share);
+    }
+  }
+  if (n > max) textf(F16, 20, H - 50, 1240, 1, FAINT, "and %d more", n - max);
+}
 static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max);
 static void order(const char *op, const char *id, const char *name, const char *github) {
   SDL_LockMutex(lock);
@@ -1706,7 +1771,8 @@ static void otherPc(void) {
   chatId[0] = mid[0] = hidden[0] = newName[0] = 0;
   json_decref(menuNow);
   json_decref(askShown);
-  menuNow = askShown = NULL;
+  json_decref(allNow);
+  menuNow = askShown = allNow = NULL;
   menuTurned = true;
 }
 static void draw(void) {
@@ -1731,8 +1797,9 @@ static void draw(void) {
   SDL_RenderClear(R);
   bool live = (s == LIVE || s == LOST) && d, stale = s == LOST || age > 12000;
   json_t *a = live && !stale ? asking(d) : NULL;
-  const char *keys = a ? pages() && !strcmp(str(a, "kind"), "approval") ? "Left / Right  Turn the pages      Up / Down  Choose      A  Confirm      B  Later" : "Up / Down  Choose      A  Confirm      B  Later" : page == 3 ? "L / R  Other pages      Up / Down  Choose      A  Open      +  Close" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
-  if (live && page == 3 && !stale) drawMenu(d);
+  const char *keys = a ? pages() && !strcmp(str(a, "kind"), "approval") ? "Left / Right  Turn the pages      Up / Down  Choose      A  Confirm      B  Later" : "Up / Down  Choose      A  Confirm      B  Later" : page == 4 ? "L / R  Other pages      Another PC is opened in the menu      +  Close" : page == 3 ? "L / R  Other pages      Up / Down  Choose      A  Open      +  Close" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
+  if (live && page == 4 && !stale) drawAll(d);
+  else if (live && page == 3 && !stale) drawMenu(d);
   else if (live && page == 2 && !stale) drawChat(d);
   else if (live && page && !stale) drawProgress(d);
   else if (live) drawLive(d, stale);
@@ -1880,11 +1947,12 @@ static void key(char k) {
     if (k == 'b' && page == 3 && newName[0]) { newName[0] = 0; menuTurned = true; }
     if (page == 3 && k == 'u') step(-1);
     if (page == 3 && k == 'd') step(1);
-    if (k == 't') page = (page + 1) % 4;
-    if (k == 'p') page = (page + 3) % 4;
+    if (k == 't') page = (page + 1) % PAGES;
+    if (k == 'p') page = (page + PAGES - 1) % PAGES;
     SDL_LockMutex(lock);
     S.wantChat = page == 2;
     S.wantMenu = page == 3;
+    S.wantAll = page == 4;
     SDL_UnlockMutex(lock);
     if (page == 1 && k == 'l' && back < n - 1) back++;
     if (page == 1 && k == 'r' && back > 0) back--;

@@ -1179,7 +1179,6 @@ function openSettings() {
   renderStrataGuide().catch(() => {});
   $('#node-add-result').textContent = '';
   renderNodesSettings();
-  $('#device-add-result').textContent = '';
   $('#s-share-enabled').checked = !!s.monitorShare?.enabled;
   renderShareDevices();
   PeerView.settings();
@@ -1256,6 +1255,7 @@ async function saveSettingsFromUi() {
     apiKey: $('#s-heavy-apiKey').value.trim(),
     model: $('#s-heavy-model').value.trim()
   };
+  patch.monitorShare = { enabled: $('#s-share-enabled').checked };
   patch.escalation = {
     failStreak: $('#s-esc-failstreak').checked,
     failStreakN: Math.min(10, Math.max(2, parseInt($('#s-esc-failstreak-n').value, 10) || 2)),

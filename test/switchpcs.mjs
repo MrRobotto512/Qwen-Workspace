@@ -26,7 +26,7 @@ class Pc {
     const dev = { id: L.idOf(device), name: 'Switch', answer: true, chat: true, write: true, control: true, risky: true };
     this.handler = S.createHandler({
       privateKey: () => this.key, devices: () => (allowed ? [dev] : []), name: () => name,
-      ask: () => { this.asked++; return new Promise(() => {}); }, addresses: () => ({ home: [], away: this.away }),
+      ask: () => { this.asked++; return new Promise(() => {}); }, addresses: () => ({ home: [], away: this.away }), pcs: () => { this.alls = (this.alls || 0) + 1; return [{ name: 'Other', on: true, busy: true, label: 'Writing', gpus: [{ name: 'RTX 4070', util: 95, temp: 61 }], cpu: { pct: 3, temp: 0 } }, { name: 'Gone', on: false }, { name: 'Odd', on: true, gpus: 'x', cpu: 7, title: 5 }]; },
       snapshot: async () => { this.polls++; return { pc: name, ...this.snap }; },
       chat: async () => ({ id: `c-${name}`, title: name, entries: [] }),
       control: async (m) => {
@@ -82,7 +82,7 @@ await Promise.all([
     const alien = await c.pc('alien').up('127.0.0.1'), laptop = await c.pc('laptop').up('127.0.0.2');
     c.start([[alien, '127.0.0.1'], [laptop, '127.0.0.2']]);
     c.ok(await until(() => alien.polls > 1), 'alien was not followed');
-    await c.keys('p');
+    await c.keys('pp');
     c.ok(await until(() => alien.menus > 1), 'no menu');
     alien.down();
     await c.keys('a'); // a new chat, on alien
@@ -96,6 +96,18 @@ await Promise.all([
     await c.keys('a');
     c.ok(await until(() => laptop.got.length), 'laptop did not get its own order');
     c.ok(await until(() => c.config().last === 1, 3000), 'the last used PC was not saved');
+  }),
+  scene('all PCs', async (c) => {
+    const alien = await c.pc('alien').up('127.0.0.1');
+    c.start([[alien, '127.0.0.1']]);
+    c.ok(await until(() => alien.polls > 1), 'alien was not followed');
+    await c.keys('p');
+    c.ok(await until(() => alien.alls > 2), 'nobody asked for all PCs');
+    await c.keys('t'); // round to the monitor: it is not asked for any more
+    await wait(1500);
+    const was = alien.alls, polls = alien.polls;
+    c.ok(await until(() => alien.polls > polls + 3), 'the app ended on that page');
+    c.ok(alien.alls === was, 'it goes on asking');
   }),
   scene('a stranger', async (c) => {
     const alien = c.pc('alien'), stranger = await c.pc('alien', { allowed: false }).up('127.0.0.2');
@@ -125,7 +137,7 @@ await Promise.all([
     c.start([[pc, '127.0.0.1']], '.new'); // as after an interrupted save
     c.ok(await until(() => pc.polls > 1), 'not followed');
     c.ok(c.config().pcs.length === 1 && /^aж+$/.test(c.config().pcs[0].name), `the PC was lost: ${JSON.stringify(c.config().pcs)}`);
-    await c.keys('p');
+    await c.keys('pp');
     c.ok(await until(() => pc.menus > 1), 'no menu');
     await wait(1400);
     await c.keys('u'); // up to "Stop Qwen"

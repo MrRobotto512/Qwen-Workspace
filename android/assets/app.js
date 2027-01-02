@@ -91,12 +91,13 @@ async function follow() {
 let chat = null, rev = '', menu = null, tab = 'monitor';
 const pictures = new Map();
 let shownPic = '';
-function fresh() { closeScreen(); chat = null; rev = ''; menu = null; pictures.clear(); shownPic = ''; closeAsk(); hiddenAsk = ''; }
+function fresh() { closeScreen(); all = { at: 0, list: null }; chat = null; rev = ''; menu = null; pictures.clear(); shownPic = ''; closeAsk(); hiddenAsk = ''; }
 async function more(l) {
   if (tab === 'chat' && data.mayChat) {
     const r = await sayOn(l, { do: 'chat', rev });
     if (r.rev && !r.same && l.pc === pcs[0]) { rev = r.rev; chat = r; }
   }
+  if (tab === 'pcs' && all.at < Date.now() - 2500) { const r = await sayOn(l, { do: 'pcs' }); if (l.pc === pcs[0]) all = { at: Date.now(), list: Array.isArray(r.pcs) ? r.pcs : null }; }
   if (tab === 'projects' && data.mayControl) { const r = await sayOn(l, { do: 'control', op: 'menu' }); if (Array.isArray(r.chats)) menu = r; }
   if (tab === 'progress') {
     const list = data.pictures || [], want = (list.find((p) => p.name === shownPic) || list.at(-1))?.name;
@@ -108,6 +109,35 @@ async function lineTo(pc) {
   for (let i = 0; i < 40 && pc && pc === pcs[0] && status === 'live' && !line; i++) await wait(100);
   return pc && pc === pcs[0] && status === 'live' && line?.pc === pc ? line : null;
 }
+// ---------- all PCs ----------
+// What the PC on screen knows of the others, and the phone's own look at those it is paired with.
+let all = { at: 0, list: null };
+const others = new Map(); // pub → { l: its line, d: its figures, at }
+let round2 = false;
+async function lookAround() {
+  if (round2) return;
+  round2 = true;
+  while (tab === 'pcs' && !hidden) {
+    await Promise.all(pcs.slice(status === 'live' ? 1 : 0).map(async (p) => {
+      const o = others.get(p.pub) || {};
+      others.set(p.pub, o);
+      for (const ip of o.l ? [0] : new Set([p.ip, p.home, p.away])) { if (ip) o.l = await reach(p, ip); if (o.l) break; }
+      const r = o.l ? await sayOn(o.l, { do: 'monitor' }) : {};
+      if (r.phase) { o.d = r; o.at = Date.now(); } else { o.l = null; o.d = null; }
+    }));
+    draw();
+    await wait(3000);
+  }
+  round2 = false;
+}
+function everyPc() {
+  const out = [], known = new Map(pcs.map((p) => [p.name, p])), own = status === 'live' ? pcs[0] : null;
+  if (own && data) out.push({ ...data, name: own.name, pc: own, on: true, waiting: !!data.ask }); // what a PC sends never replaces which one it is
+  for (const p of pcs) if (p !== own) { const o = others.get(p.pub); out.push({ ...(o?.d || {}), name: p.name, pc: p, on: !!o?.d, looked: !!o, waiting: !!o?.d?.ask }); }
+  if (own) for (const x of all.list || []) if (!x.here && !known.has(x.name)) out.push({ ...x, pc: null, looked: true });
+  return out;
+}
+
 // Something the user decided, for the PC that was on screen then. Once: never again by itself.
 const sent = new Set(); // what is on its way: a second tap on the same adds nothing
 async function order(msg, pc) {
@@ -152,6 +182,19 @@ const row = (a, b, hot) => el('div', { class: 'row' }, el('span', { text: a }), 
 const tile = (title, big, small, ...kids) => card(el('h3', { text: title }), el('div', { class: 'big', text: big }), el('div', { class: 'small', text: small }), ...kids);
 
 const PAGES = {
+  pcs() {
+    const line2 = (name, share, right) => el('div', { class: 'gline' }, el('span', { text: name }), bar(share / 100), el('span', { text: right }));
+    return everyPc().map((x) => {
+      const b = el('button', { class: `card pc${x.waiting ? ' waits' : ''}${x.on ? '' : ' gone'}`, onclick: () => { if (!x.pc) return toast(`The phone is not paired with ${x.name}. Tap the name at the top, then “Another PC”.`); tab = 'monitor'; if (x.pc !== pcs[0]) { pcs = [x.pc, ...pcs.filter((p) => p !== x.pc)]; savePcs(); follow(); } else { draw(); kick(); } } },
+        el('div', { class: 'row' }, el('b', { class: 'name', text: x.name }), el('span', { text: !x.on ? (x.looked ? 'not there' : 'looking…') : x.busy || x.waiting ? x.model || '' : 'nothing running' })),
+        x.on ? el('div', { class: 'small', text: [x.project, x.title, x.busy && !x.waiting ? x.label : ''].filter(Boolean).join(' · ') }) : null,
+        ...(x.on ? (x.gpus || []).map((g) => line2(g.name || 'Graphics', n(g.util), `${n(g.util)}%${n(g.temp) ? ` · ${n(g.temp)} °C` : ''}`)) : []),
+        x.on && x.cpu ? line2('CPU', n(x.cpu.pct), `${n(x.cpu.pct)}%${n(x.cpu.temp) ? ` · ${n(x.cpu.temp)} °C` : ''}`) : null,
+        x.waiting ? el('div', { class: 'asks', text: 'Waiting for your answer. Tap to open.' }) : null);
+      b.dataset.id = x.pc?.pub || x.name;
+      return b;
+    });
+  },
   monitor(d) {
     const w = d.write || {}, r = d.read || {}, c = d.context || {}, speed = (x) => (n(x) ? `${n(x)} tok/s` : '–'), stats = (x) => (n(x.max) ? `avg ${n(x.avg)} · max ${n(x.max)}` : 'after the first step');
     return [
@@ -197,7 +240,7 @@ const PAGES = {
 const may = (what) => el('div', { class: 'center' }, el('b', { text: 'Not allowed for this phone' }), `On the PC: QWS → Settings → Remote sessions → tick “${what}” for this phone.${what === 'steers' ? ' This needs QWS 0.85 or newer there.' : what === 'screen' ? ' This needs QWS 0.89 or newer there. Whoever holds the phone can then do what you can do at the PC.' : ''}`);
 // Drawn, not letters: a phone's font may not have them.
 const icon = (...d) => svg('icon', 24, 24, d.map((p) => ['path', { d: p, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]));
-const TABS = [['monitor', ['M3 13h4l3-8 4 14 3-6h4'], 'Monitor'], ['progress', ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4'], 'Progress'], ['chat', ['M4 5h16v11H10l-5 4v-4H4z'], 'Chat'], ['projects', ['M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z'], 'Projects'], ['screen', ['M3 5h18v11H3z', 'M9 20h6', 'M12 16v4'], 'Screen']];
+const TABS = [['pcs', ['M3 5h11v9H3z', 'M6 18h5', 'M17 9h4v9h-7v-1'], 'All PCs'], ['monitor', ['M3 13h4l3-8 4 14 3-6h4'], 'Monitor'], ['progress', ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4'], 'Progress'], ['chat', ['M4 5h16v11H10l-5 4v-4H4z'], 'Chat'], ['projects', ['M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z'], 'Projects'], ['screen', ['M3 5h18v11H3z', 'M9 20h6', 'M12 16v4'], 'Screen']];
 
 let before = '', drawnTab = '';
 function draw() {
@@ -207,14 +250,14 @@ function draw() {
   $('phase').textContent = live ? d.label || '' : pc ? { finding: 'Looking…', lost: 'Not there', unpaired: 'Not allowed' }[status] || '' : '';
   $('stop').hidden = !(live && d.busy && d.mayControl);
   $('tabs').hidden = !pc;
-  $('tabs').replaceChildren(...TABS.map(([k, i, t]) => el('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; draw(); kick(); } }, icon(...i), t)));
+  $('tabs').replaceChildren(...TABS.map(([k, i, t]) => el('button', { class: tab === k ? 'on' : '', onclick: () => { tab = k; if (k === 'pcs') { all.at = 0; lookAround(); } draw(); kick(); } }, icon(...i), t)));
   $('write').hidden = !(live && tab === 'chat' && d.mayWrite);
   const ask = live && d.ask;
   $('banner').hidden = !(ask && (!d.mayAnswer || hiddenAsk === ask.id));
   $('banner').textContent = ask && !d.mayAnswer ? 'QWS is asking something. Answer on the PC.' : 'QWS is waiting for your answer';
   if (ask && d.mayAnswer && hiddenAsk !== ask.id) showAsk(ask, pc); else if (!ask) closeAsk();
   const kids = (!pc ? [el('div', { class: 'center' }, el('b', { text: 'Connect to QWS' }), 'QWS has to be open on your PC, with “Show the monitor on other devices” switched on (Settings → Remote sessions).'), el('button', { class: 'btn go', text: 'Find my PC', onclick: addPc })]
-    : live ? PAGES[tab](d)
+    : tab === 'pcs' ? PAGES.pcs() : live ? PAGES[tab](d)
       : status === 'unpaired' ? [el('div', { class: 'center' }, el('b', { text: 'This PC does not know the phone any more' }), 'It was removed in the settings of QWS.'), el('button', { class: 'btn go', text: 'Pair again', onclick: addPc })]
         : [el('div', { class: 'center' }, el('b', { text: status === 'lost' ? `${pc.name} is not there` : `Looking for ${pc.name}…` }), status === 'lost' ? 'The phone keeps looking, at home and over Tailscale. Is QWS open, and is Tailscale on when you are away?' : '')]).flat().filter(Boolean);
   const main = $('page'), low = main.scrollHeight - main.scrollTop - main.clientHeight < 60, same = drawnTab === tab;
@@ -571,7 +614,7 @@ $('banner').onclick = () => { hiddenAsk = ''; draw(); };
 
 window.App = {
   done,
-  away(v) { hidden = v; if (!v) kick(); },
+  away(v) { hidden = v; if (!v) { kick(); if (tab === 'pcs') lookAround(); } },
   back() { if (onBack) { onBack(); return true; } if (view) { closeScreen(); return true; } if (tab !== 'monitor') { tab = 'monitor'; draw(); kick(); return true; } return false; }
 };
 $('send').replaceChildren(icon('M4 12h15', 'M13 5l7 7-7 7'));

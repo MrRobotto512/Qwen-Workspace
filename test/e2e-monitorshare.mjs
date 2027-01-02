@@ -233,6 +233,9 @@ try {
     // The menu: a new project here and on GitHub, which asks with a card; then back to the old one.
     await keys('p');
     await new Promise((r) => setTimeout(r, 2500));
+    keep('allpcs');
+    await keys('p');
+    await new Promise((r) => setTimeout(r, 2500));
     keep('menu');
     await keys('dd'); // New chat, this chat, New project
     await keys('a'); // its name: Nemo

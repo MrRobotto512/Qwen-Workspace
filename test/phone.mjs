@@ -40,6 +40,7 @@ class Pc {
         if (m.op === 'menu') return { project: 'Harbor', busy: true, chats: [{ id: `c-${name}`, title: 'Build "Harbor Night"', open: true, busy: true, when: '' }, { id: 'c2', title: 'Fix the lamp', open: false, when: '1/1/2027' }], projects: this.projects || [{ id: 'p1', name: 'Harbor', in: 'QWS Projects', open: true }, { id: 'p2', name: 'City', in: 'Games', open: false }] };
         this.got.push(m); return { ok: true, note: 'Done' };
       },
+      pcs: () => this.others || [],
       screen: (m, n) => { if (m.op === 'shot') this.asked2 = (this.asked2 || 0) + 1; return this.screen.act(m, n); },
       message: async (m) => { this.got.push(m); this.entries.push({ w: 'user', t: m.text }); return { ok: true }; },
       answer: async (m) => { this.got.push(m); this.snap = { ...this.snap, ask: null }; return { ok: true }; }
@@ -62,7 +63,7 @@ class Pc {
   down() { for (const s of this.servers) { s.close(); s.closeAllConnections(); } this.servers = []; this.udp?.close(); this.udp = null; }
 }
 let JPEG;
-let java, browser;
+let java, browser, page; const errors = [];
 try {
   execFileSync('javac', ['-d', path.join(dir, 'classes'), 'Link.java', 'Core.java'].map((f) => (f.endsWith('.java') ? `android/java/app/qws/monitor/${f}` : f)).concat('android/test/Pipe.java'), { stdio: ['ignore', 'ignore', 'pipe'] });
   fs.mkdirSync(path.join(dir, 'data'));
@@ -73,8 +74,7 @@ try {
   const ask = (what, ...args) => new Promise((r) => { const id = String(++calls); open.set(id, r); java.stdin.write(`${[id, what, ...args.map((a) => Buffer.from(String(a)).toString('base64'))].join(' ')}\n`); });
 
   browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
-  const page = await browser.newPage({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
-  const errors = [];
+  page = await browser.newPage({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   page.on('pageerror', (e) => errors.push(String(e)));
   page.on('console', (m) => { if (m.type() === 'error' && !/favicon/.test(m.text())) errors.push(m.text()); });
   await page.route('**/*', (r) => { const f = path.join(assets, path.basename(new URL(r.request().url()).pathname)); return fs.existsSync(f) ? r.fulfill({ path: f }) : r.fulfill({ status: 404, body: '' }); });
@@ -342,6 +342,24 @@ try {
   await has('#pcname', /Robot/);
   await has('#phase', /Writing/, 20_000);
 
+  // All PCs: this one, the other one the phone knows, and one that only the PC knows.
+  robot.others = [{ name: 'Alien', on: true }, { name: 'Work PC', on: false }];
+  robot.snap = { ...robot.snap, title: 'Build a harbor', project: 'Harbor' };
+  alien.snap = { ...alien.snap, title: '', ask: { id: 'w', kind: 'approval', title: 'x', text: 'y' } };
+  alien.devices = [{ ...robot.devices[0] }];
+  await tap('All PCs');
+  await has('#page', /Robot[^]*Harbor · Build a harbor[^]*RTX 4070[^]*92% · 61 °C[^]*CPU[^]*Alien[^]*Waiting for your answer[^]*Work PC[^]*not there/, 12_000);
+  await shot('allpcs');
+  await page.locator('.card.pc', { hasText: 'Work PC' }).tap();
+  await has('#toast', /not paired with Work PC/);
+  await page.locator('.card.pc', { hasText: 'Alien' }).tap();
+  await has('#pcname', /Alien/);
+  alien.snap = { ...alien.snap, ask: null };
+  await page.evaluate(() => App.back());
+  await page.locator('#pc').tap();
+  await tap(/Robot/);
+  await has('#phase', /Writing/, 20_000);
+
   // Somebody else at a known address is not taken for it, also after a new start.
   robot.down();
   const stranger = await new Pc('Robot').up('127.0.0.3');
@@ -354,6 +372,7 @@ try {
   ok(!errors.length, `errors on the page: ${errors.join(' | ').slice(0, 600)}`);
   console.log('phone smoke ok: found and paired with the same digits, figures, pictures and chat shown, a long and risky step allowed only when read, questions answered, projects steered, back over Tailscale, two PCs kept apart, strangers left alone');
 } catch (e) {
+  console.error('PAGE', errors.join(' | ').slice(0, 500), await page.evaluate(() => [document.querySelector('#pcname').textContent, document.querySelector('#page').innerText.slice(0, 200), document.querySelector('#toast').textContent, document.querySelector('#sheet').innerText.slice(0, 100)]).catch(String));
   console.error(`PHONE SMOKE FAIL: ${e.stack?.split('\n').slice(0, 4).join(' ') || e}`);
   if (process.env.GITHUB_ACTIONS) console.log(`::error title=PHONE smoke::${String(e.message).slice(0, 800)}`);
   process.exitCode = 1;
