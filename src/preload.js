@@ -153,6 +153,7 @@ contextBridge.exposeInMainWorld('api', {
   remoteState: () => ipcRenderer.invoke('remote:state'),
   monitorShare: () => ipcRenderer.invoke('monitor:share'),
   projectCreate: (name) => ipcRenderer.invoke('project:create', name),
+  onMonitorShareChanged: (fn) => ipcRenderer.on('monitor:shareChanged', () => fn()),
   monitorShareMay: (id, what, on) => ipcRenderer.invoke('monitor:shareMay', id, what, on),
   monitorShareForget: (id) => ipcRenderer.invoke('monitor:shareForget', id),
   remoteCall: (device, path, method, body) => ipcRenderer.invoke('remote:call', device, path, method, body),

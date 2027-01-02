@@ -32,7 +32,13 @@ const pc = (state, dir = '') => {
     if (args.includes('Path')) return { code: 0, out: `\r\nHKEY\r\n    Path    REG_EXPAND_SZ    ${state.path}\r\n` };
     return { code: 0, out: args[1].startsWith('HKCU') ? state.programs.map(([n, v, w], i) => `HKEY_CURRENT_USER\\x\\${n.replace(/ .*/, '')}${i}\r\n    DisplayName    REG_SZ    ${n}\r\n    DisplayVersion    REG_SZ    ${v}\r\n${w ? `    InstallLocation    REG_SZ    "${w}"\r\n` : ''}\r\n`).join('') : '' };
   };
-  return { ran, i: I.createInstalls({ platform: 'win32', run, dir, env: () => ({ PATH: '', Temp: os.tmpdir() }), pause: 1, fetcher: state.fetcher }) };
+  const i = I.createInstalls({ platform: 'win32', run, dir, env: () => ({ PATH: '', Temp: os.tmpdir() }), pause: 1, fetcher: state.fetcher });
+  // The tests name files; the card's number is looked up here.
+  const ids = new Map(), { prepare, open, drop } = i;
+  i.prepare = async (...a) => { const r = await prepare(...a); if (r.id) ids.set(r.file, r.id); return r; };
+  i.open = (f) => open(ids.get(f) || f);
+  i.drop = (f) => drop(ids.get(f) || f);
+  return { ran, i, open, prepare };
 };
 
 test('nothing new is told, and so is what came', async () => {
@@ -104,6 +110,23 @@ test('opening an installer: only what was shown; what came, a no, a wrong file, 
   assert.match((await hangs.prepare('setup.exe', d)).error, /open already/);
   hangs.stop();
   assert.deepStrictEqual(await p, { stopped: true });
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('two cards for one file, and Stop before the window opens', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-inst-')), file = path.join(d, 'a.exe');
+  fs.writeFileSync(file, 'MZ one');
+  const { i, ran, open, prepare } = pc({ programs: [['A', '1']], path: '' }, path.join(d, 'got')), started = () => ran.filter((x) => x[0] === 'powershell').length;
+  const first = await prepare('a.exe', d);
+  fs.writeFileSync(file, 'MZ two!');
+  const second = await prepare('a.exe', d);
+  assert.match((await open(first.id)).error, /changed/, 'the first card opened what only the second showed');
+  assert.ok(!(await open(second.id)).error && started() === 1);
+  const p = open((await prepare('a.exe', d)).id);
+  i.stop();
+  assert.deepStrictEqual(await p, { stopped: true });
+  await new Promise((r) => setTimeout(r, 60));
+  assert.strictEqual(started(), 1, 'opened after Stop');
   fs.rmSync(d, { recursive: true, force: true });
 });
 

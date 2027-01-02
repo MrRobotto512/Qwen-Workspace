@@ -10,6 +10,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import L from '../src/devicelink.js';
 import S from '../src/monitorshare.js';
+import Screen from '../src/screenshare.js';
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -19,6 +20,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, what, ms = 15_000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(60)) if (await f()) return; throw new Error(`not: ${what}`); };
 const ok = (v, what) => { if (!v) throw new Error(what); };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-phone-'));
+// What the phone has saved; '' as long as there is nothing yet.
+const pcsFile = () => { try { return fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8'); } catch { return ''; } };
 const PORT = 21_500 + (process.pid % 400) * 2;
 const assets = path.resolve('android/assets');
 
@@ -37,9 +40,15 @@ class Pc {
         if (m.op === 'menu') return { project: 'Harbor', busy: true, chats: [{ id: `c-${name}`, title: 'Build "Harbor Night"', open: true, busy: true, when: '' }, { id: 'c2', title: 'Fix the lamp', open: false, when: '1/1/2027' }], projects: this.projects || [{ id: 'p1', name: 'Harbor', in: 'QWS Projects', open: true }, { id: 'p2', name: 'City', in: 'Games', open: false }] };
         this.got.push(m); return { ok: true, note: 'Done' };
       },
+      screen: (m, n) => { if (m.op === 'shot') this.asked2 = (this.asked2 || 0) + 1; return this.screen.act(m, n); },
       message: async (m) => { this.got.push(m); this.entries.push({ w: 'user', t: m.text }); return { ok: true }; },
       answer: async (m) => { this.got.push(m); this.snap = { ...this.snap, ask: null }; return { ok: true }; }
     });
+    // Its screen: a picture of 1920 × 1080, and what the mouse and the keys get.
+    this.hands = [];
+    const image = (w, h) => ({ isEmpty: () => false, getSize: () => ({ width: w, height: h }), crop: (r) => { this.cuts.push(r); return image(r.width, r.height); }, resize: () => image(w, h), toJPEG: () => { this.shots++; return this.wide || JPEG; } });
+    this.shots = 0; this.cuts = [];
+    this.screen = Screen.createScreen({ displays: () => [{ id: '1', label: 'A', main: true, rect: { x: 0, y: 0, width: 1920, height: 1080 } }, { id: '2', label: 'B', rect: { x: 1920, y: 0, width: 1920, height: 1080 } }], capture: async () => { if (this.slow) await wait(this.slow); return new Map([['1', image(1920, 1080)], ['2', image(1920, 1080)]]); }, start: () => { let say; return { stdout: { on: (_e, f) => { say = f; } }, stdin: { on() {}, end() {}, write: (t) => { this.hands.push(...t.trim().split(';')); setTimeout(() => say('ok\n'), 5); } }, on() {}, kill() {} }; }, sign: async (n) => { this.sign = n[0]; return true; }, hide: () => { this.sign = null; } });
     (this.renew = () => { this.handler = make(); })(); // QWS forgets its sessions: the phone needs a new line
   }
   async up(ip, found = true) {
@@ -49,6 +58,7 @@ class Pc {
     if (found) { const u = dgram.createSocket('udp4'); u.on('message', (_m, f) => u.send(JSON.stringify({ qws: 1, v: 2, id: this.name, name: this.name, port: PORT }), f.port, f.address)); await new Promise((r) => u.bind(PORT, ip, r)); this.udp = u; }
     return this;
   }
+  polls2() { return this.asked2 || 0; }
   down() { for (const s of this.servers) { s.close(); s.closeAllConnections(); } this.servers = []; this.udp?.close(); this.udp = null; }
 }
 let JPEG;
@@ -96,13 +106,13 @@ try {
   await shot('pin');
   robot.decide = 'answer';
   await has('#sheet', /Yes, the same/);
-  ok(!/Robot/.test(fs.existsSync(path.join(dir, 'data/pcs.json')) ? fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8') : ''), 'a PC was trusted without the user');
+  ok(!/Robot/.test(pcsFile()), 'a PC was trusted without the user');
   await wait(800);
   await tap('Yes, the same');
   await has('#page', /61 tok\/s[^]*RTX 4070[^]*92%/);
   await shot('monitor');
-  await until(() => /127\.0\.0\.3/.test(fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8')), 'the Tailscale address is kept');
-  ok(!fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8').includes(fs.readFileSync(path.join(dir, 'data/key')).toString('hex')), 'the key is in the list');
+  await until(() => /127\.0\.0\.3/.test(pcsFile()), 'the Tailscale address is kept');
+  ok(!pcsFile().includes(fs.readFileSync(path.join(dir, 'data/key')).toString('hex')), 'the key is in the list');
 
   await tap('Progress');
   await until(() => page.evaluate(() => document.querySelector('img.pic')?.naturalWidth > 100), 'the picture');
@@ -213,6 +223,93 @@ try {
   await tap('Stop');
   await page.locator('#sheet').getByRole('button', { name: 'Stop' }).tap();
   await until(() => robot.got.some((m) => m.op === 'stop' && m.id === 'c-Robot'), 'stopped');
+
+  // The PC's screen: only with its own right; taps, holds, drags, scrolling and zoom by real touches.
+  await tap('Screen');
+  await has('#page', /Not allowed for this phone[^]*screen/);
+  robot.devices[0].screen = true;
+  await has('#page', /See it, tap to click/);
+  await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent === 'Open the screen'); b.click(); b.click(); }); // twice
+  await until(() => robot.shots > 1 && page.evaluate(() => !document.querySelector('#whole').hidden && document.querySelector('#whole').naturalWidth > 100), 'the picture of the screen');
+  ok(/^Phone/.test(robot.sign || ''), 'no sign on the PC');
+  await shot('screen');
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, ...pts) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+  const glass = await page.locator('#glass').boundingBox(), mid = [glass.x + glass.width / 2, glass.y + glass.height / 2];
+  const did = async (what, f, ms = 4000) => { robot.hands.length = 0; await what(); await until(() => f(robot.hands.join(';')), `hands: ${robot.hands.join(';')}`, ms).catch((e) => { throw new Error(`${e.message} ${f} got ${robot.hands.join(';')}`); }); await wait(120); return robot.hands.join(';'); };
+  const near = (t, x, y) => { const m = /m (\d+) (\d+)/.exec(t); return m && Math.abs(m[1] - x) < 12 && Math.abs(m[2] - y) < 12; };
+  let t = await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  ok(near(t, 960, 540) && /^m \d+ \d+;b 2 0;b 4 0$/.test(t), `a tap in the middle: ${t}`);
+  await wait(500);
+  t = await did(async () => { await touch('touchStart', mid); await wait(620); await touch('touchEnd'); }, (h) => /b 16 0/.test(h));
+  ok(near(t, 960, 540) && !/b 2 0/.test(t), `a hold: ${t}`);
+  t = await did(async () => { await touch('touchStart', mid); await wait(620); await touch('touchMove', [mid[0] + 40, mid[1]]); await wait(60); await touch('touchMove', [mid[0] + 80, mid[1]]); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  ok(/^m \d+ \d+;b 2 0;.*m \d+ \d+.*b 4 0$/.test(t) && !/b 8/.test(t) && Number(/m (\d+) \d+;b 4 0$/.exec(t)[1]) > 1250, `a drag: ${t}`);
+  robot.hands.length = 0;
+  await touch('touchStart', [mid[0], mid[1] - glass.height * 0.4]); await touch('touchEnd'); // beside the picture
+  await wait(300);
+  ok(!robot.hands.length, 'a tap beside the screen clicked');
+  t = await did(async () => { await touch('touchStart', [mid[0] - 40, mid[1]], [mid[0] + 40, mid[1]]); for (let i = 1; i < 7; i++) await touch('touchMove', [mid[0] - 40, mid[1] - 15 * i], [mid[0] + 40, mid[1] - 15 * i]); await touch('touchEnd'); }, (h) => /b 2048 -/.test(h));
+  ok(!/b [248] 0/.test(t), `scrolling clicked: ${t}`);
+  robot.cuts.length = 0;
+  await touch('touchStart', [mid[0] - 30, mid[1]], [mid[0] + 30, mid[1]]); for (let i = 1; i < 9; i++) await touch('touchMove', [mid[0] - 30 - 15 * i, mid[1]], [mid[0] + 30 + 15 * i, mid[1]]); await touch('touchEnd');
+  await until(() => robot.cuts.length && page.evaluate(() => !document.querySelector('#part').hidden), 'the sharp part after zooming');
+  const cut = robot.cuts.at(-1);
+  ok(cut.width < 700 && Math.abs(cut.x + cut.width / 2 - 960) < 40, `zoomed to ${JSON.stringify(cut)}`);
+  await shot('zoomed');
+  await wait(500);
+  t = await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  ok(near(t, 960, 540), `a tap while zoomed: ${t}`);
+  robot.hands.length = 0;
+  await touch('touchStart', mid); for (let i = 1; i < 5; i++) await touch('touchMove', [mid[0] - 30 * i, mid[1]]); await touch('touchEnd');
+  await wait(500);
+  ok(!robot.hands.length, 'moving the picture moved the mouse');
+  t = await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  ok(Number(/m (\d+)/.exec(t)[1]) > 1050, `a tap after moving the picture: ${t}`);
+  // A part that no new picture shows yet, and a picture that hangs: no click.
+  robot.slow = 6000;
+  await wait(1200);
+  robot.hands.length = 0;
+  await touch('touchStart', mid); for (let i = 1; i < 12; i++) await touch('touchMove', [mid[0], mid[1] + 30 * i]); await touch('touchEnd');
+  await wait(3300);
+  await touch('touchStart', mid); await touch('touchEnd');
+  await wait(400);
+  ok(!robot.hands.length, `a tap by an old picture: ${robot.hands.join(';')}`);
+  robot.slow = 0;
+  await wait(4500);
+  await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  await tap('Keys');
+  await did(() => tap('Copy'), (h) => h === 'k 17 0;k 67 0;k 67 2;k 17 2');
+  await tap(/^Type$/);
+  await page.locator('#typed').fill('ok');
+  await shot('keys');
+  await did(() => page.locator('#typing button').tap(), (h) => h === 'u 111 0;u 111 2;u 107 0;u 107 2');
+  // Nothing is clicked that is not seen yet.
+  robot.slow = 700;
+  robot.hands.length = 0;
+  await tap('Screen 2');
+  const box = await page.locator('#glass').boundingBox();
+  await touch('touchStart', [box.x + box.width / 2, box.y + box.height / 2]); await touch('touchEnd');
+  await wait(300);
+  ok(!robot.hands.length, 'a tap on the empty glass clicked');
+  robot.slow = 0;
+  await wait(1500);
+  t = await did(async () => { await touch('touchStart', [box.x + box.width / 2, box.y + box.height / 2]); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
+  ok(near(t, 2880, 540), `a tap on the second screen: ${t}`);
+  // The line breaks: pictures go on, and the click that got lost is not made again by itself.
+  robot.renew();
+  const had = robot.shots;
+  await until(() => robot.shots > had + 1, 'pictures after a new line', 20_000);
+  // Where nothing moves, fewer pictures are asked for.
+  await wait(2500);
+  const calm = robot.polls2();
+  await wait(3000);
+  ok(robot.polls2() - calm <= 4, `${robot.polls2() - calm} pictures in 3 s of a screen that stands still`);
+  robot.devices[0].screen = false;
+  await until(() => page.evaluate(() => document.querySelector('#screen').hidden), 'closed when it was stopped on the PC');
+  await has('#toast', /stopped on the PC/);
+  await wait(1200);
+  ok(!(await page.locator('#veil').innerText().catch(() => '')) || await page.evaluate(() => document.querySelector('#screen').hidden), 'a second view goes on');
 
   // Another PC is there; an order for the one that is gone does not go to it. Then over Tailscale.
   const n = robot.got.length;
