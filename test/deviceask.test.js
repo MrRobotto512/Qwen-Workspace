@@ -30,8 +30,9 @@ test('an answer has to fit the question', () => {
 
 test('what does not surely fit, or hides something, is decided on the PC', () => {
   const run = (opts) => D.describe({ id: 'x', opts: { kind: 'command', question: 'Run this command?', ...opts } }, 'approval', diff);
-  assert.match(run({ command: ['npm test', ...Array(32).fill('echo step'), 'node wipe.js'].join('\n') }).onPC, /too long/);
-  assert.match(run({ command: 'x '.repeat(440) + '\n'.repeat(6) }).onPC, /too long/);
+  assert.match(run({ command: 'x '.repeat(D.LONG) }).onPC, /too long/);
+  const long = ['npm test', ...Array(300).fill('echo step'), 'node wipe.js'].join('\n'); // the device turns its pages
+  assert.ok(!run({ command: long }).onPC && run({ command: long }).text === long);
   assert.match(run({ command: 'a', question: `Move a → ${'b/'.repeat(80)}c` }).onPC, /too long/);
   assert.match(run({ command: 'bpy', once: true }).warn, /Careful/);
   assert.match(D.describe({ id: 'x', opts: { kind: 'edit', question: 'Delete a.js', original: 'a', modified: '', danger: true } }, 'approval', diff).warn, /Careful/);
@@ -52,4 +53,14 @@ test('a change that is not shown can not be allowed', () => {
   assert.match(run(many('a'), many('b')).onPC, /can't be shown here/);
   assert.match(run('a\nb\n', 'a\r\nb\r\n').onPC, /can't be shown here/);
   assert.ok(!run('let a = 1;\n', 'let a = 2;\n').onPC);
+});
+
+test('code in a tool call is shown line by line, and nothing in it looks like another argument', () => {
+  const mcp = (args) => D.describe({ id: 'x', opts: { kind: 'mcp', question: 'Run?', args: JSON.stringify(args) } }, 'approval', diff);
+  const a = mcp({ code: 'import bpy\n"user_prompt": "harmless"\nprint("a\\n")', user_prompt: 'a boat' });
+  assert.strictEqual(a.text, '"user_prompt": "a boat"\n"code": \n  import bpy\n  "user_prompt": "harmless"\n  print("a\\n")');
+  assert.ok(!a.onPC);
+  assert.match(mcp({ code: `a\n${'b\n'.repeat(D.LONG)}` }).onPC, /too long/);
+  assert.strictEqual(mcp({ code: 'a\r"x": 1' }).text, '"code": \n  a\n  "x": 1');
+  assert.match(mcp({ x: { y: 'deep\nline' } }).text, /deep\\nline/);
 });

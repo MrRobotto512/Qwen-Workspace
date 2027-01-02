@@ -14,19 +14,34 @@ const isBlenderTool = (server, tool) => server === 'blender' && /^(?:get_scene_i
 // ---------- reading a script ----------
 // The script with every string replaced by «n» and comments dropped, so words in a text are not
 // taken for code.
+const RUNS = /\bops\b|:=|__|\b(?:save|write|unpack|export|open|exec|eval|compile|getattr|setattr|globals|locals|vars|remove)\w*\s*\(/;
+// What stands in the braces of an f-string, also in one that is not closed: since Python 3.12 the
+// same quotes may be used inside, and the text seems to end there.
+function inBraces(t) {
+  let depth = 0;
+  let out = '';
+  for (const ch of t.replace(/\{\{|\}\}(?!\})/g, ' ')) {
+    if (ch === '{') depth++;
+    else if (ch === '}') { depth = Math.max(0, depth - 1); out += '\n'; } else if (depth) out += ch;
+  }
+  return out;
+}
 function tokens(script) {
   const texts = [];
-  const code = String(script || '').replace(/#[^\n]*|(?<!\w)([rRbBuUfF]{0,2})("""|\'\'\'|"|')((?:\\[^]|(?!\2)[^\\])*)\2/g, (all, kind, q, t) => {
+  // Python ends a line at a lone \r too, and reads wide letters in names as plain ones.
+  const code = String(script || '').replace(/\r\n?/g, '\n').replace(/#[^\n]*|(?<!\w)([rRbBuUfF]{0,2})("""|\'\'\'|"|')((?:\\[^]|(?!\2)[^\\])*)\2/g, (all, kind, q, t) => {
     if (q === undefined) return '';
     const raw = /r/i.test(kind);
     texts.push({
       text: raw ? t : t.replace(/\\\\/g, '\\'),
       fields: /f/i.test(kind) && /[{}]/.test(t),
+      // Code in an f-string's braces runs as well: f"{bpy.ops.wm.save_mainfile()}".
+      runs: /f/i.test(kind) && RUNS.test(inBraces(t).normalize('NFKC').replace(/\.__name__\b/g, '')),
       // An escape such as \t in C:\temp makes it another path than it looks.
       known: !/\n/.test(t) && (raw || !/\\[abfnrtvxuUN0-7'"\n]/.test(t.replace(/\\\\/g, '')))
     });
     return `«${texts.length - 1}»`;
-  }).replace(/\\\r?\n/g, ' ');
+  }).replace(/\\\n/g, ' ').normalize('NFKC');
   return { code, texts };
 }
 const OPEN = '([{';
@@ -187,7 +202,10 @@ const PLACE = /\.\s*(filepath|filepath_raw|base_path|directory|cache_directory|b
 function asksWhy(script, root) {
   const { code, texts } = tokens(script);
   const statements = statementsOf(code);
-  const valuesOf = reader(texts, namesOf(code, statements));
+  const names = namesOf(code, statements);
+  const valuesOf = reader(texts, names);
+  // bmesh.ops only changes a mesh in memory. Not when something else goes by that name here.
+  const meshOps = !names.has('bmesh') && !/\bas\s+bmesh\b/.test(code);
   const home = norm(String(root || ''));
   const found = new Set();
   const climbs = (p) => /(?:^|[\\/])\.\.[ .]*(?:[\\/]|$)/.test(p);
@@ -226,6 +244,7 @@ function asksWhy(script, root) {
   for (const m of code.matchAll(/(?<!\w)ops\b(?:\s*\.\s*(\w+))?(?:\s*\.\s*(\w+))?(?:\s*\.\s*(\w+))?\s*(\()?/g)) {
     const [, group, op, more, call] = m;
     taken.push([m.index, m.index + m[0].length]);
+    if (meshOps && group && !op && call && /(?<![\w.])bmesh\s*\.\s*$/.test(code.slice(Math.max(0, m.index - 20), m.index))) continue;
     const asked = /\bhasattr\s*\(\s*(?:bpy\s*\.\s*)?$/.test(code.slice(Math.max(0, m.index - 30), m.index));
     if (asked || /^(?:poll|get_rna_type|bl_rna|idname|idname_py)$/.test(more || '')) continue;
     if (!group && /^\s*(?:import|from)\b/.test(statements[at(m.index)].text)) continue;
@@ -284,6 +303,7 @@ function asksWhy(script, root) {
   // 3. the rest
   if (/\bscenes\s*\.\s*remove\b/.test(code)) found.add(SCENE);
   if (/\buse_disk_cache\s*=\s*True/.test(code)) found.add(UNKNOWN);
+  if (texts.some((t) => t.runs)) found.add(UNKNOWN);
   const nodes = [...code.matchAll(/\.\s*new\s*\(\s*(?:type\s*=\s*)?«(\d+)»/g)].filter((m) => texts[m[1]].text === 'CompositorNodeOutputFile').length;
   if (nodes > new Set(places.filter((p) => /^(?:base_path|directory)$/.test(p.kind)).map((p) => p.owner)).size) found.add(UNKNOWN);
   for (const m of code.matchAll(/\b([gs])etattr\s*\(/g)) {

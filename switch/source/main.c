@@ -1080,33 +1080,40 @@ static void takePicture(void) { // with `lock` held
 }
 // Text over several lines, cut at words. Returns the height; draws nothing when `show` is false.
 static bool cut; // did the last call leave something out?
+static size_t fitLine(int font, const char *t, int max, char line[220], size_t *skip) { // the next line, and how far it goes
+  size_t all = 0, end = 0, fit = 0;
+  while (t[all] && t[all] != '\n') {
+    size_t k = all + 1;
+    while (((unsigned char)t[k] & 0xC0) == 0x80) k++;
+    if (k >= 220) break;
+    all = k;
+  }
+  memcpy(line, t, all);
+  line[all] = 0;
+  int w = 0, count = 0;
+  if (all && !TTF_MeasureUTF8(fonts[font], line, max, &w, &count)) while (count-- > 0 && end < all) do end++; while (((unsigned char)t[end] & 0xC0) == 0x80);
+  // It counts shapes, and some letters are drawn as two: shorter until the row really fits.
+  for (line[end] = 0; end > 1 && !TTF_SizeUTF8(fonts[font], line, &w, NULL) && w > max; line[end] = 0) do end--; while (((unsigned char)t[end] & 0xC0) == 0x80);
+  for (size_t k = end; k > 0 && !fit; k--) if (t[k] == ' ' || !t[k] || t[k] == '\n') fit = k; // at a space
+  if (!fit || !t[end] || t[end] == '\n') fit = end;
+  memcpy(line, t, fit);
+  line[fit] = 0;
+  size_t to = fit;
+  if (fit || t[0] == '\n') { if (t[to] == '\n') to++; else while (t[to] == ' ') to++; }
+  *skip = to;
+  return fit;
+}
 static int wrapped(int font, int x, int y, int max, int lines, Color c, const char *t, bool show) {
   int step = TTF_FontLineSkip(fonts[font]), n = 0;
   cut = false;
   while (*t && n < lines) {
     char line[220];
-    size_t end = 0, fit = 0;
-    while (t[end] && t[end] != '\n' && end < sizeof line - 1) {
-      size_t k = end + 1;
-      while (((unsigned char)t[k] & 0xC0) == 0x80) k++;
-      if (k >= sizeof line) break;
-      memcpy(line, t, k);
-      line[k] = 0;
-      int w;
-      TTF_SizeUTF8(fonts[font], line, &w, NULL);
-      if (w > max) break;
-      end = k;
-      if (t[end] == ' ' || !t[end] || t[end] == '\n') fit = end;
-    }
-    if (!fit || !t[end] || t[end] == '\n') fit = end;
-    if (!fit && t[0] != '\n') break; // not even one character fits
-    memcpy(line, t, fit);
-    line[fit] = 0;
+    size_t skip, fit = fitLine(font, t, max, line, &skip);
+    if (!skip) break; // not even one character fits
     bool more = n == lines - 1 && t[fit] && strspn(t + fit, " \n") < strlen(t + fit);
     if (more && fit < sizeof line - 4) strcat(line, "…");
     if (show) text(font, x, y + n * step, max, 0, c, line);
-    t += fit;
-    if (*t == '\n') t++; else while (*t == ' ') t++;
+    t += skip;
     n++;
   }
   cut = strspn(t, " \n") < strlen(t);
@@ -1517,7 +1524,26 @@ static int pickAt; // of the PCs that were found
 static char answers[4][1024];
 static json_t *askShown;        // the one on screen, word for word: it goes back with the answer
 static Uint32 sure;             // since when "Allow" of a risky step waits for a second press
-static bool askCut;             // part of it did not fit: no Allow
+static bool askCut;             // its title did not fit: no Allow
+// The text of an approval, laid out once: every line of it, to turn the pages.
+#define NEAR_END 600             // a press meant for "next page" does not allow
+typedef struct { size_t from; int n; bool on; } Span; // on: it goes on from the one above
+static char *askText;
+static Span *askLine;
+static int askLines, askTop, askPage = 1, askFont;
+static int askSeen;             // the lines that were on screen, from the first without a gap
+static Uint32 askEnd;           // since when its end was on screen, 0: not yet
+static bool pages(void) { return askLines > askPage; }
+static void moveAsk(int by) { // never past what was not on screen yet
+  int last = askLines > askPage ? askLines - askPage : 0;
+  if (last > askSeen) last = askSeen;
+  askTop += by;
+  if (askTop > last) askTop = last;
+  if (askTop < 0) askTop = 0;
+}
+static void turnPage(int by) {
+  moveAsk(by * (askPage > 2 ? askPage - 1 : 1)); // one line is seen twice
+}
 static int rowY[12], nRows;
 static void askAddress(void);
 static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max);
@@ -1537,7 +1563,7 @@ static int options(json_t *a) { // rows of the question on screen
   return (int)json_array_size(json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options")) + 2;
 }
 static const char *option(json_t *a, int i) {
-  if (!strcmp(str(a, "kind"), "approval")) return i == 0 ? "Reject" : !str(a, "warn")[0] ? "Allow" : sure ? "Press again to allow it all the same" : "Allow…";
+  if (!strcmp(str(a, "kind"), "approval")) return i == 0 ? "Reject" : !askEnd ? "Next page (Allow comes at the end)" : !str(a, "warn")[0] ? "Allow" : sure ? "Press again to allow it all the same" : "Allow…";
   json_t *o = json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options");
   int n = (int)json_array_size(o);
   const char *t = json_string_value(json_array_get(o, i));
@@ -1546,6 +1572,8 @@ static const char *option(json_t *a, int i) {
 static void choose(json_t *a, int i) {
   if (i < 0 || i >= options(a)) return;
   if (!strcmp(str(a, "kind"), "approval")) {
+    if (i == 1 && !askEnd) { turnPage(1); return; }
+    if (i == 1 && SDL_GetTicks() - askEnd < NEAR_END) return;
     if (i == 1 && str(a, "warn")[0]) { // risky: a second press, not by the same touch
       if (!sure) { sure = SDL_GetTicks() | 1; return; }
       if (SDL_GetTicks() - sure < 500) return;
@@ -1566,22 +1594,46 @@ static void choose(json_t *a, int i) {
   for (int k = 0; k < askAt; k++) json_array_append_new(all, json_string(answers[k]));
   sendAnswer(all);
 }
+static void layAsk(const char *t) {
+  size_t size = strlen(t);
+  free(askText);
+  free(askLine);
+  askText = malloc(size + 1);
+  askLine = malloc((size + 1) * sizeof *askLine);
+  askLines = 0;
+  if (!askText || !askLine) { askCut = true; return; }
+  memcpy(askText, t, size + 1);
+  for (askFont = F20; ; askFont = F16) { // large while it fits on one page
+    askLines = 0;
+    for (const char *p = askText; *p;) {
+      char line[220];
+      size_t skip, n = fitLine(askFont, p, 1056, line, &skip);
+      askLine[askLines++] = (Span){ (size_t)(p - askText), (int)n, p > askText && p[-1] != '\n' };
+      if (askFont == F20 && askLines > 380 / TTF_FontLineSkip(fonts[F20])) break; // the smaller one, then
+      if (!skip) { askCut = true; break; } // not even one character fits
+      p += skip;
+    }
+    if (askFont == F16 || askLines <= 380 / TTF_FontLineSkip(fonts[F20])) break;
+  }
+}
 static void drawAsk(json_t *a) {
   if (!askShown || !json_equal(askShown, a)) { // a new one, or the same number with other words: from the start
     json_decref(askShown);
     askShown = json_deep_copy(a);
     snprintf(askId, sizeof askId, "%s", str(a, "id"));
-    askAt = choice = 0;
+    askAt = 0;
+    choice = !strcmp(str(a, "kind"), "approval") ? -1 : 0; // nothing is chosen for the user
+    askTop = askSeen = 0;
+    askEnd = 0;
+    askCut = false;
+    layAsk(str(a, "text"));
     touched = -1;
     sure = 0;
-    askCut = false;
   }
   bool yesNo = !strcmp(str(a, "kind"), "approval");
-  if (yesNo && !askCut) { // measured for two rows, before the rows are counted
-    int y0 = 86 + wrapped(F26, 90, 0, 1100, 2, TEXT, str(a, "title"), false) + 8;
-    bool c1 = cut;
-    wrapped(F16, 0, 0, 1076, (640 - 2 * 54 - 34 - y0 - 16) / TTF_FontLineSkip(fonts[F16]), DIM, str(a, "text"), false);
-    askCut = c1 || cut;
+  if (yesNo && !askCut) {
+    wrapped(F26, 90, 0, 1100, 2, TEXT, str(a, "title"), false);
+    askCut = cut;
   }
   panel(60, 40, 1160, 620);
   fill(60, 40, 1160, 4, YELLOW);
@@ -1591,11 +1643,31 @@ static void drawAsk(json_t *a) {
     y += wrapped(F26, 90, y, 1100, 2, TEXT, str(a, "title"), true) + 8;
     const char *why = str(a, "onPC")[0] ? str(a, "onPC") : askCut ? "This does not fit on this screen. Decide on the PC." : str(a, "warn");
     if (why[0]) room -= 34;
-    int big = (room - y - 16) / TTF_FontLineSkip(fonts[F20]); // large while it fits
-    int font = wrapped(F20, 0, 0, 1076, big + 1, DIM, str(a, "text"), false) <= big * TTF_FontLineSkip(fonts[F20]) ? F20 : F16;
-    int lines = (room - y - 16) / TTF_FontLineSkip(fonts[font]);
+    int h = TTF_FontLineSkip(fonts[askFont]);
+    askPage = (room - y - 16) / h;
+    if (askPage < 1) askPage = 1;
+    turnPage(0);
     fill(90, y, 1100, room - y - 6, BG);
-    wrapped(font, 102, y + 6, 1076, lines < 1 ? 1 : lines, DIM, str(a, "text"), true);
+    for (int i = 0; i < askPage && askTop + i < askLines; i++) {
+      char line[220];
+      Span *l = &askLine[askTop + i];
+      memcpy(line, askText + l->from, l->n);
+      line[l->n] = 0;
+      if (l->on) fill(104, y + 8 + i * h, 2, h - 4, ACCENT); // the line above goes on here
+      text(askFont, l->on ? 116 : 102, y + 6 + i * h, 1064, 0, DIM, line);
+    }
+    if (askTop <= askSeen && askTop + askPage > askSeen) askSeen = askTop + askPage;
+    if (pages()) {
+      textf(F16, 760, 58, 430, 2, DIM, "Lines %d to %d of %d", askTop + 1, askTop + askPage < askLines ? askTop + askPage : askLines, askLines);
+      int all = room - y - 10, bar = all * askPage / askLines;
+      if (bar < 20) bar = 20;
+      fill(1184, y + 2 + (all - bar) * askTop / (askLines - askPage), 4, bar, ACCENT);
+    }
+    if (!askEnd && askSeen >= askLines) { // Allow takes the place of "next page": it is chosen anew
+      askEnd = SDL_GetTicks() | 1;
+      choice = touched = -1;
+      sure = 0;
+    }
     if (why[0]) { wrapped(F20, 0, 0, 1100, 1, YELLOW, why, false); text(cut ? F16 : F20, 90, room + (cut ? 4 : 0), 1100, 0, YELLOW, why); }
   } else {
     json_t *qs = json_object_get(a, "questions");
@@ -1659,7 +1731,7 @@ static void draw(void) {
   SDL_RenderClear(R);
   bool live = (s == LIVE || s == LOST) && d, stale = s == LOST || age > 12000;
   json_t *a = live && !stale ? asking(d) : NULL;
-  const char *keys = a ? "Up / Down  Choose      A  Confirm      B  Later" : page == 3 ? "L / R  Other pages      Up / Down  Choose      A  Open      +  Close" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
+  const char *keys = a ? pages() && !strcmp(str(a, "kind"), "approval") ? "Left / Right  Turn the pages      Up / Down  Choose      A  Confirm      B  Later" : "Up / Down  Choose      A  Confirm      B  Later" : page == 3 ? "L / R  Other pages      Up / Down  Choose      A  Open      +  Close" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
   if (live && page == 3 && !stale) drawMenu(d);
   else if (live && page == 2 && !stale) drawChat(d);
   else if (live && page && !stale) drawProgress(d);
@@ -1794,9 +1866,12 @@ static void key(char k) {
   if (a && askShown && json_equal(askShown, a)) {
     int rows = options(a);
     if (k == 'u' || k == 'd') sure = 0;
-    if (k == 'u') choice = (choice + rows - 1) % rows;
-    if (k == 'd') choice = (choice + 1) % rows;
-    if (k == 'a') choose(a, choice);
+    if (k == 'u') choice = choice < 0 ? rows - 1 : (choice + rows - 1) % rows;
+    if (k == 'd') choice = (choice + 1) % rows; // from nothing to the first
+    if (k == 'l') turnPage(-1);
+    if (k == 'r') turnPage(1);
+    if (k == 'a' && choice >= 0) choose(a, choice);
+    else if (k == 'a' && !askEnd) turnPage(1);
     if (k == 'b') snprintf(hidden, sizeof hidden, "%s", askId);
   } else if (!a) {
     if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; json_decref(askShown); askShown = NULL; } // from its start
@@ -1941,6 +2016,13 @@ int main(int argc, char **argv) {
       if (e.type == SDL_TEXTINPUT && page == 2) typed(e.text.text);
       if (e.type == SDL_KEYDOWN && page == 2 && (e.key.keysym.sym == SDLK_BACKSPACE || e.key.keysym.sym == SDLK_RETURN)) typed(e.key.keysym.sym == SDLK_RETURN ? "\n" : "\b");
 #endif
+      if (e.type == SDL_FINGERMOTION && askShown) { // moves the text of an approval, line by line
+        static float moved;
+        moved -= e.tfinger.dy * H;
+        int h = TTF_FontLineSkip(fonts[askFont]), by = (int)(moved / h);
+        if (by && pages()) { moveAsk(by); SDL_LockMutex(lock); S.dirty = true; SDL_UnlockMutex(lock); }
+        moved -= by * h;
+      }
       if (e.type == SDL_FINGERMOTION && page == 2) scrollChat(e.tfinger.dy * H);
       if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN) {
         int y = e.type == SDL_FINGERDOWN ? (int)(e.tfinger.y * H) : e.button.y;
