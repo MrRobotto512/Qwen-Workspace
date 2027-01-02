@@ -175,6 +175,13 @@ try {
   const scene = await run('scene');
   if (seen.length !== 4 || scene.status !== 'done' || !/Before you finish[^]*1 mesh faces straight down \(road\)/.test(seen[3]?.last || '')) fail(`remarks about the scene: ${seen.length} requests, ${seen.at(-1).last.slice(0, 300)}`);
 
+  // 11. a saved debug report is no part of the project: a search does not find the old conversation in it
+  fs.mkdirSync(path.join(ws, '.qwen', 'debug'), { recursive: true });
+  fs.writeFileSync(path.join(ws, '.qwen', 'debug', 'old.md'), 'zebrafish');
+  fs.writeFileSync(path.join(ws, 'fish.txt'), 'zebrafish');
+  const found = JSON.stringify(await win.evaluate(() => api.search('zebrafish')));
+  if (!/fish\.txt/.test(found) || /old\.md/.test(found)) fail(`search in debug reports: ${found.slice(0, 300)}`);
+
   // 10. a text that is only almost there is named; a picture is shown, not started; no question when none is wanted
   fs.writeFileSync(path.join(ws, 'merge.js'), "const s=require('fs').readFileSync(require('path').join(__dirname,'page.html'),'utf8');if(s.indexOf('// MODULES:BEGIN')<0){console.error('markers not found');process.exit(1)}");
   fs.writeFileSync(path.join(ws, 'dot.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));

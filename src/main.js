@@ -165,7 +165,7 @@ async function walk(dir, out, limit, maxDepth = 12, depth = 0) {
     if (out.length >= limit) return;
     const abs = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if (IGNORED_DIRS.has(e.name)) continue;
+      if (IGNORED_DIRS.has(e.name) || (path.basename(dir) === '.qwen' && ['debug', 'output'].includes(e.name))) continue; // debug reports and saved output: the app's own, full of old text
       out.push(toRel(abs) + '/');
       await walk(abs, out, limit, maxDepth, depth + 1);
     } else if (e.isFile()) {
