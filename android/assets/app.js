@@ -389,6 +389,8 @@ function keep() { // never lost outside
   const v = view, s = shown(v), W = glass.clientWidth, H = glass.clientHeight, w = s.w * v.z, h = s.h * v.z;
   v.ox = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, v.ox));
   v.oy = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, v.oy));
+  v.still = 0;
+  v.wake(); // another part: its own picture
   place();
 }
 function place() {
@@ -409,13 +411,13 @@ async function look2(v, first) {
   if (!l) { if (v.run) $('veil').textContent = 'Connecting…'; return false; }
   const r = seen(v), all = r.w > 0.98 && r.h > 0.98, id = v.id, again = v.again || first, px = Math.round(Math.min(1920, glass.clientWidth * Math.min(2, window.devicePixelRatio || 1) * 1.1));
   v.again = false;
-  const a = await sayOn(l, { do: 'screen', op: 'shot', id, ...(all ? { x: 0, y: 0, w: 1, h: 1 } : r), px, fresh: again });
+  const t0 = Date.now(), a = await sayOn(l, { do: 'screen', op: 'shot', id, ...(all ? { x: 0, y: 0, w: 1, h: 1 } : r), px, fresh: again });
   if (!v.run || v !== view) return false;
   if (a.lost) { v.eyes = null; v.again = true; $('veil').textContent = 'Connecting…'; return false; }
   if (a.gone) { // that screen was unplugged
     const n2 = await sayOn(l, { do: 'screen', op: 'list' });
     if (!v.run || v !== view) return false;
-    if (!n2.screens?.length) { closeScreen(); return false; }
+    if (!n2.screens?.length) { closeScreen(); toast('That screen is not there any more.'); return false; }
     v.screens = n2.screens;
     if (!shown(v)) v.id = (v.screens.find((x) => x.main) || v.screens[0]).id;
     v.queue = [];
@@ -429,7 +431,8 @@ async function look2(v, first) {
     return false;
   }
   if (id !== v.id) return true;
-  if (a.same) { v.still++; v.live = !$('whole').hidden || !$('part').hidden; return true; }
+  const good = { ...(all ? { x: 0, y: 0, w: 1, h: 1 } : r), at: t0 }; // what was seen, and when it was asked for
+  if (a.same) { v.still++; v.live = !$('whole').hidden || !$('part').hidden; v.good = good; return true; }
   if (!a.picture) return false;
   v.still = 0;
   const e = $(all ? 'whole' : 'part');
@@ -438,6 +441,7 @@ async function look2(v, first) {
   e.src = e.next; e.at = all ? { x: 0, y: 0, w: 1, h: 1 } : r; e.hidden = false;
   if (all) $('part').hidden = true;
   v.live = true;
+  v.good = good;
   $('veil').textContent = '';
   place();
   return true;
@@ -479,7 +483,13 @@ $('typing').onsubmit = (e) => { e.preventDefault(); const t = $('typed').value; 
 { // the fingers
   let g = null, tapAt = null, holding = null;
   const spot = (t) => { const r = glass.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; };
-  const on = (p) => { const v = view; if (!v.live) return null; const s = shown(v), x = (p.x - v.ox) / (s.w * v.z), y = (p.y - v.oy) / (s.h * v.z); return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null; };
+  // Where on the PC's screen a finger is. A press counts only where a picture of the last seconds shows what is there.
+  const on = (p, press = true) => {
+    const v = view, s = shown(v), x = (p.x - v.ox) / (s.w * v.z), y = (p.y - v.oy) / (s.h * v.z), g2 = v.good;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+    if (press && !(v.live && g2 && Date.now() - g2.at < 3500 && x >= g2.x && x <= g2.x + g2.w && y >= g2.y && y <= g2.y + g2.h)) return null;
+    return { x, y };
+  };
   const ring = (p, cls) => { const r = $('ring'); r.className = ''; r.style.left = `${p.x}px`; r.style.top = `${p.y}px`; void r.offsetWidth; r.className = cls; };
   const two = (t) => { const a = spot(t[0]), b = spot(t[1]); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
   glass.ontouchstart = (e) => {
@@ -501,7 +511,7 @@ $('typing').onsubmit = (e) => { e.preventDefault(); const t = $('typed').value; 
       g.p = p;
       if (g.kind === 'tap' && far) { clearTimeout(holding); g.kind = 'pan'; }
       if (g.kind === 'hold' && far) { const a = on(g.from); if (!a) { g = null; return; } g.kind = 'drag'; send2({ t: 'down', b: 'l', ...a }); }
-      if (g.kind === 'drag') { const a = on(p); if (a) send2({ t: 'move', ...a }); ring(p, 'hold'); }
+      if (g.kind === 'drag') { const a = on(p, false); if (a) send2({ t: 'move', ...a }); ring(p, 'hold'); }
       if (g.kind === 'pan') { v.ox = g.ox + p.x - g.from.x; v.oy = g.oy + p.y - g.from.y; keep(); }
     } else if (e.touches.length === 2 && g.kind !== 'drag') {
       const c = two(e.touches);
@@ -522,7 +532,7 @@ $('typing').onsubmit = (e) => { e.preventDefault(); const t = $('typed').value; 
     if (e.touches.length) { if (was && was.kind !== 'drag') g = { kind: 'over' }; return; }
     g = null;
     if (!was || !view) return;
-    if (was.kind === 'drag') { $('ring').className = ''; send2({ t: 'up', b: 'l', ...(on(was.p) || {}) }); return; }
+    if (was.kind === 'drag') { $('ring').className = ''; send2({ t: 'up', b: 'l', ...(on(was.p, false) || {}) }); return; }
     if (cancelled) { $('ring').className = ''; return; }
     if (was.kind !== 'tap' && was.kind !== 'hold') return;
     let p = was.from;

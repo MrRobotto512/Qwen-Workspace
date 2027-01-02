@@ -109,11 +109,12 @@ function translate(events, rect, held = new Set()) {
 // deps: displays(): [{ id, label, rect (real pixels), main }]; capture(width, height): Promise<Map id → image>,
 // an image as Electron's nativeImage; start(): a child process that runs HELPER, or null where there is none;
 // sign(names): shows the sign with these devices, and is true once it can be seen; hide().
-function createScreen({ displays, capture, start, sign = async () => true, hide = () => {}, log = () => {}, now = Date.now }) {
+function createScreen({ displays, capture, start, sign = async () => true, hide = () => {}, log = () => {}, open = true, now = Date.now }) {
   let helper = null; // { child, answers }
   let round = 0; // counts up at every stop: what was asked for before it gets nothing
-  let closed = false, holdTimer = null, tidyTimer = null, busy = Promise.resolve(), shownFor = '', showing = null;
+  let closed = !open, holdTimer = null, tidyTimer = null, busy = Promise.resolve(), shownFor = '', showing = null;
   const devices = new Map(); // who uses it, until when
+  const waiting = new Set(); // requests that wait for the sign: a stop ends them
   const held = new Set();
   const last = new Map(); // device → { ask, print }: the picture it has
   const ENDED = { error: 'The screen was stopped on the PC.', stopped: true };
@@ -134,7 +135,11 @@ function createScreen({ displays, capture, start, sign = async () => true, hide 
     const r = round;
     devices.set(device, now() + SIGN_MS);
     if (!tidyTimer) { tidyTimer = setInterval(tidy, 1000); tidyTimer.unref?.(); }
-    if (!(await signed())) { if (r === round) stop(); return false; }
+    let end;
+    const ended = new Promise((go) => { end = go; waiting.add(end); });
+    const ok = await Promise.race([signed(), ended]);
+    waiting.delete(end);
+    if (!ok) { if (r === round) stop(); return false; }
     return r === round && !closed;
   }
   function tidy() {
@@ -147,6 +152,8 @@ function createScreen({ displays, capture, start, sign = async () => true, hide 
   }
   function stop() {
     round++;
+    for (const end of waiting) end(null);
+    waiting.clear();
     clearInterval(tidyTimer);
     clearTimeout(holdTimer);
     tidyTimer = null;
@@ -162,7 +169,7 @@ function createScreen({ displays, capture, start, sign = async () => true, hide 
     for (const a of h.answers.splice(0)) a('stopped');
     if (held.size || working) { // nothing stays pressed
       const c = start();
-      if (c) { c.stdin.on('error', () => {}); c.on('error', () => {}); c.stdin.write(`${[...[...held].map((b) => `b ${BUTTONS[b][1]} 0`), ...(working ? ['k 17 2', 'k 18 2', 'k 16 2', 'k 91 3'] : [])].join(';')}\n`); c.stdin.end(); setTimeout(() => c.kill(), 5000).unref?.(); }
+      if (c) { c.stdin.on('error', () => {}); c.on('error', () => {}); c.stdin.write(`${[...[...held].map((b) => `b ${BUTTONS[b][1]} 0`), ...(working ? ['k 17 2', 'k 18 2', 'k 16 2', 'k 91 3'] : [])].join(';')}\n`); c.stdin.end(); setTimeout(() => c.kill(), 30_000).unref?.(); } // a busy PC needs its time to start it; it ends by itself
     }
     held.clear();
   }

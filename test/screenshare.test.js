@@ -67,6 +67,10 @@ test('Stop ends what is under way, at once', async () => {
   assert.ok((await typing).stopped && children[0].killed, 'it goes on typing');
   for (const x of await Promise.all(shots)) assert.ok(x.stopped, 'a picture after Stop');
   assert.match(wrote.at(-1), /^b 4 0;k 17 2;k 18 2;k 16 2;k 91 3$/, 'something stays pressed');
+  const h = pc({ sign: () => new Promise(() => {}) }), hanging = h.s.act({ op: 'shot' }, 'P');
+  await wait(5);
+  h.s.stop();
+  assert.ok((await hanging).stopped, 'it waits for a sign that never answers');
   const b = pc();
   await b.s.act({ op: 'shot' }, 'P');
   b.s.close();

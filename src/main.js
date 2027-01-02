@@ -2071,7 +2071,7 @@ async function showScreenSign(names) {
   const width = Math.min(520, workArea.width), at = { width, height: 44, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y };
   let w = screenSign;
   if (!w || w.isDestroyed()) {
-    w = screenSign = new BrowserWindow({ ...at, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, closable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, backgroundColor: '#3a2a00', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    w = screenSign = new BrowserWindow({ ...at, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, backgroundColor: '#3a2a00', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
     const gone = () => { if (screenSign === w) { screenSign = null; screenStore?.stop(); } };
     w.on('closed', gone);
     w.webContents.on('render-process-gone', () => { gone(); if (!w.isDestroyed()) w.destroy(); });
@@ -2111,6 +2111,7 @@ function theScreen() {
       return new Map(all.filter((x) => x.display_id || (all.length === 1 && shown.length === 1)).map((x) => [x.display_id || String(shown[0].id), x.thumbnail]));
     },
     start: () => ((process.env.QWS_TEST_PLATFORM || process.platform) === 'win32' ? spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', require('./screenshare').HELPER], { windowsHide: true, env: commandEnv() }) : null),
+    open: !!mainWindow && !mainWindow.isDestroyed(),
     sign: showScreenSign,
     hide: hideScreenSign,
     log: (t) => log('main', t)

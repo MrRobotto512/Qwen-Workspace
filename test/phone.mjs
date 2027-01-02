@@ -264,6 +264,18 @@ try {
   ok(!robot.hands.length, 'moving the picture moved the mouse');
   t = await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
   ok(Number(/m (\d+)/.exec(t)[1]) > 1050, `a tap after moving the picture: ${t}`);
+  // A part that no new picture shows yet, and a picture that hangs: no click.
+  robot.slow = 6000;
+  await wait(1200);
+  robot.hands.length = 0;
+  await touch('touchStart', mid); for (let i = 1; i < 12; i++) await touch('touchMove', [mid[0], mid[1] + 30 * i]); await touch('touchEnd');
+  await wait(3300);
+  await touch('touchStart', mid); await touch('touchEnd');
+  await wait(400);
+  ok(!robot.hands.length, `a tap by an old picture: ${robot.hands.join(';')}`);
+  robot.slow = 0;
+  await wait(4500);
+  await did(async () => { await touch('touchStart', mid); await touch('touchEnd'); }, (h) => /b 4 0/.test(h));
   await tap('Keys');
   await did(() => tap('Copy'), (h) => h === 'k 17 0;k 67 0;k 67 2;k 17 2');
   await tap(/^Type$/);
