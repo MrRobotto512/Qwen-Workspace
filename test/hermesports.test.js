@@ -177,3 +177,15 @@ test('a task that asks for a change, and one that only asks', () => {
   for (const t of ['Review these modules and say what to fix', 'explain how the merge works', 'Can you explain what to change?', 'Plan how to add a login, do not change anything', 'just list what you would fix', 'hello', '',
     'Give me an overview of how the build works', 'Look through the project and tell me where the move logic lives', 'Find out how the update check works and tell me', 'Tell me how the write path works', 'Check the code for bugs and give me a list, I will fix them myself']) assert.ok(!asksForChange(t), t);
 });
+
+test('many things looked up one by one', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  const names = ['jogger', 'cyclist', 'pine', 'suv', 'child', 'hotel-tower', 'pier'];
+  const q = (n) => `REGISTRY["${n}"]`;
+  assert.strictEqual(T.oneByOne(names.slice(0, 5).map(q), q('pier')), '', 'six are fine');
+  assert.strictEqual(T.oneByOne(names.slice(0, 6).map(q), q('pier')), 'REGISTRY["');
+  assert.strictEqual(T.oneByOne(names.map(q), 'REGISTRY'), '', 'the one search for all');
+  assert.strictEqual(T.oneByOne(names.map(q), 'function boot'), '');
+  assert.strictEqual(T.oneByOne(Array(9).fill(q('pine')), q('pine')), '', 'the same again is for another guard');
+  assert.match(T.oneByOneRefusal('REGISTRY["'), /Search once for `REGISTRY\["`/);
+});

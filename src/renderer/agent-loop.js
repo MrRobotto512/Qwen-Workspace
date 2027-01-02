@@ -4005,6 +4005,18 @@ async function runOrSkip(c, call, row, seen, step) {
     DebugLog.add(c, 'tool', { name, meta: 'refused: a change comes first', failed: true });
     return { result: ToolBudget.lookupRefusal(nextStep(c)), meta: 'a change first', failed: true, progress: false };
   }
+  // Many things looked up one at a time: one search shows them all.
+  if (name === 'search_code') {
+    const query = String(safeArgs(call).query || '').trim();
+    const common = ToolBudget.oneByOne((c.asked ||= []), query);
+    if (common) {
+      seen.delete(sig);
+      row.setBody('(not run — one search finds all of these)');
+      DebugLog.add(c, 'tool', { name, meta: 'refused: one by one', failed: true });
+      return { result: ToolBudget.oneByOneRefusal(common, nextStep(c)), meta: 'one search for all', failed: true, progress: false };
+    }
+    c.asked = [...c.asked, query].slice(-60);
+  }
   // The notes cover this file: single parts of it, not all of it again.
   const noted = read && c.fileNotes?.prints[read.path];
   if (noted?.print === read?.print && noted && ToolBudget.covers(noted.ranges, read.start, Math.min(read.end || read.lines, read.lines)) && Math.min(read.end || read.lines, read.lines) - read.start >= ToolBudget.NOTED_LINES) {
@@ -4063,7 +4075,7 @@ async function runOrSkip(c, call, row, seen, step) {
     }
   } else if (c.lastWrite) c.doneEdits = [];
   const write = c.lastWrite;
-  if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) c.lookedUp = c.lookRefused = 0;
+  if (write || c.cmdChanged || (out.failed && ['edit_file', 'write_file'].includes(name)) || !['read_file', 'search_code', 'list_files', 'run_command', 'todo_write'].includes(name)) { c.lookedUp = c.lookRefused = 0; c.asked = []; }
   else if (looks && c.fileNotes && !out.failed) {
     const was = c.lookedUp || 0;
     c.lookedUp = was + String(out.result || '').length;
