@@ -13,6 +13,7 @@ const http = require('http');
 const dgram = require('dgram');
 const crypto = require('crypto');
 const { createLink } = require('./devicelink');
+const brief = (d) => require('./peers').brief(d); // it needs this file too
 
 const PORT = 8932;
 const SELF = crypto.randomBytes(8).toString('hex'); // a PC on cable and Wi-Fi answers from two addresses: this tells that it is one
@@ -77,7 +78,13 @@ function createHandler(deps, now = Date.now) {
       if (all.ask?.warn && !device.risky) all.ask = { ...all.ask, onPC: 'This could delete, overwrite or start something. Decide on the PC, or let this device allow risky steps in QWS (Settings, Remote sessions).' };
       // Who may not answer learns only that there is a question.
       if (all.ask && !device.answer) all.ask = { id: all.ask.id };
+      if (!device.chat) delete all.title; // what the chat is about
       return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write, mayControl: !!device.control, mayScreen: !!device.screen, at: deps.addresses() };
+    }
+    // This PC and the user's others (peers.js): the figures, and what they work on where the chat may be seen.
+    if (msg.do === 'pcs') {
+      const own = brief(await deps.snapshot());
+      return { pcs: [{ name: deps.name(), here: true, on: true, ...own }, ...(deps.pcs?.() || [])].map((p) => (device.chat ? p : { ...p, title: '' })) };
     }
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
     if (msg.do === 'message') return device.write ? deps.message({ id: String(msg.id || ''), mid: String(msg.mid || '').slice(0, 40), text: String(msg.text || ''), device: device.name }) : { error: 'This device may not write' };
@@ -85,7 +92,7 @@ function createHandler(deps, now = Date.now) {
     if (msg.do === 'screen') return device.screen ? deps.screen({ op: String(msg.op || ''), id: String(msg.id || ''), x: msg.x, y: msg.y, w: msg.w, h: msg.h, px: msg.px, fresh: !!msg.fresh, events: msg.events }, `${device.name} (${device.id.slice(0, 4)})`) : { error: 'This device may not see the screen' };
     if (msg.do === 'chat') {
       if (!device.chat) return { error: 'This device may not show the chat' };
-      const chat = await deps.chat();
+      const chat = await deps.chat(!!msg.full);
       if (chat.error) return chat;
       const rev = crypto.createHash('sha1').update(JSON.stringify(chat)).digest('hex').slice(0, 16);
       return msg.rev === rev ? { rev, same: true } : { rev, ...chat };
@@ -146,4 +153,4 @@ function sync(settings, deps, { port = PORT, log = () => {} } = {}) {
 }
 const state = () => ({ running: !!server, port: PORT, problem });
 
-module.exports = { PORT, ASK, isNear, ownAddresses, cleanName, createHandler, sync, stop, state };
+module.exports = { PORT, ASK, SELF, isNear, ownAddresses, cleanName, createHandler, sync, stop, state };

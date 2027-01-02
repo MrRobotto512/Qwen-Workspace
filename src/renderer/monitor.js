@@ -428,6 +428,7 @@ async function snapshot() {
   const r = (x) => Math.round(Number(x) || 0);
   return {
     busy, phase, label: phase === 'idle' && list.length ? ended(c) : PHASES[phase],
+    project: String(state.ws?.name || ''), title: c?.display.length ? String(c.title || '').slice(0, 120) : '',
     model: c ? String(state.settings.model || '') : '', node: remote?.name || '', seconds: task && end ? Math.max(0, r((end - task.at) / 1000)) : 0,
     plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120), steps: todos.slice(0, 24).map((t) => ({ text: String(t.content || '').slice(0, 160), state: t.status === 'completed' ? 2 : t.status === 'in_progress' ? 1 : 0 })) },
     activity: String(c?.activity || '').slice(0, 120), ask: DeviceAsk.open(), pictures: c ? Pictures.forDevice(c) : [],

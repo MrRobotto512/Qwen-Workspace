@@ -150,13 +150,20 @@ contextBridge.exposeInMainWorld('api', {
     return () => ipcRenderer.removeListener('git:install-progress', fn);
   },
 
-  remoteState: () => ipcRenderer.invoke('remote:state'),
+  peersList: () => ipcRenderer.invoke('peers:list'),
+  peersSay: (id, msg) => ipcRenderer.invoke('peers:say', id, msg),
+  peersFind: () => ipcRenderer.invoke('peers:find'),
+  peersPair: (o) => ipcRenderer.invoke('peers:pair', o),
+  peersPairState: () => ipcRenderer.invoke('peers:pairState'),
+  peersPairStop: () => ipcRenderer.invoke('peers:pairStop'),
+  peersConfirm: () => ipcRenderer.invoke('peers:confirm'),
+  peersForget: (id) => ipcRenderer.invoke('peers:forget', id),
+  onPeers: (fn) => ipcRenderer.on('peers:changed', (_e, list) => fn(list)),
   monitorShare: () => ipcRenderer.invoke('monitor:share'),
   projectCreate: (name) => ipcRenderer.invoke('project:create', name),
   onMonitorShareChanged: (fn) => ipcRenderer.on('monitor:shareChanged', () => fn()),
   monitorShareMay: (id, what, on) => ipcRenderer.invoke('monitor:shareMay', id, what, on),
   monitorShareForget: (id) => ipcRenderer.invoke('monitor:shareForget', id),
-  remoteCall: (device, path, method, body) => ipcRenderer.invoke('remote:call', device, path, method, body),
   remoteAnswer: (id, result) => ipcRenderer.invoke('remote:answer', id, result),
   onRemoteAsk: (cb) => {
     const fn = (_e, p) => cb(p);

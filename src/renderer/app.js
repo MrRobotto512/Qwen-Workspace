@@ -404,8 +404,6 @@ function showView(view, toggle) {
   $$('.view').forEach((v) => v.classList.toggle('hidden', v.id !== `view-${view}`));
   if (view === 'search') setTimeout(() => $('#search-input').focus(), 0);
   if (view === 'changes') renderChanges();
-  if (view === 'history') startRemoteHistory();
-  else stopRemoteHistory();
   saveLayout();
 }
 
@@ -2745,20 +2743,8 @@ function bindUi() {
   $('#bench-stop-btn').onclick = stopBenchmark;
   $('#node-add-btn').onclick = addNodeFromForm;
   $('#price-add-btn').onclick = addPriceFromForm;
-  $('#device-add-btn').onclick = addDeviceFromForm;
+  PeerView.init();
   $('#btn-review').onclick = () => reviewChanges(state.conv);
-  $('#remote-close').onclick = closeRemoteViewer;
-  $('#remote-send').onclick = sendRemoteMessage;
-  $('#remote-stop').onclick = stopRemoteConversation;
-  $('#remote-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      sendRemoteMessage();
-    }
-  });
-  $('#remote-modal').onmousedown = (e) => {
-    if (e.target.id === 'remote-modal') closeRemoteViewer();
-  };
   $('#skill-install-btn').onclick = installSkillFromUrl;
   $('#auto-add-btn').onclick = addAutomationFromForm;
   $('#sem-build-btn').onclick = buildSemIndex;
