@@ -20,13 +20,27 @@ async function handleRemoteAsk({ id, kind, payload }) {
 }
 
 // What Qwen changed in the chat on screen, for another PC (src/devicefiles.js).
-async function changesForDevice({ op, path }) {
+const counted = new WeakMap(); // a change → { stamp, add, del }: counting lines is work, and it is asked for again and again
+async function changesForDevice({ op, path, rev, root }) {
+  const moving = { error: 'Another project is being opened there.' };
+  if (state.ws?.root !== root) return moving;
   const all = state.conv?.changes || new Map(), now = async (p, c) => (c.deleted ? '' : await api.read(p).catch(() => null));
-  if (op === 'changes') return { files: await Promise.all([...all].slice(0, 300).map(async ([p, c]) => { const t = await now(p, c), d = t === null ? { add: 0, del: 0 } : diffStats(c.original ?? '', t); return { path: p, st: c.deleted ? 'D' : c.original === null ? 'A' : 'M', add: d.add ?? d.added ?? 0, del: d.del ?? d.removed ?? 0 }; })) };
+  if (op === 'changes') {
+    const list = [...all].slice(0, 300), stamps = await api.stamps(list.map(([p]) => p)), files = [];
+    for (const [i, [p, c]] of list.entries()) {
+      const stamp = `${stamps[i]}|${c.deleted ? 'D' : ''}|${c.original === null ? -1 : c.original.length}`;
+      let n = counted.get(c);
+      if (n?.stamp !== stamp) { const t = await now(p, c), d = t === null ? { added: 0, removed: 0 } : diffStats(c.original ?? '', t); counted.set(c, (n = { stamp, add: d.added, del: d.removed })); }
+      files.push({ path: p, st: c.deleted ? 'D' : c.original === null ? 'A' : 'M', add: n.add, del: n.del });
+    }
+    return state.ws?.root === root ? { files } : moving;
+  }
   const c = all.get(path);
   if (!c) return { error: 'This change is not there any more.' };
+  const is = `${(await api.stamps([path]))[0]}|${c.deleted ? 'D' : ''}|${c.original === null ? -1 : c.original.length}`;
+  if (rev === is) return { same: true, rev: is };
   const after = await now(path, c);
-  return after === null ? { error: 'This file can\'t be shown.' } : { before: c.original ?? '', after };
+  return state.ws?.root !== root ? moving : after === null ? { error: 'This file can\'t be shown.' } : { before: c.original ?? '', after, rev: is };
 }
 
 // Runs a conversation without putting it on screen — the same shape automations use.

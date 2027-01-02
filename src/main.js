@@ -361,6 +361,8 @@ ipcMain.handle('fs:read', async (_e, rel) => {
   return fsp.readFile(abs, 'utf8');
 });
 
+// When files were changed last, and their size: cheap to ask again and again.
+ipcMain.handle('fs:stamps', (_e, list) => Promise.all((Array.isArray(list) ? list : []).slice(0, 300).map(async (rel) => { try { const st = await fsp.stat(resolveInWorkspace(String(rel))); return `${Math.round(st.mtimeMs)}-${st.size}`; } catch { return ''; } })));
 ipcMain.handle('fs:exists', async (_e, rel) => {
   try {
     await fsp.access(resolveInWorkspace(rel));
@@ -2114,7 +2116,7 @@ const shareDeps = {
     root: () => workspaceRoot || '', ignored: IGNORED_DIRS,
     safe: (t) => { const R = require('./redact'); return R.redactText(t, R.createVault(), R.knownSecrets(loadSettings())).text; },
     picture: (b) => { const img = require('electron').nativeImage.createFromBuffer(b); if (img.isEmpty()) return null; const { width, height } = img.getSize(), by = Math.min(1, 1920 / width, 1440 / height); return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(85); }
-  })).act(m, async (op, p) => { const r = await askRenderer('deviceChanges', { op, path: p }, 8000); return r.ok === false ? { error: r.error } : r; }),
+  })).act(m, async (op, p, rev, base) => { const r = await askRenderer('deviceChanges', { op, path: p, rev, root: base }, 8000); return r.ok === false ? { error: r.error } : r; }),
   addresses: () => monitorShare.ownAddresses(os.networkInterfaces()),
   // The chat on screen, always without secrets, whatever the setting for models says.
   chat: async (full) => {

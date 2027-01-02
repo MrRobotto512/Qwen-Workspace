@@ -25,7 +25,9 @@ test('folders, files, pictures, and what is not shown', async () => {
   assert.ok((await say({ op: 'read', path: 'src/main.c', rev: r.rev })).same);
   const md = await say({ op: 'read', path: 'README.md' });
   assert.deepStrictEqual([md.text, md.hidden], ['key=«redacted»', true]);
-  assert.strictEqual(String(await say({ op: 'read', path: 'p.png' })), 'JPEG');
+  const pic = await say({ op: 'read', path: 'p.png' });
+  assert.strictEqual(Buffer.from(pic.picture, 'base64').toString(), 'JPEG');
+  assert.ok((await say({ op: 'read', path: 'p.png', rev: pic.rev })).same, 'a picture is sent again and again');
   for (const [p, why] of [['.env', /holds secrets/], ['logo.bin', /not a text/], ['big.txt', /too large/], ['gone.c', /not there/], ['src', /not a file/]]) assert.match((await say({ op: 'read', path: p })).error, why, p);
   assert.ok((await say({ op: 'read', path: '.env.example' })).text);
   fs.rmSync(top, { recursive: true, force: true });
@@ -45,6 +47,20 @@ test('never out of the project, whatever the path says', async () => {
   assert.ok(!names.includes('up') && !names.includes('link.txt'));
   assert.ok(!(await say({ op: 'find', q: 'outside' })).files.length);
   fs.rmSync(top, { recursive: true, force: true });
+});
+test('other names of a secret file', async () => {
+  const { root, top, w } = project(), f = files(root, { platform: 'win32' });
+  w('.env::$DATA', 'TOKEN=abc'); // as if Windows gave the file itself
+  for (const p of ['.env::$DATA', '.git::$INDEX_ALLOCATION/config', 'src/main.c:x']) assert.ok((await f.act({ op: 'read', path: p }, ask)).error, p);
+  for (const n of ['.env', '.envrc', '.env.local', 'credentials.toml', '.htpasswd', 'secrets.json', 'server.KEY', 'id_ed25519']) assert.ok(D.isSecret(n), n);
+  for (const n of ['.env.example', 'environment.js', 'secretary.md', 'keyboard.c', 'monkey.ts']) assert.ok(!D.isSecret(n), n);
+  fs.rmSync(top, { recursive: true, force: true });
+});
+test('a strange long text does not hold up the cleaning', () => {
+  const R = require('../src/redact.js'), t0 = Date.now();
+  R.redactText('a.'.repeat(300_000), R.createVault(), []);
+  assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
+  assert.ok(!R.redactText('postgres://me:hunter2secret@db.example/x', R.createVault(), []).text.includes('hunter2secret'));
 });
 test('found by name, the best first', async () => {
   const { root, top } = project(), f = files(root);
@@ -72,6 +88,8 @@ test('changes: without secrets, and none of a file that is one', async () => {
   const { root, top } = project(), f = files(root), diff = async () => ({ before: 'sk-12345', after: null });
   assert.deepStrictEqual((({ before, after }) => [before, after])(await f.act({ op: 'diff', path: 'a.c' }, diff)), ['«redacted»', null]);
   assert.match((await f.act({ op: 'diff', path: 'x/.env.local' }, diff)).error, /secrets/);
+  assert.match((await f.act({ op: 'diff', path: 'a.c' }, async () => ({ before: '', after: 'x'.repeat(D.MAX_TEXT + 1) }))).error, /too large/);
+  assert.ok((await f.act({ op: 'diff', path: 'a.c', rev: '7' }, async (_o, _p, rev) => ({ same: rev === '7' }))).same);
   fs.rmSync(top, { recursive: true, force: true });
 });
 test('closing a tab shows the one beside it', () => {

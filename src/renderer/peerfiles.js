@@ -23,9 +23,10 @@ function create(me, ask, draw) {
   const say = async (m) => {
     const was = f.in, r = await ask({ do: 'files', ...m, in: f.in });
     if (!me.run || was !== f.in) return null; // another project meanwhile
-    if (r?.moved) { reset(r.in); return null; }
+    if (!r || r.lost) return null; // nothing is known: what is shown stays
+    if (r.moved) { reset(r.in); return null; }
     if (r?.in && !f.in) f.in = r.in;
-    return r || null;
+    return r;
   };
   // Another project is open there: nothing of the old one stays.
   function reset(to = '') {
@@ -36,22 +37,24 @@ function create(me, ask, draw) {
   }
   async function dir(p) {
     const r = await say({ op: 'list', path: p });
-    if (!r) return;
-    f.why = r.error || '';
-    if (r.error) f.dirs.delete(p); else f.dirs.set(p, r);
+    if (!r) return false;
+    if (Array.isArray(r.entries)) { f.dirs.set(p, r); if (!p) f.why = ''; return true; }
+    f.dirs.delete(p);
+    if (p) for (const o of [...f.open]) { if (o === p || o.startsWith(`${p}/`)) { f.open.delete(o); f.dirs.delete(o); } } // renamed or removed there
+    else f.why = r.error || '';
+    return true;
   }
   // Each round of the window: what is on screen, a little at a time.
   async function beat(round) {
-    if (f.view === 'files' && (round % 6 === 0 || !f.dirs.size)) for (const p of ['', ...f.open].slice(0, 25)) { await dir(p); if (!me.run) return; }
+    if (f.view === 'files' && (round % 6 === 0 || !f.dirs.size)) for (const p of ['', ...f.open].slice(0, 25)) { if (p && !f.open.has(p)) continue; if (!(await dir(p)) || !me.run) return; }
     if (f.view === 'changes' && (round % 3 === 0 || !f.changes)) { const r = await say({ op: 'changes' }); if (r) { f.why = r.error || ''; f.changes = r.files || []; } }
     const t = f.tabs.find((x) => x.key === f.at);
     if (t && round % 3 === 0) await load(t);
   }
   async function load(t) {
-    const turn = f.turn, r = await say(t.diff ? { op: 'diff', path: t.path } : { op: 'read', path: t.path, rev: t.rev });
+    const turn = f.turn, r = await say(t.diff ? { op: 'diff', path: t.path, rev: t.rev } : { op: 'read', path: t.path, rev: t.rev });
     if (!r || turn !== f.turn || !f.tabs.includes(t) || r.same) return;
-    if (r.lost) return;
-    if (t.diff) { const now = JSON.stringify([r.before, r.after, r.error]); if (now === t.was) return; t.was = now; }
+    if (t.diff) t.was = true;
     t.why = r.error || '';
     t.rev = r.rev || '';
     t.pic = r.picture ? `data:image/jpeg;base64,${r.picture}` : '';
@@ -111,7 +114,7 @@ function create(me, ask, draw) {
       if (!f.changes) return [el('p', { class: 'hint', text: 'Loading…' })];
       return f.changes.length ? f.changes.map((c) => row(nameOf(c.path), f.at === `d:${c.path}` ? 'on' : '', () => open(c.path, true), { side: `${c.st} +${c.add} −${c.del}`, title: c.path, id: c.path })) : [el('p', { class: 'hint', text: 'Qwen changed no file in the chat that is open there.' })];
     }
-    if (f.found) return f.found.length ? f.found.map((p) => row(nameOf(p), f.at === `f:${p}` ? 'on' : '', () => open(p), { side: p.split('/').slice(0, -1).join('/'), title: p, id: p })) : [el('p', { class: 'hint', text: 'No file with this name.' })];
+    if (f.found) return [...(f.found.length ? f.found.map((p) => row(nameOf(p), f.at === `f:${p}` ? 'on' : '', () => open(p), { side: p.split('/').slice(0, -1).join('/'), title: p, id: p })) : [el('p', { class: 'hint', text: 'No file with this name.' })]), ...(f.less ? [el('p', { class: 'hint', text: 'The project is very large: not everything was searched.' })] : [])];
     if (f.why) return [el('p', { class: 'hint', text: f.why })];
     return f.dirs.size ? tree() : [el('p', { class: 'hint', text: 'Loading…' })];
   }
@@ -121,7 +124,7 @@ function create(me, ask, draw) {
     const q = f.q = box.value.trim();
     if (!q) { f.found = null; return draw(); }
     const r = await say({ op: 'find', q });
-    if (r && f.q === q) { f.found = r.files || []; f.why = r.error || ''; draw(); }
+    if (r && f.q === q) { f.found = r.files || []; f.less = !!r.more; draw(); }
   }
   function tabs() {
     return [el('button', { class: `pv-tab${f.at ? '' : ' on'}`, text: 'Monitor', onclick: () => { f.at = ''; show(); draw(); } }), ...f.tabs.map((t) => { const b = el('div', { class: `pv-tab${f.at === t.key ? ' on' : ''}`, title: t.path }, el('button', { text: `${nameOf(t.path)}${t.diff ? ' (changes)' : ''}`, onclick: () => { f.at = t.key; show(); draw(); load(t); } }), el('button', { class: 'x', text: '×', title: 'Close', onclick: () => close(t.key) })); b.dataset.id = t.key; return b; })];

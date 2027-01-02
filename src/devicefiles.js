@@ -15,19 +15,20 @@ const MAX_LIST = 2000;
 const MAX_WALK = 8000;
 const PICTURE = /\.(?:png|jpe?g)$/i;
 // Files whose whole point is a secret.
-const SECRET = /^(?:\.env(?:\..+)?|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|credentials(?:\.json)?|id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:pem|key|p12|pfx|jks|keystore|ppk|kdbx))$/i;
+const SECRET = /^(?:\.env(?:rc|\..+)?|\.htpasswd|secrets?\.(?:json|ya?ml|toml|txt)|\.npmrc|\.pypirc|\.netrc|_netrc|\.git-credentials|credentials(?:\.(?:json|toml|ya?ml))?|id_(?:rsa|dsa|ecdsa|ed25519)|.+\.(?:pem|key|p12|pfx|jks|keystore|ppk|kdbx))$/i;
 const PLAIN = /^\.env\.(?:example|sample|template|dist)$/i; // these have none
 const isSecret = (name) => SECRET.test(name) && !PLAIN.test(name);
 const idOf = (root) => crypto.createHash('sha256').update(`project:${root}`).digest('hex').slice(0, 16);
 
 // deps: root(): the open project or ''; ignored: folder names that are left out; safe(text): without known
 // secrets; picture(buffer): a JPEG of it, or null.
-function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () => null }) {
+function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () => null, platform = process.platform }) {
   const bad = (error, more = {}) => ({ error, ...more });
   // The real place of `rel`, or null when it is not in the project.
   async function within(base, rel) {
     const r = String(rel ?? '');
     if (r.includes('\0') || r.length > 1000 || path.isAbsolute(r) || /^[a-z]:/i.test(r)) return null;
+    if (platform === 'win32' && r.includes(':')) return null; // "a.txt::$DATA" is another name of a.txt
     const real = await fsp.realpath(path.resolve(base, r || '.')).catch(() => null);
     const home = await fsp.realpath(base).catch(() => null);
     if (!real || !home) return null;
@@ -54,7 +55,7 @@ function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () 
     const now = `${Math.round(st.mtimeMs)}-${st.size}`, name = path.basename(w.real);
     if (isSecret(name) || isSecret(path.basename(String(rel)))) return bad('This file holds secrets, so it is not shown on other PCs.');
     if (rev && rev === now) return { same: true, rev: now };
-    if (PICTURE.test(name) && st.size < 30 * 1024 * 1024) { const p = picture(await fsp.readFile(w.real)); return p || bad('This picture can\'t be shown.'); }
+    if (PICTURE.test(name) && st.size < 30 * 1024 * 1024) { const p = picture(await fsp.readFile(w.real)); return p ? { path: w.at, picture: p.toString('base64'), rev: now } : bad('This picture can\'t be shown.'); }
     if (st.size > MAX_TEXT) return bad(`This file is too large to show (${(st.size / 1e6).toFixed(1)} MB).`);
     const buf = await fsp.readFile(w.real);
     if (buf.subarray(0, 8000).includes(0)) return bad('This is not a text file.');
@@ -79,7 +80,7 @@ function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () 
     const score = (p) => { const name = p.split('/').pop().toLowerCase(); return (name === words.at(-1) ? 0 : name.startsWith(words.at(-1)) ? 1 : name.includes(words.at(-1)) ? 2 : 3) * 1000 + p.length; };
     return { files: out.sort((a, b) => score(a) - score(b)).slice(0, 60), more: seen >= MAX_WALK };
   }
-  // `ask(op, path)`: what Qwen changed in the chat on screen; the window knows that.
+  // `ask(op, path, rev, root)`: what Qwen changed in the chat on screen; the window knows that.
   async function act(m, ask) {
     const base = root();
     if (!base) return bad('No project is open there.', { in: '' });
@@ -89,14 +90,15 @@ function createFiles({ root, ignored = new Set(), safe = (t) => t, picture = () 
     if (m.op === 'list') r = await list(base, m.path);
     else if (m.op === 'read') r = await read(base, m.path, m.rev);
     else if (m.op === 'find') r = await find(base, m.q);
-    else if (m.op === 'changes') r = await ask('changes');
+    else if (m.op === 'changes') r = await ask('changes', '', '', base);
     else if (m.op === 'diff') {
       const p = String(m.path || '');
-      r = isSecret(p.split(/[\\/]/).pop()) ? bad('This file holds secrets, so it is not shown on other PCs.') : await ask('diff', p);
-      if (!r.error) { const cut = (t) => (t == null ? null : safe(String(t).slice(0, MAX_TEXT))); r = { ...r, before: cut(r.before), after: cut(r.after) }; }
+      r = isSecret(p.split(/[\\/]/).pop()) ? bad('This file holds secrets, so it is not shown on other PCs.') : await ask('diff', p, String(m.rev || ''), base);
+      if (!r.error && !r.same && [r.before, r.after].some((t) => String(t ?? '').length > MAX_TEXT)) r = bad('This change is too large to show.');
+      if (!r.error && !r.same) { const cut = (t) => (t == null ? null : safe(String(t))); /* whole: half a secret is not known as one */ r = { ...r, before: cut(r.before), after: cut(r.after) }; }
     } else r = bad('Unknown request');
     if (root() !== base) return bad('Another project is open there now.', { in: root() ? idOf(root()) : '', moved: true }); // meanwhile
-    return Buffer.isBuffer(r) ? r : { in: id, ...r };
+    return { in: id, ...r };
   }
   return { act };
 }

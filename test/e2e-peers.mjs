@@ -125,6 +125,13 @@ try {
   fs.writeFileSync(path.join(wsThere, 'src', 'lamp.js'), 'const lamp = 2;\n');
   await a.win.waitForFunction(() => monaco.editor.getEditors().some((e) => e.getModel()?.getValue() === 'const lamp = 2;\n'), null, { timeout: 15_000 }).catch(() => fail('a file that changes there does not change here'));
   await shot(a.win, 'file');
+  // An open folder gets another name there: it goes, the rest of the tree stays.
+  fs.mkdirSync(path.join(wsThere, 'old'));
+  await press(a.win, /old/, '.pv-list', 15_000);
+  await a.win.waitForTimeout(800);
+  fs.renameSync(path.join(wsThere, 'old'), path.join(wsThere, 'renamed'));
+  await shows(a.win, /renamed[^]*src/, '.pv-list', 15_000);
+  if (/\bold\b|not in the project/.test(await a.win.evaluate(() => document.querySelector('.pv-list').innerText))) fail('a renamed folder spoils the tree');
   await press(a.win, /^\.env$/, '.pv-list');
   await shows(a.win, /holds secrets/, '.pv-middle');
   await press(a.win, /^Changes$/, '.pv-seg');
