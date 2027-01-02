@@ -34,6 +34,10 @@
 #define CONFIG_DIR (getenv("QWS_MONITOR_DIR") ? getenv("QWS_MONITOR_DIR") : ".")
 #endif
 
+#ifndef APP_VERSION
+#define APP_VERSION "0.0.0"
+#endif
+
 #define W 1280
 #define H 720
 #define PORT 8932
@@ -41,7 +45,7 @@
 #define BODY_MAX (2 * 1024 * 1024)
 
 typedef struct { char name[48]; char ip[24]; char id[24]; int port; } Pc; // id: one QWS, whichever address it answers from
-typedef enum { FINDING, CHOOSING, PAIRING, REFUSED, LIVE, LOST } Screen;
+typedef enum { FINDING, CHOOSING, PAIRING, CONFIRMING, REFUSED, LIVE, LOST } Screen;
 typedef unsigned char u8x;
 
 // Shared between the network thread and the screen, under `lock`.
@@ -56,10 +60,15 @@ static struct {
   Uint32 dataAt;
   char wanted[96];      // the picture to show, by its name
   char have[96];        // the one in `pic`
+  bool gone;            // that one can't be shown
+  int confirm;          // after pairing: 0 not asked, 1 yes, 2 no
   void *pic;            // its JPEG, until the screen takes it
   size_t picLen;
   json_t *reply;        // an answer to send
   char said[160];       // what QWS said to the last answer
+  int update;           // 0 nothing, 1 wanted by the user, 2 running, 3 done, 4 failed
+  int updatePct;
+  char updateNote[160];
   bool dirty, quit, again; // again: search anew
 } S = { .pick = -1, .dirty = true };
 
@@ -211,7 +220,7 @@ static bool hello(const Pc *pc) {
   toHex(hex, mine, 32);
   int n = snprintf(msg, sizeof msg, "{\"pub\":\"%s\"}", hex);
   int status = request(pc, "/v2/hello", msg, n, &body, &len);
-  json_t *j = status == 200 ? json_loads(body, 0, NULL) : NULL;
+  json_t *j = status == 200 && len < 1024 ? json_loads(body, 0, NULL) : NULL;
   ok = fromHex(L.sid, json_string_value(json_object_get(j, "sid")), 8) && fromHex(L.pc, json_string_value(json_object_get(j, "pub")), 32) && fromHex(commit, json_string_value(json_object_get(j, "commit")), 32);
   json_decref(j);
   free(body);
@@ -222,7 +231,7 @@ static bool hello(const Pc *pc) {
   toHex(sid, L.sid, 8);
   n = snprintf(msg, sizeof msg, "{\"sid\":\"%s\",\"rand\":\"%s\"}", sid, hex);
   status = request(pc, "/v2/hello", msg, n, &body, &len);
-  j = status == 200 ? json_loads(body, 0, NULL) : NULL;
+  j = status == 200 && len < 1024 ? json_loads(body, 0, NULL) : NULL;
   ok = fromHex(theirs, json_string_value(json_object_get(j, "rand")), 32);
   json_decref(j);
   free(body);
@@ -252,12 +261,17 @@ static bool hello(const Pc *pc) {
 }
 // Sends one message and returns the decrypted reply (to free, with a 0 after it): 'J' and JSON, or
 // 'P' and a JPEG. NULL: no answer, and *status says why (0: nobody there).
-static char *talk(const Pc *pc, json_t *msg, size_t *outLen, int *status) {
+// Everything but pairing goes to the PC that was compared by its digits and to nobody else, also
+// when a session has to begin anew in the middle. An answer is sent once: never again by itself.
+enum { PAIR, ASKING, ONCE };
+static bool trusted(void) { return isPinned && !memcmp(pinned, L.pc, 32); }
+static char *talk(const Pc *pc, json_t *msg, size_t *outLen, int *status, int how) {
   char *out = NULL, *body = NULL;
   size_t bodyLen;
   *status = 0;
-  for (int tries = 0; tries < 2 && !out; tries++) {
+  for (int tries = 0; tries < (how == ASKING ? 2 : 1) && !out; tries++) {
     if (!L.up && !hello(pc)) return NULL;
+    if (how != PAIR && !trusted()) return NULL;
     char *plain = json_dumps(msg, JSON_COMPACT);
     if (!plain) return NULL;
     size_t n = strlen(plain);
@@ -289,9 +303,9 @@ static char *talk(const Pc *pc, json_t *msg, size_t *outLen, int *status) {
   }
   return out;
 }
-static json_t *talkJson(const Pc *pc, json_t *msg, int *status) { // takes msg
+static json_t *talkJson(const Pc *pc, json_t *msg, int *status, int how) { // takes msg
   size_t len;
-  char *r = talk(pc, msg, &len, status);
+  char *r = talk(pc, msg, &len, status, how);
   json_decref(msg);
   json_t *j = r && r[0] == 'J' ? json_loads(r + 1, 0, NULL) : NULL;
   free(r);
@@ -376,7 +390,7 @@ static void errands(const Pc *pc) {
   strcpy(want, strcmp(S.wanted, S.have) ? S.wanted : "");
   SDL_UnlockMutex(lock);
   if (reply) {
-    json_t *j = talkJson(pc, reply, &status);
+    json_t *j = talkJson(pc, reply, &status, ONCE);
     const char *e = json_string_value(json_object_get(j, "error"));
     SDL_LockMutex(lock);
     snprintf(S.said, sizeof S.said, "%s", e ? e : j ? "" : "The answer did not get through. Try again.");
@@ -387,7 +401,7 @@ static void errands(const Pc *pc) {
   if (want[0]) {
     size_t len = 0;
     json_t *msg = json_pack("{s:s, s:s}", "do", "picture", "name", want);
-    char *r = talk(pc, msg, &len, &status);
+    char *r = talk(pc, msg, &len, &status, ASKING);
     json_decref(msg);
     if (r && r[0] == 'P' && len > 1) {
       SDL_LockMutex(lock);
@@ -396,12 +410,95 @@ static void errands(const Pc *pc) {
       S.picLen = S.pic ? len - 1 : 0;
       if (S.pic) memcpy(S.pic, r + 1, len - 1);
       strcpy(S.have, want);
+      S.gone = false;
+      S.dirty = true;
+      SDL_UnlockMutex(lock);
+    } else if (r) { // it is gone: not asked for again
+      SDL_LockMutex(lock);
+      strcpy(S.have, want);
+      S.gone = true;
       S.dirty = true;
       SDL_UnlockMutex(lock);
     }
     free(r);
   }
 }
+// ---------- updating itself, from the PC ----------
+static char self[256]; // this app's own file on the SD card
+static const char *myVersion(void) {
+#ifndef __SWITCH__
+  if (getenv("QWS_MONITOR_VERSION")) return getenv("QWS_MONITOR_VERSION");
+#endif
+  return APP_VERSION;
+}
+static int newer(const char *a, const char *b) { // is version a newer than b?
+  int x[3] = { 0 }, y[3] = { 0 };
+  if (sscanf(a, "%d.%d.%d", x, x + 1, x + 2) != 3 || sscanf(b, "%d.%d.%d", y, y + 1, y + 2) != 3) return 0;
+  for (int i = 0; i < 3; i++) if (x[i] != y[i]) return x[i] > y[i];
+  return 0;
+}
+static void updateState(int st, int pct, const char *note) {
+  SDL_LockMutex(lock);
+  S.update = st;
+  S.updatePct = pct;
+  snprintf(S.updateNote, sizeof S.updateNote, "%s", note);
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+}
+// Fetches the app that fits this QWS, checks it as a whole, and only then puts it in place of its own file.
+static void update(const Pc *pc) {
+  char part[280], old[280], note[160] = "The update did not get through. Nothing was changed.";
+  json_t *j = NULL;
+  int status;
+  if (!self[0]) { updateState(4, 0, "This app does not know where its own file is. Copy the new one to the SD card by hand."); return; }
+  updateState(2, 0, "Your PC is fetching the new version…");
+  for (int i = 0; i < 60 && !quitting(); i++) {
+    json_decref(j);
+    j = talkJson(pc, json_pack("{s:s}", "do", "update"), &status, ASKING);
+    if (!j || !json_is_true(json_object_get(j, "wait"))) break;
+    nap(500);
+  }
+  const char *err = json_string_value(json_object_get(j, "error")), *ver = json_string_value(json_object_get(j, "version"));
+  long size = (long)json_integer_value(json_object_get(j, "size"));
+  u8x want[32], sum[32];
+  snprintf(part, sizeof part, "%s.new", self);
+  snprintf(old, sizeof old, "%s.old", self);
+  if (err) snprintf(note, sizeof note, "%s", err);
+  if (err || !ver || size < 1024 || size > 64L * 1024 * 1024 || !fromHex(want, json_string_value(json_object_get(j, "sha256")), 32)) { json_decref(j); updateState(4, 0, note); return; }
+  FILE *f = fopen(part, "wb");
+  mbedtls_sha256_context h;
+  mbedtls_sha256_init(&h);
+  mbedtls_sha256_starts_ret(&h, 0);
+  long at = 0;
+  while (f && at < size && !quitting()) {
+    size_t len = 0;
+    json_t *msg = json_pack("{s:s, s:I}", "do", "update", "at", (json_int_t)at);
+    char *r = talk(pc, msg, &len, &status, ASKING);
+    json_decref(msg);
+    bool ok = r && r[0] == 'P' && len > 1 && (long)(len - 1) <= size - at && fwrite(r + 1, 1, len - 1, f) == len - 1;
+    if (ok) { mbedtls_sha256_update_ret(&h, (u8x *)r + 1, len - 1); at += (long)len - 1; }
+    free(r);
+    if (!ok) break;
+    updateState(2, (int)(100 * at / size), "Loading the new version…");
+  }
+  mbedtls_sha256_finish_ret(&h, sum);
+  mbedtls_sha256_free(&h);
+  bool good = f && at == size && !memcmp(sum, want, 32);
+  if (f && fclose(f)) good = false;
+  json_decref(j);
+  if (good) {
+    remove(old);
+    good = !rename(self, old);
+    if (good && rename(part, self)) { rename(old, self); good = false; } // the old one back
+  }
+  remove(part);
+  if (good) remove(old);
+#ifdef __SWITCH__
+  fsdevCommitDevice("sdmc");
+#endif
+  updateState(good ? 3 : 4, 100, good ? "" : note);
+}
+
 // Asks until the PC allows this console, then fetches the figures again and again.
 static void follow(Pc pc) {
   int missed = 0;
@@ -417,8 +514,8 @@ static void follow(Pc pc) {
     if (again) return;
     int status;
     bool known = L.up || hello(&pc);
-    known = known && isPinned && !memcmp(pinned, L.pc, 32); // only the PC that was compared by its digits
-    json_t *j = known ? talkJson(&pc, json_pack("{s:s}", "do", "monitor"), &status) : NULL;
+    known = known && trusted();
+    json_t *j = known ? talkJson(&pc, json_pack("{s:s}", "do", "monitor"), &status, ASKING) : NULL;
     const char *err = json_string_value(json_object_get(j, "error"));
     if (j && json_object_get(j, "phase")) {
       missed = 0;
@@ -433,9 +530,13 @@ static void follow(Pc pc) {
       S.dirty = true;
       SDL_UnlockMutex(lock);
       errands(&pc);
+      SDL_LockMutex(lock);
+      bool wantsUpdate = S.update == 1;
+      SDL_UnlockMutex(lock);
+      if (wantsUpdate) update(&pc);
     } else if (L.up && (!known || (err && !strcmp(err, "pair")))) {
       json_decref(j);
-      j = talkJson(&pc, json_pack("{s:s, s:s}", "do", "pair", "name", "Nintendo Switch"), &status);
+      j = talkJson(&pc, json_pack("{s:s, s:s}", "do", "pair", "name", "Nintendo Switch"), &status, PAIR);
       const char *st = json_string_value(json_object_get(j, "state"));
       const char *name = json_string_value(json_object_get(j, "pc"));
       if (!name) name = pc.ip;
@@ -448,7 +549,19 @@ static void follow(Pc pc) {
         strcpy(compared, L.pin);
         show(PAIRING, "%s", name);
       } else if (st && !strcmp(st, "allowed")) {
-        if (!strcmp(compared, L.pin)) { // a PC is trusted only after its digits were on both screens
+        if (!strcmp(compared, L.pin)) { // a PC is trusted only when the user says so here as well
+          SDL_LockMutex(lock);
+          S.confirm = 0;
+          SDL_UnlockMutex(lock);
+          show(CONFIRMING, "%s", name);
+          int said = 0;
+          while (!said && !quitting()) {
+            SDL_Delay(50);
+            SDL_LockMutex(lock);
+            said = S.again ? 2 : S.confirm;
+            SDL_UnlockMutex(lock);
+          }
+          if (said != 1) { json_decref(j); SDL_LockMutex(lock); S.again = true; SDL_UnlockMutex(lock); return; }
           memcpy(pinned, L.pc, 32);
           isPinned = true;
           saveConfig();
@@ -691,8 +804,10 @@ static void takePicture(void) { // with `lock` held
   SDL_FreeSurface(im);
 }
 // Text over several lines, cut at words. Returns the height; draws nothing when `show` is false.
+static bool cut; // did the last call leave something out?
 static int wrapped(int font, int x, int y, int max, int lines, Color c, const char *t, bool show) {
   int step = TTF_FontLineSkip(fonts[font]), n = 0;
+  cut = false;
   while (*t && n < lines) {
     char line[220];
     size_t end = 0, fit = 0;
@@ -719,6 +834,7 @@ static int wrapped(int font, int x, int y, int max, int lines, Color c, const ch
     if (*t == '\n') t++; else while (*t == ' ') t++;
     n++;
   }
+  cut = strspn(t, " \n") < strlen(t);
   return n * step;
 }
 static void drawProgress(json_t *d) {
@@ -735,17 +851,17 @@ static void drawProgress(json_t *d) {
     json_t *p = json_array_get(pics, n - 1 - back);
     SDL_LockMutex(lock);
     snprintf(S.wanted, sizeof S.wanted, "%s", str(p, "name"));
-    bool have = !strcmp(S.wanted, S.have);
+    bool have = !strcmp(S.wanted, S.have), gone = have && S.gone;
     takePicture();
     SDL_UnlockMutex(lock);
-    if (picTex) {
+    if (picTex && !gone) {
       double by = (double)(pw - 20) / picW, byH = 530.0 / picH;
       if (byH < by) by = byH;
       SDL_Rect q = { 20 + (pw - (int)(picW * by)) / 2, 70 + (530 - (int)(picH * by)) / 2, (int)(picW * by), (int)(picH * by) };
       SDL_SetTextureColorMod(picTex, have ? 255 : 90, have ? 255 : 90, have ? 255 : 90);
       SDL_RenderCopy(R, picTex, NULL, &q);
     }
-    if (!have) text(F20, 20, 310, pw, 1, DIM, "Fetching the picture…");
+    if (!have || gone) text(F20, 20, 310, pw, 1, DIM, gone ? "This picture can't be shown." : "Fetching the picture…");
     textf(F20, 34, 612, pw - 190, 0, TEXT, "%s · %s", str(p, "label"), str(p, "at"));
     textf(F16, 20 + pw - 170, 616, 156, 2, FAINT, back ? "%d of %d" : "%d of %d, newest", n - back, n);
   } else {
@@ -777,7 +893,9 @@ static void drawProgress(json_t *d) {
 static char askId[48];          // the one on screen; answers are collected for it
 static char hidden[48];         // put aside with B, or answered
 static int askAt, choice, touched = -1; // which question of several, which row
-static char answers[4][256];
+static char answers[4][1024];
+static json_t *askShown;        // the one on screen, word for word: it goes back with the answer
+static bool askCut;             // part of it did not fit: no Allow
 static int rowY[12], nRows;
 static void askAddress(void);
 static bool typeAnswer(const char *title, char *out, size_t n);
@@ -788,20 +906,21 @@ static json_t *asking(json_t *d) {
 static void sendAnswer(json_t *value) { // takes value
   SDL_LockMutex(lock);
   json_decref(S.reply);
-  S.reply = json_pack("{s:s, s:s, s:o}", "do", "answer", "id", askId, "value", value);
+  S.reply = json_pack("{s:s, s:s, s:o, s:O}", "do", "answer", "id", askId, "value", value, "shown", askShown);
   S.said[0] = 0;
   SDL_UnlockMutex(lock);
   snprintf(hidden, sizeof hidden, "%s", askId);
 }
 static int options(json_t *a) { // rows of the question on screen
-  if (!strcmp(str(a, "kind"), "approval")) return str(a, "onPC")[0] ? 1 : 2;
+  if (!strcmp(str(a, "kind"), "approval")) return str(a, "onPC")[0] || askCut ? 1 : 2;
   return (int)json_array_size(json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options")) + 2;
 }
 static const char *option(json_t *a, int i) {
   if (!strcmp(str(a, "kind"), "approval")) return i == 0 ? "Reject" : "Allow";
   json_t *o = json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options");
   int n = (int)json_array_size(o);
-  return i < n ? json_string_value(json_array_get(o, i)) : i == n ? "Write an answer…" : "Skip, let Qwen decide";
+  const char *t = json_string_value(json_array_get(o, i));
+  return i < n ? (t ? t : "") : i == n ? "Write an answer…" : "Skip, let Qwen decide";
 }
 static void choose(json_t *a, int i) {
   if (i < 0 || i >= options(a)) return;
@@ -809,25 +928,39 @@ static void choose(json_t *a, int i) {
   json_t *qs = json_object_get(a, "questions"), *q = json_array_get(qs, askAt), *o = json_object_get(q, "options");
   int n = (int)json_array_size(o);
   if (i == n + 1) { sendAnswer(json_null()); return; }
-  char typed[256] = "";
+  if (askAt >= 4) return;
+  char typed[1024] = "";
   if (i == n && !typeAnswer(str(q, "text"), typed, sizeof typed)) return;
-  snprintf(answers[askAt], sizeof answers[askAt], "%s", i == n ? typed : json_string_value(json_array_get(o, i)));
+  snprintf(answers[askAt], sizeof answers[askAt], "%s", i == n ? typed : option(a, i));
   choice = 0;
-  if (++askAt < (int)json_array_size(qs)) return;
+  if (++askAt < (int)json_array_size(qs) && askAt < 4) return;
   json_t *all = json_array();
   for (int k = 0; k < askAt; k++) json_array_append_new(all, json_string(answers[k]));
   sendAnswer(all);
 }
 static void drawAsk(json_t *a) {
-  if (strcmp(askId, str(a, "id"))) { snprintf(askId, sizeof askId, "%s", str(a, "id")); askAt = 0; choice = 0; }
+  if (!askShown || !json_equal(askShown, a)) { // a new one, or the same number with other words: from the start
+    json_decref(askShown);
+    askShown = json_deep_copy(a);
+    snprintf(askId, sizeof askId, "%s", str(a, "id"));
+    askAt = choice = 0;
+    touched = -1;
+    askCut = false;
+  }
   bool yesNo = !strcmp(str(a, "kind"), "approval");
+  if (yesNo && !askCut) { // measured for two rows, before the rows are counted
+    int y0 = 86 + wrapped(F26, 90, 0, 1100, 2, TEXT, str(a, "title"), false) + 8;
+    bool c1 = cut;
+    wrapped(F16, 0, 0, 1076, (640 - 2 * 54 - 34 - y0 - 16) / TTF_FontLineSkip(fonts[F16]), DIM, str(a, "text"), false);
+    askCut = c1 || cut;
+  }
   panel(60, 40, 1160, 620);
   fill(60, 40, 1160, 4, YELLOW);
   text(F16, 90, 58, 1100, 0, YELLOW, yesNo ? "QWS asks for your approval" : str(a, "title"));
   int y = 86, rows = options(a), room = 640 - rows * 54;
   if (yesNo) {
     y += wrapped(F26, 90, y, 1100, 2, TEXT, str(a, "title"), true) + 8;
-    const char *why = str(a, "onPC");
+    const char *why = str(a, "onPC")[0] ? str(a, "onPC") : askCut ? "This does not fit on this screen. Decide on the PC." : "";
     if (why[0]) room -= 34;
     int big = (room - y - 16) / TTF_FontLineSkip(fonts[F20]); // large while it fits
     int font = wrapped(F20, 0, 0, 1076, big + 1, DIM, str(a, "text"), false) <= big * TTF_FontLineSkip(fonts[F20]) ? F20 : F16;
@@ -839,7 +972,10 @@ static void drawAsk(json_t *a) {
     json_t *qs = json_object_get(a, "questions");
     if (askAt >= (int)json_array_size(qs)) askAt = 0;
     if (json_array_size(qs) > 1) textf(F16, 90, 58, 1100, 2, FAINT, "%d of %d", askAt + 1, (int)json_array_size(qs));
-    wrapped(F26, 90, y, 1100, (room - y) / TTF_FontLineSkip(fonts[F26]), TEXT, str(json_array_get(qs, askAt), "text"), true);
+    const char *t = str(json_array_get(qs, askAt), "text");
+    int font = F26;
+    for (; font > F16; font--) { wrapped(font, 0, 0, 1100, (room - y) / TTF_FontLineSkip(fonts[font]), TEXT, t, false); if (!cut) break; }
+    wrapped(font, 90, y, 1100, (room - y) / TTF_FontLineSkip(fonts[font]), TEXT, t, true);
   }
   if (choice >= rows) choice = rows - 1;
   nRows = rows > 12 ? 12 : rows;
@@ -851,6 +987,14 @@ static void drawAsk(json_t *a) {
     text(F20, 110, rowY[i] + 10, 1060, 0, TEXT, option(a, i));
   }
 }
+static void drawUpdate(int st, int pct, const char *note) {
+  panel(240, 220, 800, 250);
+  fill(240, 220, 800, 4, st == 4 ? YELLOW : ACCENT);
+  text(F26, 270, 244, 740, 0, TEXT, st == 4 ? "The update did not work" : st == 3 ? "Updated. Starting anew…" : "Updating QWS Monitor");
+  wrapped(F20, 270, 296, 740, 3, DIM, st == 1 ? "One moment…" : note, true);
+  if (st == 2) { bar(270, 390, 740, 14, pct / 100.0, ACCENT); text(F16, 270, 420, 740, 0, FAINT, "Please leave the app open."); }
+  if (st == 4) text(F16, 270, 420, 740, 0, FAINT, "Press any button to go on.");
+}
 static void logo(int y) {
   text(F38, 0, y, W, 1, TEXT, "QWS Monitor");
 }
@@ -861,6 +1005,9 @@ static void draw(void) {
   char pin[8], note[160], said[160];
   strcpy(pin, S.pin);
   strcpy(said, S.said);
+  int up = S.update, upPct = S.updatePct;
+  char upNote[160];
+  strcpy(upNote, S.updateNote);
   strcpy(note, S.note);
   Pc pcs[MAX_PC];
   memcpy(pcs, S.pcs, sizeof pcs);
@@ -879,6 +1026,12 @@ static void draw(void) {
     textf(F26, 60, 190, W - 120, 1, DIM, "%s is asking whether this Switch may show the monitor.", note);
     textf(F72, 0, 270, W, 1, ACCENT, "%.3s %s", pin, strlen(pin) > 3 ? pin + 3 : "");
     text(F26, 60, 400, W - 120, 1, TEXT, "Is the same number shown in QWS? Then allow it there.");
+  } else if (s == CONFIRMING) {
+    logo(90);
+    textf(F26, 60, 190, W - 120, 1, DIM, "%s says you allowed this Switch.", note);
+    textf(F72, 0, 270, W, 1, ACCENT, "%.3s %s", pin, strlen(pin) > 3 ? pin + 3 : "");
+    text(F26, 60, 400, W - 120, 1, TEXT, "Did QWS on your PC show this same number, and did you allow it there?");
+    text(F26, 60, 460, W - 120, 1, GREEN, "A  Yes          B  No");
   } else if (s == CHOOSING) {
     logo(90);
     text(F26, 60, 180, W - 120, 1, DIM, "More than one QWS was found. Touch the one you want.");
@@ -902,6 +1055,8 @@ static void draw(void) {
     bool may = json_is_true(json_object_get(d, "mayAnswer"));
     text(F16, 760, H - 26, 500, 2, YELLOW, !may ? "QWS is asking something. Answer on the PC." : said[0] ? said : "QWS is asking something. A: show it");
   }
+  else if (live && newer(str(d, "app"), myVersion())) textf(F16, 760, H - 26, 500, 2, ACCENT, "Version %s is there. −: update", str(d, "app"));
+  if (up) drawUpdate(up, upPct, upNote);
   text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : "X  Find again      Y  Enter an address      +  Close");
   json_decref(d);
   SDL_RenderPresent(R);
@@ -924,7 +1079,7 @@ static bool typeAnswer(const char *title, char *out, size_t n) {
   swkbdConfigMakePresetDefault(&k);
   swkbdConfigSetHeaderText(&k, "Your answer");
   swkbdConfigSetSubText(&k, title);
-  swkbdConfigSetStringLenMax(&k, 200);
+  swkbdConfigSetStringLenMax(&k, 240);
   bool ok = R_SUCCEEDED(swkbdShow(&k, out, n)) && out[0];
   swkbdClose(&k);
   return ok;
@@ -937,19 +1092,35 @@ static bool typeAnswer(const char *title, char *out, size_t n) {
 // The buttons, by the letters a PC uses for them in tests.
 static void key(char k) {
   SDL_LockMutex(lock);
+  if (S.screen == CONFIRMING) {
+    if (k == 'a') S.confirm = 1;
+    if (k == 'b') S.confirm = 2;
+    SDL_UnlockMutex(lock);
+    return;
+  }
+  int up = S.update;
+  if (up == 4 && k) S.update = 0; // read
+  SDL_UnlockMutex(lock);
+  if (up) return; // an update is running, or its message was on screen
+  SDL_LockMutex(lock);
   json_t *d = S.screen == LIVE ? json_incref(S.data) : NULL;
   S.dirty = true;
   SDL_UnlockMutex(lock);
+  if (k == 'm' && d && newer(str(d, "app"), myVersion())) {
+    SDL_LockMutex(lock);
+    S.update = 1;
+    SDL_UnlockMutex(lock);
+  }
   json_t *a = d ? asking(d) : NULL;
   int n = d ? (int)json_array_size(json_object_get(d, "pictures")) : 0;
-  if (a && !strcmp(askId, str(a, "id"))) {
+  if (a && askShown && json_equal(askShown, a)) {
     int rows = options(a);
     if (k == 'u') choice = (choice + rows - 1) % rows;
     if (k == 'd') choice = (choice + 1) % rows;
     if (k == 'a') choose(a, choice);
     if (k == 'b') snprintf(hidden, sizeof hidden, "%s", askId);
   } else if (!a) {
-    if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; askId[0] = 0; }
+    if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; json_decref(askShown); askShown = NULL; } // from its start
     if (k == 't') page = !page;
     if (k == 'l' && back < n - 1) back++;
     if (k == 'r' && back > 0) back--;
@@ -984,13 +1155,19 @@ static bool openFonts(void) {
 }
 
 int main(int argc, char **argv) {
+#ifdef __SWITCH__
+  if (argc > 0 && argv[0] && !strncmp(argv[0], "sdmc:/", 6) && strlen(argv[0]) < sizeof self) strcpy(self, argv[0]);
+#else
   (void)argc; (void)argv;
+  if (getenv("QWS_MONITOR_SELF")) snprintf(self, sizeof self, "%s", getenv("QWS_MONITOR_SELF"));
+#endif
 #ifdef __SWITCH__
   socketInitializeDefault();
   nifmInitialize(NifmServiceType_User);
   appletSetMediaPlaybackState(true); // the screen stays on while it is watched
 #endif
   int code = 1;
+  bool restart = false;
   SDL_Thread *net = NULL;
   SDL_Window *win = NULL;
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0 || TTF_Init() < 0 || !(IMG_Init(IMG_INIT_JPG) & IMG_INIT_JPG)) goto end;
@@ -1001,7 +1178,7 @@ int main(int argc, char **argv) {
   SDL_RenderSetLogicalSize(R, W, H);
   lock = SDL_CreateMutex();
   if (!loadConfig()) goto end;
-  net = SDL_CreateThread(network, "network", NULL);
+  net = SDL_CreateThreadWithStackSize(network, "network", 1024 * 1024, NULL);
 #ifdef __SWITCH__
   PadState pad;
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
@@ -1023,6 +1200,7 @@ int main(int argc, char **argv) {
     if (down & HidNpadButton_AnyLeft) key('l');
     if (down & HidNpadButton_AnyRight) key('r');
     if (down & HidNpadButton_A) key('a');
+    if (down & HidNpadButton_Minus) key('m');
     if (down & HidNpadButton_B) key('b');
 #endif
     SDL_Event e;
@@ -1031,7 +1209,7 @@ int main(int argc, char **argv) {
       if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) run = false;
       if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_x) findAgain();
       if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_y) askAddress();
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym < 128 && strchr("tudlrab", e.key.keysym.sym)) key((char)e.key.keysym.sym);
+      if (e.type == SDL_KEYDOWN && e.key.keysym.sym < 128 && strchr("tudlrabm", e.key.keysym.sym)) key((char)e.key.keysym.sym);
       if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN) {
         int y = e.type == SDL_FINGERDOWN ? (int)(e.tfinger.y * H) : e.button.y;
         SDL_LockMutex(lock);
@@ -1039,7 +1217,7 @@ int main(int argc, char **argv) {
         json_t *d = S.screen == LIVE ? json_incref(S.data) : NULL;
         SDL_UnlockMutex(lock);
         json_t *a = d ? asking(d) : NULL;
-        if (a && !strcmp(askId, str(a, "id"))) { // a first touch chooses, a second on the same row confirms
+        if (a && askShown && json_equal(askShown, a)) { // a first touch chooses, a second on the same row confirms
           for (int i = 0; i < nRows; i++) if (y >= rowY[i] && y < rowY[i] + 46) { if (touched == i && choice == i) { touched = -1; key('a'); } else choice = touched = i; }
         } else if (d && !a) key('t');
         json_decref(d);
@@ -1049,16 +1227,17 @@ int main(int argc, char **argv) {
       }
     }
     SDL_LockMutex(lock);
-    bool dirty = S.dirty;
+    bool dirty = S.dirty, updated = S.update == 3;
     S.dirty = false;
     SDL_UnlockMutex(lock);
     if (dirty || SDL_GetTicks() - drawn > 1000) { draw(); drawn = SDL_GetTicks(); }
     else SDL_Delay(30);
+    if (updated) { SDL_Delay(900); restart = true; run = false; }
 #ifndef __SWITCH__
     const char *keysFile = getenv("QWS_MONITOR_KEYS"); // for the test: buttons to press, from a file
     FILE *kf = keysFile ? fopen(keysFile, "r") : NULL;
     if (kf) {
-      for (int k; (k = fgetc(kf)) != EOF;) if (strchr("tudlrab", k)) { key((char)k); draw(); }
+      for (int k; (k = fgetc(kf)) != EOF;) if (strchr("tudlrabm", k)) { key((char)k); draw(); }
       fclose(kf);
       remove(keysFile);
     }
@@ -1090,6 +1269,9 @@ end:
   appletSetMediaPlaybackState(false);
   nifmExit();
   socketExit();
+  if (restart && envHasNextLoad()) envSetNextLoad(self, self); // the loader starts the new file
+#else
+  if (restart) puts("RESTART");
 #endif
   return code;
 }

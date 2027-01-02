@@ -122,3 +122,9 @@ test('an edit that adds something beside its place is not made twice', () => {
   assert.ok(!E.insertedAlready(`${n}\n${o}`, o, n), 'two places: not known which');
   assert.ok(!E.insertedAlready('let x = 1;', 'let x = 1;', 'let x = 2;'));
 });
+
+test('a second bracket or a third equal row is a real change', () => {
+  assert.ok(!E.insertedAlready('x = clamp(round(parse(value));', 'parse(value)', 'parse(value))'));
+  assert.ok(!E.insertedAlready('if (a) {\n  b();\n}\n}', '  b();\n', '  b();\n}\n'));
+  assert.ok(!E.insertedAlready('m = [\n[1, 0, 0],\n[0, 0, 0],\n[0, 0, 0],\n]', '[1, 0, 0],', '[1, 0, 0],\n[0, 0, 0],'));
+});

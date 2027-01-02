@@ -2268,13 +2268,13 @@ DebugLog.setSink((c, text) => api.logWrite(`${c.isSubagent ? 'sub' : 'task'} ${S
 window.addEventListener('error', (e) => api.logWrite('window', `error: ${e.error?.stack || e.message}`));
 window.addEventListener('unhandledrejection', (e) => api.logWrite('window', `unhandled: ${e.reason?.stack || e.reason}`));
 
-function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key }) {
+function toast({ text, icon: ic = 'info', actions = [], timeout = 0, key, onDismiss }) {
   if (ic === 'alert' && typeof text === 'string') api.logWrite('notice', text);
   if (key) $(`#toasts .toast[data-key="${key}"]`)?.remove();
   const node = el('div', { class: 'toast', dataset: key ? { key } : {} });
   const close = () => node.remove();
   node.append(
-    el('div', { class: 't-main' }, iconEl(ic), el('div', { class: 't-text' }, text), el('button', { class: 'icon-btn t-close', title: 'Dismiss', onclick: close }, iconEl('x'))),
+    el('div', { class: 't-main' }, iconEl(ic), el('div', { class: 't-text' }, text), el('button', { class: 'icon-btn t-close', title: 'Dismiss', onclick: () => { close(); onDismiss?.(); } }, iconEl('x'))),
     actions.length
       ? el('div', { class: 't-actions' }, ...actions.map((a) =>
         el('button', { class: a.primary ? 'primary' : 'ghost', onclick: () => { if (!a.keep) close(); a.onClick?.(); } }, a.label)))

@@ -126,7 +126,7 @@ function view(c) {
 }
 
 // For a device that shows the monitor: the last ones it can show, and one of them.
-const forDevice = (c) => listOf(c).filter((p) => !/\.svg$/.test(p.name)).slice(-16).map((p) => ({ name: p.name, label: p.label, at: when(p) }));
+const forDevice = (c) => listOf(c).filter((p) => /\.(?:png|jpg)$/.test(p.name)).slice(-16).map((p) => ({ name: p.name, label: p.label, at: when(p) }));
 const sourceOf = async (name) => { const c = state.conv; const p = c && listOf(c).find((x) => x.name === name); return p ? source(c, p) : ''; };
 
 window.Pictures = { ...PicturesExports, forDevice, sourceOf, add, look, load, view, newest, badge, count: (c) => listOf(c).length };

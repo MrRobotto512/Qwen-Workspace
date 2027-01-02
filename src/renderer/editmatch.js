@@ -208,6 +208,8 @@ function insertedAlready(original, oldText, newText) {
   const o = String(oldText ?? '');
   const n = String(newText ?? '');
   if (!o || n.length <= o.length || n.trim().length < 8 || !n.includes(o)) return false;
+  const where = n.indexOf(o);
+  if (!/\p{L}{3}/u.test(`${n.slice(0, where)} ${n.slice(where + o.length)}`)) return false; // a bracket or a number may well be wanted twice
   const at = original.indexOf(o);
   if (at < 0 || original.indexOf(o, at + 1) >= 0) return false;
   for (let k = n.indexOf(o); k >= 0; k = n.indexOf(o, k + 1)) if (at >= k && original.startsWith(n, at - k)) return true;

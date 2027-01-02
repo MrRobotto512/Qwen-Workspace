@@ -43,11 +43,17 @@ function open(key, counter, sid, sealed) {
 }
 
 const IDLE = 10 * 60_000;
-// QWS's side of all sessions. `privateKey()`: its lasting key.
-function createLink({ privateKey, now = Date.now, max = 40 }) {
+// The digits are six: whoever may shake hands as often as they like finds a match in minutes. So
+// for keys that are not allowed yet there is one finished hello every SLOW ms, for all together.
+const SLOW = 2000;
+// QWS's side of all sessions. `privateKey()`: its lasting key. `known(id)`: is this device allowed?
+function createLink({ privateKey, known = () => false, now = Date.now, max = 40 }) {
+  let lastNew = -Infinity;
   const sessions = new Map(); // sid → { id, pub, qwsRand, keys, pin, last, seen }
   const tidy = () => {
     for (const [k, s] of sessions) if (now() - s.seen > (s.keys ? IDLE : 30_000)) sessions.delete(k);
+    // Strangers go first: they can't push out a device that is allowed.
+    for (const [k, s] of sessions) { if (sessions.size <= max) break; if (!s.keys || !known(s.id)) sessions.delete(k); }
     while (sessions.size > max) sessions.delete(sessions.keys().next().value);
   };
   return {
@@ -62,6 +68,10 @@ function createLink({ privateKey, now = Date.now, max = 40 }) {
       }
       const s = sessions.get(String(msg?.sid));
       if (!s || s.keys || !HEX32.test(msg?.rand || '')) return null;
+      if (!known(s.id)) {
+        if (now() - lastNew < SLOW) { sessions.delete(String(msg.sid)); return null; }
+        lastNew = now();
+      }
       const key = privateKey();
       const d = derive(key, s.pub, s.pub, rawPublic(key), Buffer.from(msg.rand, 'hex'), s.qwsRand); // throws on a worthless key
       s.keys = d;

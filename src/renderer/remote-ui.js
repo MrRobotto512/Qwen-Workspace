@@ -108,6 +108,7 @@ function askPairMonitor({ name, pin }) {
     const may = (v) => () => { resolve(v); setTimeout(renderShareDevices, 500); };
     const t = toast({
       key: 'pair-monitor',
+      onDismiss: () => resolve(false),
       icon: 'server',
       text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin.slice(0, 3)} ${pin.slice(3)}. It sees the figures, the plan and the pictures of the task. If it may also answer, whoever holds it can approve steps for you.`],
       actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow, may answer too', onClick: may('answer') }, { label: 'Allow, only look', primary: true, onClick: may('look') }]

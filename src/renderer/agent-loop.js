@@ -725,7 +725,7 @@ async function executeTool(c, call, row) {
         }
         row.setDiffBody(unifiedDiff(original, ''));
         if (needsApproval('edit')) {
-          const ok = await row.requestApproval({ kind: 'edit', question: `Delete ${p}`, path: p, original, modified: '', stats: diffStats(original, '') });
+          const ok = await row.requestApproval({ kind: 'edit', danger: true, question: `Delete ${p}`, path: p, original, modified: '', stats: diffStats(original, '') });
           if (!ok) return { result: 'The user rejected this deletion. Do not retry it; ask the user how they would like to proceed.', rejected: true };
         }
         await api.remove(p, { quiet: true });
@@ -836,6 +836,12 @@ async function executeTool(c, call, row) {
           return { result: `The tools matching "${args.query}" are already loaded: call them directly.`, meta: 'already loaded' };
         }
         if (!matches.length) return { result: `No matching tools. tool_search only searches this app's own tool catalog (deferred tools: ${catalog.map((t) => t.function.name).join(', ')}). If you were looking for software, a program to install, documentation or facts, use web_search for research or install_app to install a Windows app — then continue the task.`, meta: 'none found' };
+        // A small tool server comes as a whole: its tools are used together, and each later load
+        // would make the model server read the whole prompt again (Blender: three loads, 50 s each).
+        for (const server of new Set(matches.map((t) => /^mcp__.+?__/.exec(t.function.name)?.[0]).filter(Boolean))) {
+          const all = catalog.filter((t) => t.function.name.startsWith(server));
+          if (all.length <= 8) for (const t of all) if (!loaded.has(t.function.name) && !matches.includes(t)) matches.push(t);
+        }
         c.activeTools = [...new Set([...(c.activeTools || []), ...matches.map((t) => t.function.name)])];
         const out = matches.map((t) => `${t.function.name}: ${t.function.description}\nParameters: ${JSON.stringify(t.function.parameters.properties)}`).join('\n\n');
         row.setBody(out);
@@ -2602,6 +2608,7 @@ async function runConversationInner(c) {
   c.circlingEdits = c.lookedEnough = c.editDone = c.doneHere = false;
   c.doneEdits = [];
   c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
   c.circling = 0;
   c.circledNow = false;
   c.freerSteps = 0;
@@ -2759,6 +2766,7 @@ async function runConversationInner(c) {
       c.cmdRuns = {};
       note('Your message reached Qwen.');
       c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
     }
     const cu = contextUse(c);
     const fixed = fixedPromptTokens(c, useTools);
@@ -4485,6 +4493,7 @@ async function notesBeforePrune(c, size, tokens) {
   const notes = text.slice(0, 10_000);
   c.fileNotes = { text: notes, prints };
   c.lookedUp = c.lookRefused = 0;
+  c.asked = [];
   return notes;
 }
 function pruneOldResults(c, size, tokens, { reads = false } = {}) {

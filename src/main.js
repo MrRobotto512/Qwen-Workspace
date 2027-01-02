@@ -1986,6 +1986,7 @@ function setShareDevices(change) {
   s.monitorShare = { ...s.monitorShare, devices: change(shareDevices()).slice(-20) };
   saveSettings(s);
 }
+let switchApp = null;
 const shareDeps = {
   name: () => os.hostname(),
   privateKey: monitorKey,
@@ -1993,8 +1994,9 @@ const shareDeps = {
   allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, at: Date.now() }]),
   ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
   answer: (a) => askRenderer('deviceAnswer', a, 8000),
+  get update() { return (switchApp ||= require('./switchapp').createStore({ dir: path.join(app.getPath('userData'), 'switch-app'), version: app.getVersion(), api: process.env.QWS_GITHUB_API || undefined })); },
   snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
-  // A picture of the conversation on screen, as a small JPEG. SVG is left out: nativeImage has none.
+  // A picture of the conversation on screen, as a small JPEG. PNG and JPEG only: nativeImage reads no others.
   picture: async (name) => {
     const r = await askRenderer('pictureOf', { name }, 6000);
     const img = r.src ? require('electron').nativeImage.createFromDataURL(r.src) : null;

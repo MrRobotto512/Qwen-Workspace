@@ -261,7 +261,9 @@ function oneByOne(asked, query) {
   if (new Set(alike).size < ONE_BY_ONE) return '';
   let n = q.length;
   for (const x of alike) while (!x.startsWith(q.slice(0, n))) n--;
-  return q.slice(0, n);
+  const common = q.slice(0, n);
+  // "function " or "document." is no family of names.
+  return /(?:^|\s|\.)$/.test(common) || /^(?:function|const|class|import|export|return|async|private|public|static|window|document|addEventListener)\W*$/i.test(common) ? '' : common;
 }
 const oneByOneRefusal = (common, next) => `Not run: you are looking up one thing after another that begin with \`${common}\`, a step for each. Search once for \`${common}\` to see all of them, or read the file they are in. If you know the names already, you do not need to look them up at all.${next || ''}`;
 

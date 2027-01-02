@@ -23,6 +23,8 @@ function isNear(address) {
   return /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || a === '::1' || /^f[cd][0-9a-f]{2}:|^fe80:/.test(a);
 }
 const cleanName = (s) => String(s || '').replace(/[^\p{L}\p{N} ._'()-]/gu, '').trim().slice(0, 40) || 'A device';
+// Texts as every JSON reader takes them: no half characters, no control characters.
+const clean = (_k, v) => (typeof v === 'string' ? v.toWellFormed().replace(/[\0-\x08\x0b-\x1f\x7f]/g, '') : v);
 const readAll = (req, limit) => new Promise((resolve, reject) => {
   const parts = [];
   let n = 0;
@@ -32,12 +34,13 @@ const readAll = (req, limit) => new Promise((resolve, reject) => {
 });
 
 // deps: { privateKey(), devices(): [{ id, name, answer }], allow({ id, name, answer }), ask({ name, pin }): Promise<'look'|'answer'|false>,
-//         snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
+//         update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
 function createHandler(deps, now = Date.now) {
-  const link = createLink({ privateKey: deps.privateKey, now });
+  const link = createLink({ privateKey: deps.privateKey, known: (id) => deps.devices().some((d) => d.id === id), now });
   let pending = null; // { id, pin }: one question to the user at a time
   const refused = new Map(); // id → until when it is not asked again
   let quietUntil = 0;
+  let noes = 0; // refusals in a row: each makes the pause longer
   const pair = (s, name) => {
     const pc = deps.name();
     if ((refused.get(s.id) || 0) > now()) return { state: 'refused', pc };
@@ -47,9 +50,9 @@ function createHandler(deps, now = Date.now) {
     pending = { id: s.id, pin: s.pin };
     deps.ask({ name: who.name, pin: s.pin }).catch(() => false).then((may) => {
       pending = null;
-      if (may === 'look' || may === 'answer') return deps.allow({ ...who, answer: may === 'answer' });
+      if (may === 'look' || may === 'answer') { noes = 0; return deps.allow({ ...who, answer: may === 'answer' }); }
       refused.set(s.id, now() + 60_000);
-      quietUntil = now() + 10_000;
+      quietUntil = now() + [10_000, 60_000, 600_000][Math.min(noes++, 2)];
       if (refused.size > 50) refused.clear();
     });
     return { state: 'waiting', pin: s.pin, pc };
@@ -60,7 +63,8 @@ function createHandler(deps, now = Date.now) {
     if (!device) return { error: 'pair' };
     if (msg.do === 'monitor') return { ...(await deps.snapshot()), mayAnswer: !!device.answer };
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
-    if (msg.do === 'answer') return device.answer ? deps.answer({ id: String(msg.id || ''), value: msg.value, device: device.name }) : { error: 'This device may only look' };
+    if (msg.do === 'update') return msg.at === undefined ? deps.update.offer() : deps.update.chunk(msg.at) || { error: 'begin the update anew' };
+    if (msg.do === 'answer') return device.answer ? deps.answer({ id: String(msg.id || ''), value: msg.value, shown: msg.shown, device: device.name }) : { error: 'This device may only look' };
     return { error: 'Unknown request' };
   };
   return async (req, res) => {
@@ -77,7 +81,7 @@ function createHandler(deps, now = Date.now) {
       if (!got) return send(409, { error: 'begin anew' });
       const out = await act(got.session, JSON.parse(got.plain.toString('utf8')));
       // One byte says what follows: J for JSON, P for a picture (JPEG).
-      return send(200, got.reply(Buffer.isBuffer(out) ? Buffer.concat([Buffer.from('P'), out]) : Buffer.from(`J${JSON.stringify(out)}`)), 'application/octet-stream');
+      return send(200, got.reply(Buffer.isBuffer(out) ? Buffer.concat([Buffer.from('P'), out]) : Buffer.from(`J${JSON.stringify(out, clean)}`)), 'application/octet-stream');
     } catch {
       return send(400, { error: 'Not understood' });
     }

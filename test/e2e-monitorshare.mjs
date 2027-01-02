@@ -10,6 +10,7 @@ import http from 'node:http';
 import dgram from 'node:dgram';
 import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import link from './linkclient.js';
 
 const fail = (msg) => {
@@ -48,12 +49,15 @@ const script = [
   ['run_command', { command: 'echo built > done.txt' }],
   ['run_command', { command: 'rm -rf old' }]
 ];
+const newApp = Buffer.concat([Buffer.alloc(16), Buffer.from('NRO0'), crypto.randomBytes(1_300_000)]); // stands for the release's file
 let step = 0;
 const told = [];
 let release;
 const held = new Promise((r) => (release = r));
 const server = http.createServer((req, res) => {
   const json = (o) => { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(o)); };
+  if (/\/releases\/tags\/v[\d.]+$/.test(req.url)) return json({ assets: [{ name: 'qws-monitor.nro', size: newApp.length, digest: `sha256:${crypto.createHash('sha256').update(newApp).digest('hex')}`, browser_download_url: `http://127.0.0.1:${server.address().port}/new.nro` }] });
+  if (req.url === '/new.nro') return res.end(newApp);
   if (req.url === '/api/version') return json({ version: '0.40.26' });
   if (req.url === '/api/tags') return json({ models: [{ name: 'mock:7b', size: 5e9 }] });
   if (req.url === '/api/ps') return json({ models: [{ name: 'mock:7b', size: 6e9, size_vram: 6e9, context_length: 32768 }] });
@@ -73,7 +77,7 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const PORT = 8932;
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, PATH: `${bin}:${process.env.PATH}` } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, QWS_GITHUB_API: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 win.on('dialog', (d) => d.accept().catch(() => {}));
 const base = `http://127.0.0.1:${PORT}`;
@@ -122,14 +126,22 @@ try {
     const keep = (n) => { if (process.env.SHOT) fs.copyFileSync(shot, process.env.SHOT.replace(/\.bmp$/, `-${n}.bmp`)); };
     const keysFile = path.join(home, 'keys');
     const keys = async (k) => { fs.writeFileSync(`${keysFile}.new`, k); fs.renameSync(`${keysFile}.new`, keysFile); await until(async () => !fs.existsSync(keysFile)); await new Promise((r) => setTimeout(r, 900)); };
-    device = spawn(exe, [], { env: { ...process.env, QWS_MONITOR_DIR: home, QWS_MONITOR_SHOT: shot, QWS_MONITOR_KEYS: keysFile, QWS_MONITOR_TYPES: 'Nemo', ASAN_OPTIONS: 'detect_leaks=0' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    const self = path.join(home, 'qws-monitor.nro');
+    fs.writeFileSync(self, 'the old app');
+    device = spawn(exe, [], { env: { ...process.env, QWS_MONITOR_DIR: home, QWS_MONITOR_SHOT: shot, QWS_MONITOR_KEYS: keysFile, QWS_MONITOR_TYPES: 'Nemo', QWS_MONITOR_SELF: self, QWS_MONITOR_VERSION: '0.82.0', ASAN_OPTIONS: 'detect_leaks=0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let said = '';
     device.stderr.on('data', (d) => (said += d));
+    let out = '';
+    device.stdout.on('data', (d) => (out += d));
     const second = await until(cardText, 20000);
     if (!second?.includes('Nintendo Switch')) fail(`the app was not found by itself or did not ask: ${second} ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 1500));
     keep('pair');
     await press('Allow, may answer too');
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('confirm');
+    if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('a PC was trusted without a press on the device');
+    await keys('a'); // yes, the same number
     const conf = await until(async () => { const j = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')); return j.ip && j.pc && j; }, 15000);
     if (!conf) fail(`the app did not get figures: ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 3000));
@@ -164,7 +176,13 @@ try {
     await keys('a'); // the only choice: Reject
     await win.waitForFunction(() => !state.conv.busy, null, { timeout: 20_000 }).catch(() => fail('still busy after the last answer'));
     if (!told.some((t) => /declined to run this command/.test(t))) fail(`the rejection: ${told.at(-1)?.slice(0, 200)}`);
-    if (device.exitCode !== null || /ERROR|runtime error/.test(said)) fail(`the app: ${device.exitCode} ${said.slice(0, 1500)}`);
+    // The app updates itself from the PC: the release's file, in place of its own, and starts anew.
+    const ended = new Promise((r) => device.once('exit', r));
+    fs.writeFileSync(`${keysFile}.new`, 'm');
+    fs.renameSync(`${keysFile}.new`, keysFile);
+    const code = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still running'), 25_000))]);
+    if (code !== 0 || !/RESTART/.test(out) || !fs.readFileSync(self).equals(newApp) || fs.readdirSync(home).some((f) => /\.(?:old|new)$/.test(f))) fail(`the update: ${code} ${out} ${fs.readdirSync(home)} ${said.slice(0, 800)}`);
+    if (/ERROR|runtime error/.test(said)) fail(`the app: ${said.slice(0, 1500)}`);
   } else { release(); console.log('(the app is not built here: make -C switch pc)'); }
   // Removed in Settings: out at once.
   await win.evaluate(async () => { for (const d of (await api.monitorShare()).devices) await api.monitorShareForget(d.id); });
@@ -180,4 +198,4 @@ try {
   await app.close().catch(() => {});
   server.close();
 }
-if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, questions and a command answered on the device, a risky one only rejected there, and out when removed');
+if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, questions and a command answered on the device, a risky one only rejected there, updated itself, and out when removed');

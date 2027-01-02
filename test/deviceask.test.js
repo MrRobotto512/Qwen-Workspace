@@ -25,3 +25,20 @@ test('an answer has to fit the question', () => {
   assert.deepStrictEqual(D.check(q, null), { value: null });
   for (const v of [['red'], ['red', ''], 'red', true, [1, 2]]) assert.ok(D.check(q, v).error);
 });
+
+test('what does not surely fit, or hides something, is decided on the PC', () => {
+  const run = (opts) => D.describe({ id: 'x', opts: { kind: 'command', question: 'Run this command?', ...opts } }, 'approval', diff);
+  assert.match(run({ command: ['npm test', ...Array(32).fill('echo step'), 'node wipe.js'].join('\n') }).onPC, /too long/);
+  assert.match(run({ command: 'x '.repeat(440) + '\n'.repeat(6) }).onPC, /too long/);
+  assert.match(run({ command: 'a', question: `Move a → ${'b/'.repeat(80)}c` }).onPC, /too long/);
+  assert.match(run({ command: 'bpy', once: true }).onPC, /Decide on the PC/);
+  assert.match(D.describe({ id: 'x', opts: { kind: 'edit', question: 'Delete a.js', original: 'a', modified: '', danger: true } }, 'approval', diff).onPC, /Decide on the PC/);
+  assert.strictEqual(run({ command: 'echo \u202egnp.exe\u0000' }).text, 'echo □gnp.exe');
+});
+test('the answer has to come with what was on the screen', () => {
+  const a = D.describe({ id: 'x', opts: { kind: 'command', question: 'Run this command?', command: 'node wipe-everything.js' } }, 'approval', diff);
+  assert.ok(D.sameShown(a, JSON.parse(JSON.stringify(a))));
+  for (const other of [{ ...a, text: 'npm test' }, { ...a, title: 'Other' }, { ...a, kind: 'question' }, null, undefined, {}]) assert.ok(!D.sameShown(a, other));
+  const q = D.describe({ id: 'y', questions: [{ question: 'Color?', options: ['red'] }] }, 'question');
+  assert.ok(D.sameShown(q, JSON.parse(JSON.stringify(q))) && !D.sameShown(q, { ...q, questions: [{ text: 'Other?', options: ['red'] }] }));
+});

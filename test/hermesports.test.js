@@ -189,3 +189,9 @@ test('many things looked up one by one', () => {
   assert.strictEqual(T.oneByOne(Array(9).fill(q('pine')), q('pine')), '', 'the same again is for another guard');
   assert.match(T.oneByOneRefusal('REGISTRY["'), /Search once for `REGISTRY\["`/);
 });
+
+test('different functions may be looked up one after another', () => {
+  const T = require('../src/renderer/toolbudget.js');
+  assert.strictEqual(T.oneByOne('abcdefg'.split('').map((x) => `function ${x}build`), 'function zbuild'), '');
+  assert.strictEqual(T.oneByOne('abcdefg'.split('').map((x) => `document.${x}body`), 'document.zbody'), '');
+});
