@@ -143,6 +143,60 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
 
+  # QWS Monitor for Android phones (android/). Here it is signed with a key made on the spot: this
+  # job shows that it builds and works. The one for a release is signed in attach-phone.
+  phone:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: The phone's connection and screens against the real link
+        run: npm run test:phone
+        env:
+          CHROME: /usr/bin/google-chrome
+      - name: Build it
+        run: |
+          export KEYSTORE="$RUNNER_TEMP/try.jks" KEYSTORE_PASS=only-a-test
+          keytool -genkeypair -keystore "$KEYSTORE" -storepass "$KEYSTORE_PASS" -alias qws -dname CN=test -keyalg RSA -keysize 2048 -validity 2
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0" PLATFORM="$ANDROID_HOME/platforms/android-36" sh android/build.sh
+
+  # Phones accept an update only when it is signed with the key of the app they have. That key is
+  # in two secrets of this repository; without them the release goes out without the phone app.
+  attach-phone:
+    needs: [smoke, phone]
+    if: github.event_name == 'release' || inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      # Named by its commit, and run before the key is there: a key that got out could never be replaced.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Build it, signed, and attach it to the release
+        env:
+          KEYSTORE_PASS: ${{ secrets.PHONE_KEY_PASSWORD }}
+          PHONE_KEY: ${{ secrets.PHONE_KEY }}
+          SIGNER: 69eb1bf387ffc9d9118d9f9be647adc3674b9e908d8c1d6c8728ccb553cea97e
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -z "$PHONE_KEY" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::warning::The phone app is not attached: the secrets PHONE_KEY and PHONE_KEY_PASSWORD are not set."; exit 0
+          fi
+          VERSION=$(echo "$RELEASE_TAG" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+          PKG=$(node -p "require('./package.json').version")
+          if [ "$VERSION" != "$PKG" ]; then echo "::error::Release tag $RELEASE_TAG says $VERSION but package.json says $PKG."; exit 1; fi
+          export KEYSTORE="$RUNNER_TEMP/phone.jks" BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0" PLATFORM="$ANDROID_HOME/platforms/android-36"
+          echo "$PHONE_KEY" | base64 -d > "$KEYSTORE"
+          sh android/build.sh
+          rm -f "$KEYSTORE"
+          if ! "$BUILD_TOOLS/apksigner" verify --print-certs android/qws-monitor.apk | grep -q "SHA-256 digest: $SIGNER"; then
+            echo "::error::This is not the key the phones know (PHONE_KEY). Nothing was attached."; exit 1
+          fi
+          gh release upload "$RELEASE_TAG" android/qws-monitor.apk --clobber
+
   build:
     needs: smoke
     if: github.event_name != 'pull_request'
