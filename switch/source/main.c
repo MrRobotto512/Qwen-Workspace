@@ -10,12 +10,20 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <jansson.h>
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS // version 3 hides the coordinates of a point
+#include <mbedtls/version.h>
 #include <mbedtls/bignum.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
 #include <mbedtls/sha256.h>
+#if MBEDTLS_VERSION_MAJOR >= 3 // the same functions, renamed
+#define mbedtls_sha256_ret mbedtls_sha256
+#define mbedtls_sha256_starts_ret mbedtls_sha256_starts
+#define mbedtls_sha256_update_ret mbedtls_sha256_update
+#define mbedtls_sha256_finish_ret mbedtls_sha256_finish
+#endif
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdarg.h>
