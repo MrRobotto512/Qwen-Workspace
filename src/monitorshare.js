@@ -34,7 +34,7 @@ const readAll = (req, limit) => new Promise((resolve, reject) => {
 });
 
 // deps: { privateKey(), devices(): [{ id, name, answer }], allow({ id, name, answer }), ask({ name, pin }): Promise<'look'|'answer'|false>,
-//         update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
+//         chat(): Promise<{ id, title, entries }>, message({ id, mid, text, device }): Promise<object>, update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
 function createHandler(deps, now = Date.now) {
   const link = createLink({ privateKey: deps.privateKey, known: (id) => deps.devices().some((d) => d.id === id), now });
   let pending = null; // { id, pin }: one question to the user at a time
@@ -61,10 +61,23 @@ function createHandler(deps, now = Date.now) {
     const device = deps.devices().find((d) => d.id === s.id);
     if (msg.do === 'pair') return device ? { state: 'allowed', pc: deps.name() } : pair(s, msg.name);
     if (!device) return { error: 'pair' };
-    if (msg.do === 'monitor') return { ...(await deps.snapshot()), mayAnswer: !!device.answer };
+    if (msg.do === 'monitor') {
+      const all = await deps.snapshot();
+      // A risky step: with a warning where this device may allow it, else for the PC.
+      if (all.ask?.warn && !device.risky) all.ask = { ...all.ask, onPC: 'This could delete, overwrite or start something. Decide on the PC, or let this device allow risky steps in QWS (Settings, Remote sessions).' };
+      return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write };
+    }
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
+    if (msg.do === 'message') return device.write ? deps.message({ id: String(msg.id || ''), mid: String(msg.mid || '').slice(0, 40), text: String(msg.text || ''), device: device.name }) : { error: 'This device may not write' };
+    if (msg.do === 'chat') {
+      if (!device.chat) return { error: 'This device may not show the chat' };
+      const chat = await deps.chat();
+      if (chat.error) return chat;
+      const rev = crypto.createHash('sha1').update(JSON.stringify(chat)).digest('hex').slice(0, 16);
+      return msg.rev === rev ? { rev, same: true } : { rev, ...chat };
+    }
     if (msg.do === 'update') return msg.at === undefined ? deps.update.offer() : deps.update.chunk(msg.at) || { error: 'begin the update anew' };
-    if (msg.do === 'answer') return device.answer ? deps.answer({ id: String(msg.id || ''), value: msg.value, shown: msg.shown, device: device.name }) : { error: 'This device may only look' };
+    if (msg.do === 'answer') return device.answer ? deps.answer({ id: String(msg.id || ''), value: msg.value, shown: msg.shown, device: device.name, risky: !!device.risky }) : { error: 'This device may only look' };
     return { error: 'Unknown request' };
   };
   return async (req, res) => {

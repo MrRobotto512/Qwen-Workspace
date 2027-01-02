@@ -15,6 +15,8 @@ async function handleRemoteAsk({ id, kind, payload }) {
     else if (kind === 'monitor') result = { ok: true, monitor: await Monitor.snapshot() };
     else if (kind === 'pairMonitor') result = { ok: true, allowed: await askPairMonitor(payload || {}) };
     else if (kind === 'deviceAnswer') result = DeviceAsk.answer(payload || {});
+    else if (kind === 'chat') result = { ok: true, chat: DeviceChat.now() };
+    else if (kind === 'deviceMessage') result = await DeviceChat.send(payload || {});
     else if (kind === 'pictureOf') result = { ok: true, src: await Pictures.sourceOf(payload?.name) };
     else result = { ok: false, code: 400, error: 'Unknown action' };
   } catch (e) {
@@ -110,8 +112,8 @@ function askPairMonitor({ name, pin }) {
       key: 'pair-monitor',
       onDismiss: () => resolve(false),
       icon: 'server',
-      text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin.slice(0, 3)} ${pin.slice(3)}. It sees the figures, the plan and the pictures of the task. If it may also answer, whoever holds it can approve steps for you.`],
-      actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow, may answer too', onClick: may('answer') }, { label: 'Allow, only look', primary: true, onClick: may('look') }]
+      text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin.slice(0, 3)} ${pin.slice(3)}. It sees the figures, the plan and the pictures of the task. With "everything" it also shows the chat, answers for you (risky steps after a warning) and writes to Qwen: whoever holds it can use this PC through Qwen. You can change that in Settings → Remote sessions.`],
+      actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow everything', onClick: may('answer') }, { label: 'Allow, only look', primary: true, onClick: may('look') }]
     });
     setTimeout(() => { t.close(); resolve(false); }, 110_000);
   });
@@ -125,9 +127,12 @@ async function renderShareDevices() {
   box.replaceChildren(
     ...(st.problem ? [el('div', { class: 'hint danger-text', text: st.problem })] : []),
     ...st.devices.map((d) => {
-      const may = el('input', { type: 'checkbox', checked: d.answer, onchange: async () => { await api.monitorShareAnswer(d.id, may.checked); renderShareDevices(); } });
-      return el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.answer ? ' and answer' : ''}${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
-        el('label', { class: 'check', title: 'It can answer Qwen\'s questions and approve steps that are not risky' }, may, ' may answer'),
+      const box2 = (what, on, label, title) => { const b = el('input', { type: 'checkbox', checked: on, onchange: async () => { await api.monitorShareMay(d.id, what, b.checked); renderShareDevices(); } }); return el('label', { class: 'check', title }, b, label); };
+      return el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.chat ? ', the chat' : ''}${d.answer ? ', answer' : ''}${d.write ? ', write to Qwen' : ''}${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
+        box2('chat', d.chat, ' chat', 'It shows the chat on screen here, without secrets and thinking'),
+        box2('answer', d.answer, ' answers', 'It can answer Qwen\'s questions and approve steps that are not risky'),
+        d.answer ? box2('risky', d.risky, ' risky steps', 'It can also approve steps that could delete, overwrite or start something, after a warning and a second press') : null,
+        box2('write', d.write, ' writes', 'It can send messages to Qwen in the chat on screen here. Qwen then does what it may do on this PC.'),
         el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')));
     }));
 }

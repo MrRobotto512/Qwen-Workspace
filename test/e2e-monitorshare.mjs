@@ -47,7 +47,8 @@ const script = [
   ['test_app', { command: 'city.html' }],
   ['ask_user', { questions: [{ question: 'Which color should the towers have?', options: ['Blue glass', 'Red brick'] }, { question: 'What is the city called?', options: [] }] }],
   ['run_command', { command: 'echo built > done.txt' }],
-  ['run_command', { command: 'rm -rf old' }]
+  ['run_command', { command: 'rm -rf old' }],
+  ['run_command', { command: 'rm -rf older' }]
 ];
 const newApp = Buffer.concat([Buffer.alloc(16), Buffer.from('NRO0'), crypto.randomBytes(1_300_000)]); // stands for the release's file
 let step = 0;
@@ -76,7 +77,7 @@ const server = http.createServer((req, res) => {
   });
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
-const PORT = 8932;
+const PORT = Number(process.env.QWS_SHARE_PORT) || 8932;
 const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, QWS_GITHUB_API: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 win.on('dialog', (d) => d.accept().catch(() => {}));
@@ -128,6 +129,7 @@ try {
     const keys = async (k) => { fs.writeFileSync(`${keysFile}.new`, k); fs.renameSync(`${keysFile}.new`, keysFile); await until(async () => !fs.existsSync(keysFile)); await new Promise((r) => setTimeout(r, 900)); };
     const self = path.join(home, 'qws-monitor.nro');
     fs.writeFileSync(self, 'the old app');
+    fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify({ port: PORT }));
     device = spawn(exe, [], { env: { ...process.env, QWS_MONITOR_DIR: home, QWS_MONITOR_SHOT: shot, QWS_MONITOR_KEYS: keysFile, QWS_MONITOR_TYPES: 'Nemo', QWS_MONITOR_SELF: self, QWS_MONITOR_VERSION: '0.82.0', ASAN_OPTIONS: 'detect_leaks=0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let said = '';
     device.stderr.on('data', (d) => (said += d));
@@ -137,7 +139,7 @@ try {
     if (!second?.includes('Nintendo Switch')) fail(`the app was not found by itself or did not ask: ${second} ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 1500));
     keep('pair');
-    await press('Allow, may answer too');
+    await press('Allow everything');
     await new Promise((r) => setTimeout(r, 2500));
     keep('confirm');
     if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('a PC was trusted without a press on the device');
@@ -148,6 +150,16 @@ try {
     if (!conf) fail(`the app did not get figures: ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 3000));
     keep('live');
+    // The chat page, and a message typed on a real keyboard while Qwen works: it is read at the next step.
+    const messages = () => win.evaluate(() => state.conv.display.filter((d) => d.t === 'user').map((d) => d.text));
+    await keys('p');
+    await new Promise((r) => setTimeout(r, 2500));
+    await keys('"Use warm lights!<.'); // (the line's end is a key of its own)
+    keep('typing');
+    await keys('"\n');
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('chat');
+    await keys('t');
     // The work goes on: a picture, then two questions, answered on the device.
     release();
     const asks = (re) => win.waitForFunction((x) => new RegExp(x).test(DeviceAsk.open()?.title || ''), re, { timeout: 40_000 }).then(() => new Promise((r) => setTimeout(r, 2500)));
@@ -160,7 +172,7 @@ try {
     await keys('t'); // the Progress page
     await new Promise((r) => setTimeout(r, 2500));
     keep('progress');
-    await keys('t');
+    await keys('p');
     await keys('a'); // show the question again
     keep('question');
     await keys('da'); // Red brick
@@ -170,14 +182,35 @@ try {
     keep('approve');
     await keys('da');
     if (!(await until(async () => fs.existsSync(path.join(ws, 'done.txt'))))) fail('the allowed command did not run');
+    fs.mkdirSync(path.join(ws, 'old'));
+    fs.mkdirSync(path.join(ws, 'older'));
     await until(async () => (await pad.say({ do: 'monitor' })).ask?.onPC);
     await new Promise((r) => setTimeout(r, 2500));
     keep('risky');
     const risky = (await pad.say({ do: 'monitor' })).ask;
     if (!/Decide on the PC/.test(risky?.onPC || '') || (await pad.say({ do: 'answer', id: risky.id, value: true })).error !== 'This device may only look') fail(`the risky one: ${JSON.stringify(risky)}`);
-    await keys('a'); // the only choice: Reject
+    await keys('da'); // Allow: a risky step asks once more
+    if (!fs.existsSync(path.join(ws, 'old'))) fail('a risky step ran after one press');
+    keep('sure');
+    await keys('a');
+    if (!(await until(async () => !fs.existsSync(path.join(ws, 'old'))))) fail('the risky step did not run after the second press');
+    await until(async () => /older/.test((await pad.say({ do: 'monitor' })).ask?.text || ''));
+    await new Promise((r) => setTimeout(r, 2500));
+    await keys('a'); // the next one: Reject
     await win.waitForFunction(() => !state.conv.busy, null, { timeout: 20_000 }).catch(() => fail('still busy after the last answer'));
     if (!told.some((t) => /declined to run this command/.test(t))) fail(`the rejection: ${told.at(-1)?.slice(0, 200)}`);
+    if (!told.some((t) => /Use warm lights\./.test(t))) fail(`the message typed on the device: ${JSON.stringify(told.map((t) => t.slice(0, 120)))}`);
+    // And one with the keyboard on the screen, when nothing runs: it starts the next turn. Once.
+    await keys('p');
+    await new Promise((r) => setTimeout(r, 2500));
+    await keys('a');
+    if (!(await until(async () => (await messages()).at(-1) === 'Nemo'))) fail(`the message from the screen's keyboard: ${JSON.stringify(await messages())}`);
+    await win.waitForFunction(() => !state.conv.busy, null, { timeout: 20_000 });
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('chatend');
+    if ((await messages()).filter((t) => t === 'Nemo').length !== 1) fail('the message counted twice');
+    if ((await pad.say({ do: 'chat' })).error !== 'This device may not show the chat' || !(await pad.say({ do: 'message', id: await win.evaluate(() => state.conv.id), mid: '1', text: 'x' })).error) fail('the other device sees the chat');
+    await keys('t');
     // The app updates itself from the PC: the release's file, in place of its own, and starts anew.
     const ended = new Promise((r) => device.once('exit', r));
     fs.writeFileSync(`${keysFile}.new`, 'm');
@@ -200,4 +233,4 @@ try {
   await app.close().catch(() => {});
   server.close();
 }
-if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, questions and a command answered on the device, a risky one only rejected there, updated itself, and out when removed');
+if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, the chat shown and written to with both keyboards, questions and a command answered on the device, a risky one after a second press, updated itself, and out when removed');

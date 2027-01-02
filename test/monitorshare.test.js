@@ -9,7 +9,7 @@ const { Device } = require('./linkclient.js');
 // Time goes on by itself: strangers may finish one hello every two seconds.
 const start = async (deps, clock = { t: 0, step: 3000 }) => {
   const key = L.newKey();
-  const s = http.createServer(S.createHandler({ privateKey: () => key, devices: () => [], name: () => 'Robot', snapshot: async () => ({ v: 2, phase: 'writing' }), picture: async () => null, answer: async () => ({ ok: true }), update: { offer: async () => ({ version: '9.9.9' }), chunk: (at) => (at === 0 ? Buffer.from('NRO') : null) }, allow: () => {}, ask: async () => false, ...deps }, () => (clock.t += clock.step)));
+  const s = http.createServer(S.createHandler({ privateKey: () => key, devices: () => [], name: () => 'Robot', snapshot: async () => ({ v: 2, phase: 'writing' }), picture: async () => null, answer: async () => ({ ok: true }), message: async (m) => ({ ok: true, got: m }), chat: async () => ({ title: 'T', entries: [{ w: 'user', t: 'hi' }] }), update: { offer: async () => ({ version: '9.9.9' }), chunk: (at) => (at === 0 ? Buffer.from('NRO') : null) }, allow: () => {}, ask: async () => false, ...deps }, () => (clock.t += clock.step)));
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   return { base: `http://127.0.0.1:${s.address().port}`, close: () => s.close() };
 };
@@ -29,11 +29,19 @@ test('a device is allowed once by the user, with the same digits on both sides, 
   answer('look');
   await soon();
   assert.strictEqual((await d.say({ do: 'pair' })).state, 'allowed');
-  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false });
+  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false, mayChat: false, mayWrite: false });
   assert.strictEqual((await d.say({ do: 'picture', name: 'a.png' })).toString(), 'JPEG');
   assert.ok((await d.say({ do: 'picture', name: '../x' })).error);
   assert.deepStrictEqual([await d.say({ do: 'update' }), (await d.say({ do: 'update', at: 0 })).toString(), (await d.say({ do: 'update', at: 9 })).error], [{ version: '9.9.9' }, 'NRO', 'begin the update anew']);
   assert.deepStrictEqual(await d.say({ do: 'answer', id: '1', value: true }), { error: 'This device may only look' });
+  assert.ok((await d.say({ do: 'chat' })).error, 'the chat is another permission');
+  assert.ok((await d.say({ do: 'message', id: 'c', mid: '1', text: 'hi' })).error, 'so is writing');
+  devices[0].chat = true;
+  devices[0].write = true;
+  assert.deepStrictEqual((await d.say({ do: 'message', id: 'c', mid: '1', text: 'hi' })).got, { id: 'c', mid: '1', text: 'hi', device: 'Switchb' });
+  const chat = await d.say({ do: 'chat' });
+  assert.strictEqual(chat.entries[0].t, 'hi');
+  assert.deepStrictEqual(await d.say({ do: 'chat', rev: chat.rev }), { rev: chat.rev, same: true });
   // The same device in a new session is known; another is not.
   assert.strictEqual((await (await new Device(s.base, d.key).hello()).say({ do: 'monitor' })).phase, 'writing');
   assert.strictEqual((await (await new Device(s.base).hello()).say({ do: 'monitor' })).error, 'pair');
@@ -46,7 +54,7 @@ test('answers only from a device that may, and nothing can be sent twice, change
   const s = await start({ devices: () => [{ id: L.idOf(L.rawPublic(key)), name: 'Switch', answer: true }], answer: async (a) => { got.push(a); return { ok: true }; } });
   const d = await new Device(s.base, key).hello();
   assert.deepStrictEqual(await d.say({ do: 'answer', id: 'q1', value: true, shown: { title: 'x' } }), { ok: true });
-  assert.deepStrictEqual(got, [{ id: 'q1', value: true, shown: { title: 'x' }, device: 'Switch' }]);
+  assert.deepStrictEqual(got, [{ id: 'q1', value: true, shown: { title: 'x' }, device: 'Switch', risky: false }]);
   assert.strictEqual((await d.post('/v2/msg', d.lastPacket))[0], 400, 'the same packet again');
   const [, p] = d.packet({ do: 'answer', id: 'q2', value: true });
   p[20] ^= 1;
