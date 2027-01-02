@@ -9,10 +9,13 @@ const NOT_ONE = /^(?:cmd|powershell|pwsh|robocopy|xcopy|reg|where|findstr|taskki
 // "/S" and its relatives belong to installers; "-s" and "--quiet" to any program.
 const SILENT = /(?:^|\s)(?:\/s|\/silent|\/verysilent|\/quiet|\/q[nb]|\/passive)(?=\s|$)/i;
 // A name that says so: "Tool Setup 1.0", "devkitProUpdater-3.0.3", "nodesetup", "vs_buildtools".
-const named = (name) => String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some((w) => /^(?:setup|install|installer|updater|bootstrapper|buildtools|redist)$|(?:setup|installer)$/i.test(w));
+const named = (name) => String(name).replace(/([a-z0-9])([A-Z])/g, '$1 $2').split(/[^A-Za-z]+/).some((w) => /^(?:setup|install|installer|updater|bootstrapper|buildtools|redist)$|(?:setup|installer)$/i.test(w)) || /[a-z]-init$/i.test(String(name));
 // The program a part of a command starts, and its arguments: `start /wait "" "a b.exe" /S` too.
 function program(part) {
-  let t = part.trim().replace(/^call\s+/i, '');
+  let t = part.trim();
+  // What only leads to the program: call, cmd /c, if exist x, for … do.
+  for (let was = ''; was !== t;) { was = t; t = t.replace(/^(?:call\s+|@|\(+\s*|(?:\S*[\\/])?cmd(?:\.exe)?\s+(?:\/[dsqv]\S*\s+)*\/[ck]\s*|if\s+(?:\/i\s+)?(?:not\s+)?(?:exist\s+(?:"[^"]*"|\S+)|errorlevel\s+\d+|defined\s+\S+|\S+\s*==\s*\S+)\s+|for\s+.*?\sdo\s+)/i, '').replace(/^"(?="[^"]+")/, ''); }
+  t = t.replace(/^"([^"\s]+\.(?:exe|msi)\s[^"]*)"$/i, '$1'); // cmd /c "setup.exe /S"
   if (/^start\s/i.test(t)) t = t.replace(/^start\s+/i, '').replace(/^""\s*|^"[^"]*"\s+(?=["/\w%])/, '').replace(/^(?:\/\w+\s+)*/, '').replace(/^""\s*/, '').replace(/^(?:\/\w+\s+)*/, '');
   const m = /^(?:"([^"]+)"|(\S+))\s*([^]*)$/.exec(t);
   return m ? { file: m[1] || m[2], args: m[3] } : null;
@@ -30,8 +33,8 @@ function installerIn(command) {
     }
     if (/uninst/i.test(name) || /(?:^|\s)[/-]{1,2}uninstall\b/i.test(p.args) || NOT_ONE.test(name)) continue;
     if (/\.msi$/i.test(base)) return p.file;
-    // cmd.exe finds setup.exe for "setup" too; a script of that name is the project's own business.
-    if ((/\.exe$/i.test(base) && (named(name) || SILENT.test(p.args))) || (!/\./.test(base) && /^(?:setup|installer)$/i.test(base))) return p.file;
+    // cmd.exe finds setup.exe for "setup" too; bin/setup is a project's own script.
+    if ((/\.exe$/i.test(base) && (named(name) || SILENT.test(p.args))) || (!/[./]/.test(p.file) && /^(?:setup|installer)$/i.test(base))) return p.file;
   }
   return '';
 }

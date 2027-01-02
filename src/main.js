@@ -625,15 +625,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       }
       if (jobTail !== null) {
         jobTail = (jobTail + t).slice(-12_000);
-        // A server after all: Qwen is not kept waiting for its end.
-        if (!jobServer && CmdRun.SERVER_UP.test(t)) jobServer = setTimeout(() => {
-          const b = background.get(bgId);
-          if (!b || child.exitCode !== null) return;
-          b.job = false;
-          clearTimeout(jobLimit);
-          jobTail = null;
-          mainWindow?.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), server: true });
-        }, 5000);
+        if (CmdRun.SERVER_UP.test(t)) maybeServer();
       }
       if (done) return; // a program left in the background still shows in the terminal
       output += t;
@@ -680,6 +672,15 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       keep(code, pids, foreground);
     };
     const killAll = () => { if (!posix) return killTree(child); try { process.kill(-child.pid, 'SIGKILL'); } catch { killTree(child); } };
+    // It looks like a server: Qwen does not wait for its end. Should it end all the same (a test run
+    // that starts one prints the same words), that is told like the end of any other job.
+    const maybeServer = () => {
+      jobServer ||= setTimeout(() => {
+        if (!background.has(bgId) || child.exitCode !== null) return;
+        clearTimeout(jobLimit);
+        mainWindow?.webContents.send('cmd:done', { id: bgId, owner, command: String(rawCommand), server: true });
+      }, 5000);
+    };
     const jobEnded = (code) => {
       clearTimeout(jobLimit);
       clearTimeout(jobServer);
@@ -689,7 +690,6 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
     };
     const toJob = (slow) => {
       if (done || moving || bgId || child.exitCode !== null || child.signalCode !== null) return; // ended: the usual way goes on
-      if (CmdRun.SERVER_UP.test(output)) return toBackground(null, true);
       bgId = ++backgroundSeq;
       background.set(bgId, { id: bgId, owner, command, pids: [child.pid], pgid: child.pid, at: began, job: true });
       backgroundChanged();
@@ -698,6 +698,7 @@ async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet, job } = 
       clearInterval(watch);
       jobLimit = setTimeout(() => { jobTail += `\n[stopped by QWS: it ran for ${CmdRun.JOB_HOURS} hours]\n`; killAll(); }, CmdRun.JOB_HOURS * 3_600_000);
       finish(0, CmdRun.jobNote(id, slow, child.pid, process.platform));
+      if (CmdRun.SERVER_UP.test(output)) maybeServer();
     };
     const follows = CmdRun.followsOnly(command); // has no end of its own
     const early = job === 'now' && owner && !server && !follows ? setTimeout(() => toJob(false), CmdRun.JOB_START_MS) : null;

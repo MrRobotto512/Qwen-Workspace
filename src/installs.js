@@ -153,44 +153,60 @@ function createInstalls({ env = () => process.env, dir, platform = process.platf
   const OPEN = "$ErrorActionPreference='Stop'; $f=$env:QWS_INSTALLER; try { if ($f -like '*.msi') { $p=Start-Process msiexec.exe -ArgumentList '/i',('\"'+$f+'\"') -PassThru -Wait } else { $p=Start-Process -FilePath $f -WorkingDirectory (Split-Path -LiteralPath $f) -PassThru -Wait }; 'CODE '+$p.ExitCode } catch { 'ERR '+$_.Exception.Message }";
   const hash = (file) => new Promise((ok, no) => { const h = crypto.createHash('sha256'); fs.createReadStream(file).on('data', (d) => h.update(d)).on('error', no).on('end', () => ok(h.digest('hex'))); });
   const mine = (file) => { const rel = path.relative(dir, file); return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel); };
-  let ready = null; // the one file that may be opened next: what the card shows
+  const ready = new Map(); // the files that may be opened, each once: what the cards show
+  let swept = false;
+  const sweep = async () => { // downloads that an earlier run of QWS left
+    if (swept) return;
+    swept = true;
+    for (const d of await fs.promises.readdir(dir).catch(() => [])) if (d.startsWith('get-')) await fs.promises.rm(path.join(dir, d), { recursive: true, force: true }).catch(() => {});
+  };
   // Before the question: what exactly would be opened. { file, name, size, from } or { error } | { stopped }.
   async function prepare(target, cwd) {
     if (platform !== 'win32') return { error: 'Installers are opened on Windows only.' };
     if (stop) return { error: 'Another installer is open already.' };
     const ctl = new AbortController();
     stop = () => ctl.abort();
+    let got = null, kept = false;
     try {
-      const got = /^https?:/i.test(target) ? await download(target, ctl.signal) : { file: local(target, cwd), from: '' };
+      await sweep();
+      if (ctl.signal.aborted) return { stopped: true };
+      got = /^https?:/i.test(target) ? await download(target, ctl.signal) : { file: local(target, cwd), from: '' };
       if (!/\.(?:exe|msi)$/i.test(got.file)) return { error: 'An installer is an .exe or .msi file.' };
       if (/^[\\/]{2}/.test(got.file)) return { error: 'An installer on another computer is not opened. Copy it to this PC first.' };
       const st = await fs.promises.stat(got.file).catch(() => null);
       if (!st?.isFile()) return { error: `There is no file ${got.file}.` };
       if (ctl.signal.aborted) return { stopped: true };
-      ready = { file: got.file, name: path.basename(got.file), size: st.size, from: got.from, sha256: await hash(got.file) };
-      return { ...ready };
-    } catch (e) { return ctl.signal.aborted ? { stopped: true } : { error: e.message }; } finally { stop = null; }
+      const it = { file: got.file, name: path.basename(got.file), size: st.size, from: got.from, sha256: await hash(got.file) };
+      if (ctl.signal.aborted) return { stopped: true };
+      ready.set(it.file, it);
+      kept = true;
+      return { ...it };
+    } catch (e) { return ctl.signal.aborted ? { stopped: true } : { error: e.message }; } finally {
+      stop = null;
+      if (got && !kept) await drop(got.file);
+    }
   }
   // Not wanted, or used: a download does not stay.
   async function drop(file) {
-    if (ready?.file === file) ready = null;
-    if (mine(file)) await fs.promises.rm(path.dirname(file), { recursive: true, force: true }).catch(() => {});
+    ready.delete(file);
+    if (mine(file) && /^get-/.test(path.basename(path.dirname(file))) && path.dirname(path.dirname(file)) === path.resolve(dir)) await fs.promises.rm(path.dirname(file), { recursive: true, force: true }).catch(() => {});
   }
   // Opens what prepare() showed, unless it is another file by now. Waits until its window is closed,
   // and says what it left: { code, added } or { error } | { declined } | { open: true } (after half an hour) | { stopped }.
   async function open(file) {
-    const it = ready;
-    ready = null;
-    if (!it || it.file !== file) return { error: 'This installer was not shown to the user.' };
-    if (stop) return { error: 'Another installer is open already.' };
+    const it = ready.get(file);
+    if (!it) return { error: 'This installer was not shown to the user.' };
+    if (stop) { await drop(file); return { error: 'Another installer is open already.' }; }
+    ready.delete(file);
     let half = null;
     const stopped = new Promise((r) => { stop = () => r({ stopped: true }); });
     try {
       const go = async () => {
         const before = await look();
-        if (await hash(file).catch(() => '') !== it.sha256) return { error: 'The file changed after the user saw it, so it was not opened.' };
+        if (await hash(file).catch(() => '') !== it.sha256) { await drop(file); return { error: 'The file changed after the user saw it, so it was not opened.' }; }
         const r = await exec('powershell', ['-NoProfile', '-NonInteractive', '-Command', OPEN], { ms: 0, extra: { QWS_INSTALLER: file } });
         const err = /^ERR (.*)$/m.exec(r.out)?.[1]?.trim(), code = Number(/^CODE (-?\d+)/m.exec(r.out)?.[1]);
+        if (err) await drop(file);
         if (err) return /cancell?ed by the user/i.test(err) ? { declined: true } : { error: err };
         const added = await compare(before);
         await drop(file);

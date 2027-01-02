@@ -8,9 +8,9 @@ const I = require('../src/installs.js');
 const H = require('../src/renderer/installhelp.js');
 
 test('which commands run an installer', () => {
-  const yes = { '"%TEMP%\\devkitProUpdater.exe" /S': '%TEMP%\\devkitProUpdater.exe', 'cd x && setup.exe': 'setup.exe', 'start /wait "" "C:\\a b\\tool.exe" /VERYSILENT': 'C:\\a b\\tool.exe', 'start "" /wait installer.exe /S': 'installer.exe', 'msiexec /i "C:\\x y.msi" /qn': 'C:\\x y.msi', 'msiexec.exe /quiet /i a.msi': 'a.msi', 'a.msi': 'a.msi', '.\\vs_buildtools.exe --quiet --wait': '.\\vs_buildtools.exe', 'nodesetup.exe': 'nodesetup.exe', 'dist\\Setup64.exe': 'dist\\Setup64.exe', 'tool.exe /S': 'tool.exe' };
+  const yes = { '"%TEMP%\\devkitProUpdater.exe" /S': '%TEMP%\\devkitProUpdater.exe', 'cd x && setup.exe': 'setup.exe', 'start /wait "" "C:\\a b\\tool.exe" /VERYSILENT': 'C:\\a b\\tool.exe', 'start "" /wait installer.exe /S': 'installer.exe', 'msiexec /i "C:\\x y.msi" /qn': 'C:\\x y.msi', 'msiexec.exe /quiet /i a.msi': 'a.msi', 'a.msi': 'a.msi', '.\\vs_buildtools.exe --quiet --wait': '.\\vs_buildtools.exe', 'nodesetup.exe': 'nodesetup.exe', 'dist\\Setup64.exe': 'dist\\Setup64.exe', 'tool.exe /S': 'tool.exe', 'cmd.exe /c setup.exe /S': 'setup.exe', 'cmd /c "setup.exe /S"': 'setup.exe', 'if exist setup.exe setup.exe /S': 'setup.exe', 'if not exist "a b" "my setup.exe"': 'my setup.exe', 'for %i in (*.exe) do setup.exe': 'setup.exe', 'rustup-init.exe -y': 'rustup-init.exe', setup: 'setup' };
   for (const [c, f] of Object.entries(yes)) assert.strictEqual(I.installerIn(c), f, c);
-  for (const c of ['dir C:\\devkitPro /s', 'robocopy a b /S', 'xcopy.exe a b /S', 'cmd.exe /S /C dir', 'build\\game.exe --self-test x', 'npm install', 'winget install x --silent', '"C:\\x\\uninstall.exe" /S', 'msiexec /x a.msi', 'curl -L -o setup.exe https://x/setup.exe', 'echo setup', 'adb.exe -s emulator-5554 shell', 'mytool.exe --quiet x', 'ffmpeg.exe -q 3 a', 'pyinstaller.exe a.py', 'InstallUtil.exe a.dll', 'node setup.js', './setup.sh', '']) assert.strictEqual(I.installerIn(c), '', c);
+  for (const c of ['dir C:\\devkitPro /s', 'robocopy a b /S', 'xcopy.exe a b /S', 'cmd.exe /S /C dir', 'build\\game.exe --self-test x', 'npm install', 'winget install x --silent', '"C:\\x\\uninstall.exe" /S', 'msiexec /x a.msi', 'curl -L -o setup.exe https://x/setup.exe', 'echo setup', 'adb.exe -s emulator-5554 shell', 'mytool.exe --quiet x', 'ffmpeg.exe -q 3 a', 'pyinstaller.exe a.py', 'InstallUtil.exe a.dll', 'node setup.js', './setup.sh', 'bin/setup', './setup', 'if exist setup.exe echo yes', 'cmd /c dir', 'npm init', '']) assert.strictEqual(I.installerIn(c), '', c);
 });
 
 test('names: an id, a spelling, and what only begins alike', () => {
@@ -91,6 +91,13 @@ test('opening an installer: only what was shown; what came, a no, a wrong file, 
   assert.match((await i.open(file)).error, /changed after the user saw it/);
   assert.strictEqual(started(), before, 'a swapped file was started');
   assert.ok(fs.existsSync(file), "the user's own file stays");
+  // Two at a time: each card keeps its own file.
+  fs.writeFileSync(path.join(d, 'b.exe'), 'MZ b');
+  await i.prepare('setup.exe', d);
+  await i.prepare('b.exe', d);
+  assert.match(H.opened(await i.open(file)), /nothing new/);
+  state.open = () => 'CODE 0';
+  assert.ok(!(await i.open(path.join(d, 'b.exe'))).error, 'the second card is worth nothing');
   for (const [f, why] of [['notes.txt', /\.exe or \.msi/], ['gone.exe', /no file/], ['http://x.example/setup.exe', /https/]]) assert.match((await i.prepare(f, d)).error, why);
   const { i: hangs } = pc({ programs: [['A', '1']], path: '', fetcher: (_u, o) => new Promise((_r, no) => o.signal.addEventListener('abort', () => no(new Error('aborted')))) }, d);
   const p = hangs.prepare('https://x.example/setup.exe', d);
@@ -112,6 +119,21 @@ test('a download: only https, only an installer, its real name and host are show
   it = await i.prepare('https://x.example/a.exe', d);
   await i.drop(it.file);
   assert.ok(!fs.existsSync(it.file) && /not shown/.test((await i.open(it.file)).error), 'declined, and it can still be opened');
+  // None stays: after a no to Windows, after an error, and what an earlier run left.
+  const left = () => fs.readdirSync(got).filter((x) => x.startsWith('get-'));
+  for (const out of ['ERR The operation was canceled by the user.', 'ERR odd']) {
+    const k = pc({ programs: [['A', '1']], path: '', fetcher: answer(), open: () => out }, got).i;
+    await k.open((await k.prepare('https://x.example/a.exe', d)).file);
+    assert.deepStrictEqual(left(), [], out);
+  }
+  fs.mkdirSync(path.join(got, 'get-old'));
+  fs.writeFileSync(path.join(got, 'keep.exe'), 'MZ');
+  i = make(answer());
+  it = await i.prepare('https://x.example/a.exe', d);
+  assert.strictEqual(left().length, 1, 'what an earlier run left');
+  await i.drop(path.join(got, 'keep.exe'));
+  assert.strictEqual(left().length, 1, 'drop took more than its own');
+  await i.drop(it.file);
   assert.match((await make(answer()).prepare('https://x.example/page.html', d)).error, /not an \.exe or \.msi/);
   assert.match((await make(answer({}, 'http://x.example/a.exe')).prepare('https://x.example/a.exe', d)).error, /left https/);
   fs.rmSync(d, { recursive: true, force: true });
