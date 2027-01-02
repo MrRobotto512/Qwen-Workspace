@@ -97,7 +97,7 @@ function createHandler(deps, now = Date.now) {
     try {
       if (!isNear(req.socket.remoteAddress)) return send(403, { error: 'Only devices on this network' });
       if (req.method !== 'POST' || !/^\/v2\/(hello|msg)$/.test(req.url)) return send(404, { error: 'Not found. A device that shows this needs the newest QWS Monitor app.' });
-      const body = await readAll(req, 16 * 1024);
+      const body = await readAll(req, req.url === '/v2/msg' ? 256 * 1024 : 16 * 1024);
       if (req.url === '/v2/hello') {
         const r = link.hello(JSON.parse(body.toString('utf8')));
         return r ? send(200, r) : send(409, { error: 'begin anew' });

@@ -187,7 +187,10 @@ const PLACE = /\.\s*(filepath|filepath_raw|base_path|directory|cache_directory|b
 function asksWhy(script, root) {
   const { code, texts } = tokens(script);
   const statements = statementsOf(code);
-  const valuesOf = reader(texts, namesOf(code, statements));
+  const names = namesOf(code, statements);
+  const valuesOf = reader(texts, names);
+  // bmesh.ops only changes a mesh in memory. Not when something else goes by that name here.
+  const meshOps = !names.has('bmesh') && !/\bas\s+bmesh\b/.test(code);
   const home = norm(String(root || ''));
   const found = new Set();
   const climbs = (p) => /(?:^|[\\/])\.\.[ .]*(?:[\\/]|$)/.test(p);
@@ -226,6 +229,7 @@ function asksWhy(script, root) {
   for (const m of code.matchAll(/(?<!\w)ops\b(?:\s*\.\s*(\w+))?(?:\s*\.\s*(\w+))?(?:\s*\.\s*(\w+))?\s*(\()?/g)) {
     const [, group, op, more, call] = m;
     taken.push([m.index, m.index + m[0].length]);
+    if (meshOps && group && /(?<![\w.])bmesh\s*\.\s*$/.test(code.slice(Math.max(0, m.index - 20), m.index))) continue;
     const asked = /\bhasattr\s*\(\s*(?:bpy\s*\.\s*)?$/.test(code.slice(Math.max(0, m.index - 30), m.index));
     if (asked || /^(?:poll|get_rna_type|bl_rna|idname|idname_py)$/.test(more || '')) continue;
     if (!group && /^\s*(?:import|from)\b/.test(statements[at(m.index)].text)) continue;

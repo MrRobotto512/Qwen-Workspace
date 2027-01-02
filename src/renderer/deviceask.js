@@ -5,15 +5,20 @@
 // shown there in full stays on the PC; risky steps too, unless the user allows them for the device.
 
 (() => {
-const LONG = 900;
-const LINES = 14; // what surely fits on the device, a line being WIDE characters
-const WIDE = 90;
+const LONG = 20_000; // the device shows it page by page, and allows nothing before its end was on screen
 let n = 0;
 const newId = () => `${Date.now().toString(36)}-${++n}`;
 // Without half or control characters; marks that reorder or hide text are made visible.
 const plain = (s) => String(s ?? '').toWellFormed().replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\0-\x09\x0b-\x1f\x7f-\x9f\u00ad\u061c\u115f\u1160\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\uffa0\ufeff]/g, '□');
-const linesOf = (t) => t.split('\n').reduce((n, l) => n + Math.max(1, Math.ceil(l.length / WIDE)), 0);
-const pretty = (args) => { try { return JSON.stringify(JSON.parse(args || '{}'), null, 1); } catch { return String(args || ''); } };
+// A tool's arguments. Code in them is shown as code, line by line, indented so that none of it
+// looks like another argument.
+function pretty(args) {
+  let o;
+  try { o = JSON.parse(args || '{}'); } catch { return String(args || ''); }
+  if (!o || typeof o !== 'object' || Array.isArray(o) || !Object.values(o).some((v) => typeof v === 'string' && v.includes('\n'))) return JSON.stringify(o, null, 1);
+  const many = (v) => typeof v === 'string' && v.includes('\n');
+  return Object.entries(o).sort((a, b) => many(a[1]) - many(b[1])).map(([k, v]) => `${JSON.stringify(k)}: ${many(v) ? `\n${v.split('\n').map((l) => `  ${l}`).join('\n')}` : JSON.stringify(v)}`).join('\n');
+}
 
 // `p`: a pending question or approval card, as app.js keeps it. `diff`: unifiedDiff.
 function describe(p, kind, diff) {
@@ -26,7 +31,7 @@ function describe(p, kind, diff) {
   const title = plain(o.question || 'Allow this?');
   const risky = !!(o.dangerous || o.danger || o.psOffer || o.once);
   const unseen = o.kind === 'edit' && !/^@@/m.test(text); // "too large for a preview", "no changes" (line ends)
-const why = unseen ? 'This change can\'t be shown here. Decide on the PC.' : text.length > LONG || linesOf(text) > LINES || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
+  const why = unseen ? 'This change can\'t be shown here. Decide on the PC.' : text.length > LONG || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
   const warn = risky && !why ? 'Careful: this could delete, overwrite or start something, or QWS can\'t tell what it does.' : '';
   return { id: p.id, kind: 'approval', title: title.slice(0, 300).toWellFormed(), text: text.length > LONG ? `${text.slice(0, LONG).toWellFormed()}…` : text, ...(why ? { onPC: why } : {}), ...(warn ? { warn } : {}) };
 }
