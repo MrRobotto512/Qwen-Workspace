@@ -40,7 +40,7 @@ test('what does not fit is not handed out', async () => {
   const offer = (g, version = '0.83.0') => A.createStore({ dir: dir(), version, fetcher: g.fetcher }).offer();
   assert.match((await offer(github(), '0.84.0')).error, /no release of version 0\.84\.0/);
   assert.match((await offer(github({ digest: null }))).error, /no app for the Switch/);
-  assert.match((await offer(github({}, Buffer.concat([nro.subarray(0, -1), Buffer.from('x')])))).error, /checksum/);
+  assert.match((await offer(github({}, Buffer.concat([nro.subarray(0, -1), Buffer.from([nro.at(-1) ^ 1])])))).error, /checksum/);
   assert.match((await offer({ fetcher: async () => { throw new Error('offline'); } })).error, /download failed/);
 });
 
