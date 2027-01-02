@@ -61,7 +61,7 @@ try {
   readline.createInterface({ input: java.stdout }).on('line', (l) => { const i = l.indexOf(' '); open.get(l.slice(0, i))?.(l.slice(i + 1)); open.delete(l.slice(0, i)); });
   const ask = (what, ...args) => new Promise((r) => { const id = String(++calls); open.set(id, r); java.stdin.write(`${[id, what, ...args.map((a) => Buffer.from(String(a)).toString('base64'))].join(' ')}\n`); });
 
-  browser = await chromium.launch();
+  browser = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : {});
   const page = await browser.newPage({ viewport: { width: 393, height: 852 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true });
   const errors = [];
   page.on('pageerror', (e) => errors.push(String(e)));
