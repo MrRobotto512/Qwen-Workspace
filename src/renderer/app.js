@@ -1917,7 +1917,7 @@ function makeStepRow(c, container, call, rec) {
           const plain = shell ? `${describeCommand(opts.command)}?` : opts.question;
           const raw = el('div', { class: 'cmd', text: opts.command });
           bar.append(
-            el('div', { class: 'q' }, el('span', { text: opts.psOffer ? `${plain} QWS can't tell whether this script changes anything.` : opts.dangerous ? `${plain} This could delete or overwrite things.` : plain })),
+            el('div', { class: 'q' }, el('span', { text: opts.psOffer ? `${plain} QWS can't tell whether this script changes anything.` : opts.dangerous ? `${plain} ${opts.careful || 'This could delete or overwrite things.'}` : plain })),
             shell ? el('details', { class: 'cmd-details', open: !!opts.dangerous }, el('summary', { text: 'Command' }), raw) : raw,
             el('div', { class: 'btns' },
               el('button', { class: 'ghost danger-text', onclick: () => finish(false) }, 'Reject'),

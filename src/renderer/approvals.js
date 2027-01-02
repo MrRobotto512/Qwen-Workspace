@@ -33,6 +33,7 @@ function isCommandAllowed(cmd, allowed) {
 }
 
 
+const Installers = typeof module !== 'undefined' && module.exports ? require('./installhelp.js') : window.InstallHelp;
 const PsReader = typeof module !== 'undefined' && module.exports ? require('./psread.js') : window.PsRead;
 
 // ---- Read-only commands that run without an approval card ----
@@ -221,6 +222,7 @@ function commandNeedsApproval(mode, command, allowed, { platform, psRoot } = {})
     if (mode === 'auto' && psRoot && !PsReader.asksWhy(command, psRoot)) return false;
   }
   if (DANGEROUS_COMMAND.test(command)) return true;
+  if (Installers.installerIn(command)) return true; // in every mode, and never allowed once for all
   if (isReadOnlyCommand(command)) return false;
   if (mode === 'auto') return false;
   return mode === 'ask' || !isCommandAllowed(command, allowed);

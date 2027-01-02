@@ -158,6 +158,7 @@ try {
 
   robot.snap = { ...robot.snap, ask: { id: 'q1', kind: 'question', title: 'Qwen has 2 questions', questions: [{ text: 'Which color should the towers have?', options: ['Blue glass', 'Red brick'] }, { text: 'What is the city called?', options: [] }] } };
   await has('#sheet', /Red brick/);
+  ok(await page.evaluate(() => getComputedStyle(document.querySelector('#sheet .item > span')).whiteSpace) === 'normal', 'a long answer is cut off');
   await page.getByRole('button', { name: 'Red brick' }).tap();
   ok(await page.getByRole('button', { name: 'Send', exact: true }).last().isDisabled(), 'sent with one answer missing');
   await page.locator('#sheet input').nth(1).fill('Nemo');
@@ -192,6 +193,12 @@ try {
   ok(robot.got.find((m) => m.op === 'openproject').id === 't2', 'the other twin was opened');
   robot.projects = null;
   await has('#page', /City/);
+  robot.renew(); // two taps on the same while the phone comes back: one order
+  await wait(1100);
+  await page.evaluate(() => { const b = [...document.querySelectorAll('.item')].find((x) => /New chat/.test(x.textContent)); b.click(); b.click(); });
+  await until(() => robot.got.some((m) => m.op === 'newchat'), 'the new chat');
+  await wait(500);
+  ok(robot.got.filter((m) => m.op === 'newchat').length === 1, 'two taps, two orders');
   robot.renew();
   const then = robot.polls;
   await until(() => robot.polls > then + 1, 'a new line');

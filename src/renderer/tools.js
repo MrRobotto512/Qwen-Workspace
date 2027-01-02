@@ -153,12 +153,13 @@ const CORE_TOOLS = [
     type: 'function',
     function: {
       name: 'run_command',
-      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, cloning a big repo, an installer) pass timeout_seconds, up to 3600. A command killed by the timeout says so at the end of its output; rerun it with a larger timeout_seconds instead of assuming it failed. A server (npm run dev, python -m http.server) is fine to start: once it is up the command returns and the server keeps running in the background — start it once, not again. To check a web page, use test_app with the .html file instead: no server is needed.',
+      description: 'Run a shell command in the project root and return its output (non-interactive). Use it to build, test, install packages or run scripts, instead of for reading or searching files. The default timeout is 2 minutes — for anything long (compiling a project, pulling a Docker image, a big download) pass background: true: it goes on by itself, QWS tells you when it is finished, and you can do something else or end your turn meanwhile. Pass timeout_seconds (up to 3600) when you must wait for it. A command killed by the timeout says so at the end of its output; rerun it with background: true instead of assuming it failed. A server (npm run dev, python -m http.server) is fine to start: once it is up the command returns and the server keeps running in the background — start it once, not again. To check a web page, use test_app with the .html file instead: no server is needed.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'The command line to run.' },
-          timeout_seconds: { type: 'number', description: 'How long to let it run, 10–3600 (default 120). Use 1800+ for full builds.' }
+          timeout_seconds: { type: 'number', description: 'How long to let it run, 10–3600 (default 120). Use 1800+ for full builds.' },
+          background: { type: 'boolean', description: 'For long commands that end by themselves (docker pull, a full build): go on without waiting. You are told when it is finished.' }
         },
         required: ['command']
       }
@@ -207,12 +208,14 @@ const CORE_TOOLS = [
     type: 'function',
     function: {
       name: 'install_app',
-      description: 'Install an application or tool with the system package manager: winget on Windows, Homebrew on macOS. Use this when the user asks to install an app, or a task needs one. On Windows pass the winget package id when you know it (e.g. "Google.Chrome", "Kitware.CMake"), otherwise a name to search for; on macOS pass the Homebrew formula or cask name (e.g. "cmake", "visual-studio-code") and set cask true for GUI apps. If several packages match, the result lists them so you can retry exactly. Needs the user\'s approval. For Git on Windows, prefer install_git, which works even without winget.',
+      description: 'Install an application or tool with the system package manager: winget on Windows, Homebrew on macOS. Use this when the user asks to install an app, or a task needs one. It first looks whether the PC already has it. On Windows pass the winget package id when you know it (e.g. "Google.Chrome", "Kitware.CMake"), otherwise a name to search for; on macOS pass the Homebrew formula or cask name (e.g. "cmake", "visual-studio-code") and set cask true for GUI apps. If several packages match, the result lists them so you can retry exactly. Needs the user\'s approval. For Git on Windows, prefer install_git, which works even without winget.',
       parameters: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Exact package id: a winget id on Windows, a Homebrew formula/cask name on macOS.' },
           name: { type: 'string', description: 'App name to search for when you do not know the id.' },
+          installer: { type: 'string', description: 'Windows only, when winget does not have it: the https address (or path) of its .exe or .msi installer. QWS opens it on the PC, the user clicks through it, and you learn what was installed. Give name too.' },
+          again: { type: 'boolean', description: 'Install although QWS said the PC already has it.' },
           cask: { type: 'boolean', description: 'macOS only: true for GUI applications (brew install --cask).' }
         },
         required: []
@@ -540,7 +543,7 @@ function describeCall(name, args) {
     case 'load_skill':
       return { target: `${args.name || ''}${args.file ? ` · ${args.file}` : ''}` };
     case 'install_app':
-      return { target: args.id || args.name || 'app' };
+      return { target: args.id || args.name || args.installer || 'app' };
     case 'run_program': {
       const lines = String(args.code || '').split('\n').length;
       return { target: `${lines} line${lines === 1 ? '' : 's'}`, title: String(args.code || '').slice(0, 400) };

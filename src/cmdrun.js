@@ -92,7 +92,18 @@ function backgroundNote({ pids = [], foreground = false, platform = process.plat
   return `\n[${how}${ids}. It keeps running until the user stops it (Terminal → Stop) or the project folder changes — do not start it again. Stop it yourself with: ${stop}. To check a web page you do not need a server: test_app opens an .html file directly.]\n`;
 }
 
+// A long command that goes on by itself (v0.88): Qwen is told when it is finished.
+const JOB_START_MS = 4000; // one that ends sooner answers at once
+const JOB_HOURS = 3;
+const JOB_ALIVE_MS = 60_000; // at the time limit, one that printed within the last minute is at work
+// Commands that only follow something and never end: not moved, they stop at the time limit as ever.
+const FOLLOWS = /\b(?:logs|tail|journalctl)\b[^|&;\n]*\s(?:-f|-F|--follow)\b|\blogcat\b(?![^|&;\n]*\s-d\b)|\bping\b[^|&;\n]*\s-t\b|(?:^|[&|;]\s*)watch\s|\b(?:Get-Content|gc)\b[^|&;\n]*\s-Wait\b|\bnvidia-smi\b[^|&;\n]*\s(?:-l|--loop)\b|\s--watch(?:=true)?(?=\s|$|["'])/i;
+const followsOnly = (command) => FOLLOWS.test(String(command || ''));
+function jobNote(id, slow, pid, platform = process.platform) {
+  return `\n[${slow ? 'This takes longer than the time limit, and it is still at work, so QWS moved it' : 'Running'} ${slow ? 'to' : 'in'} the background as job ${id}. QWS tells you by itself when it is finished, with its exit code and its last output. Do not start it again, wait for it or ask for its state. Go on with something that does not need its result; when there is nothing, end your turn with a short note: you are called again when it is finished. Only if it can never end by itself, stop it: ${platform === 'win32' ? `taskkill /PID ${pid} /T /F` : `kill -- -${pid}`}]`;
+}
+
 // Windows: the process ids in `Get-CimInstance Win32_Process` output, one per line.
 const parsePids = (text) => [...new Set(String(text || '').split(/\r?\n/).map((l) => l.trim()).filter((l) => /^\d+$/.test(l)).map(Number))];
 
-module.exports = { gitPathParts, rewriteWindowsWait, isServerCommand, foregroundServer, SERVER_SETTLE_MS, SERVER_UP_MS, SERVER_UP, EXIT_GRACE_MS, describe, backgroundNote, parsePids };
+module.exports = { gitPathParts, rewriteWindowsWait, isServerCommand, foregroundServer, SERVER_SETTLE_MS, SERVER_UP_MS, SERVER_UP, EXIT_GRACE_MS, describe, backgroundNote, parsePids, jobNote, followsOnly, JOB_START_MS, JOB_ALIVE_MS, JOB_HOURS };

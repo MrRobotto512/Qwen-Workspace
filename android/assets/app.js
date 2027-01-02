@@ -109,7 +109,14 @@ async function lineTo(pc) {
   return pc && pc === pcs[0] && status === 'live' && line?.pc === pc ? line : null;
 }
 // Something the user decided, for the PC that was on screen then. Once: never again by itself.
+const sent = new Set(); // what is on its way: a second tap on the same adds nothing
 async function order(msg, pc) {
+  const same = JSON.stringify(msg);
+  if (sent.has(same)) return null;
+  sent.add(same);
+  try { return await send(msg, pc); } finally { sent.delete(same); }
+}
+async function send(msg, pc) {
   const slow = setTimeout(() => toast('Sending…'), 800), l = await lineTo(pc), r = l && (await sayOn(l, msg));
   clearTimeout(slow);
   if ($('toast').textContent === 'Sending…') $('toast').hidden = true;

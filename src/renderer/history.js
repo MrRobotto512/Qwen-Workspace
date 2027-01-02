@@ -133,6 +133,10 @@ async function openConv(id) {
       // A task that was running when the app closed can't still be running.
       status: ['running', 'waiting'].includes(data.status) ? 'stopped' : data.status
     });
+    if (c.display.at(-1)?.waits) { // what it waited for ended with QWS
+      c.display.push({ t: 'notice', text: 'QWS was closed meanwhile, which ended the background command. Send "go on" to continue.' });
+      c.history.push({ role: 'user', content: '<system-reminder>\nThis is from QWS: it was closed while the background command ran, so that command was stopped and its result is not known.\n</system-reminder>' });
+    }
     renderTranscript(c);
     state.convs.set(id, c);
   }
@@ -246,6 +250,7 @@ async function deleteConv(id) {
   if (c?.busy) return alert('Stop this task before deleting it.');
   const meta = c || state.convList.find((x) => x.id === id);
   if (!confirm(`Delete "${meta?.title || 'this conversation'}"? Files it changed stay as they are.`)) return;
+  await api.stopBackgroundOf(id); // what it left running
   await api.convDelete(id);
   state.convs.delete(id);
   state.convList = state.convList.filter((x) => x.id !== id);
