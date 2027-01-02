@@ -2056,6 +2056,45 @@ function monitorKey() {
   }
   return linkKey;
 }
+// This PC's screen on a phone (screenshare.js).
+let screenStore = null;
+let screenSign = null;
+function showScreenSign(name) {
+  screenSign?.destroy();
+  screenSign = null;
+  if (!name) return;
+  const { workArea } = require('electron').screen.getPrimaryDisplay();
+  const width = 430;
+  const w = screenSign = new BrowserWindow({ width, height: 44, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y, frame: false, resizable: false, movable: true, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, backgroundColor: '#3a2a00', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  w.setAlwaysOnTop(true, 'screen-saver');
+  w.webContents.on('will-navigate', (e) => { e.preventDefault(); stopScreen(); });
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const safe = String(name).replace(/[^\p{L}\p{N} ._()-]/gu, '').slice(0, 50);
+  w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<body style="margin:0;height:44px;display:flex;align-items:center;gap:12px;padding:0 14px;box-sizing:border-box;background:#3a2a00;color:#ffd778;font:600 14px system-ui;-webkit-app-region:drag;user-select:none;border:1px solid #e2b23e"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">\u25cf ${safe} sees and controls this screen</span><a href="https://stop.invalid/" style="-webkit-app-region:no-drag;color:#201800;background:#e2b23e;padding:5px 14px;border-radius:12px;text-decoration:none">Stop</a>`)}`);
+  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
+}
+// Stop on the sign: no device sees the screen until it is ticked again in Settings.
+function stopScreen() {
+  setShareDevices((l) => l.map((d) => ({ ...d, screen: false })));
+  screenStore?.stop();
+  mainWindow?.webContents.send('monitor:shareChanged');
+}
+function theScreen() {
+  return (screenStore ||= require('./screenshare').createScreen({
+    displays: () => {
+      const E = require('electron').screen, main = E.getPrimaryDisplay().id;
+      return E.getAllDisplays().map((d, i) => ({ id: String(d.id), label: d.label || `Screen ${i + 1}`, main: d.id === main, rect: process.platform === 'win32' ? E.dipToScreenRect(null, d.bounds) : { x: Math.round(d.bounds.x * d.scaleFactor), y: Math.round(d.bounds.y * d.scaleFactor), width: Math.round(d.size.width * d.scaleFactor), height: Math.round(d.size.height * d.scaleFactor) } }));
+    },
+    capture: async (width, height) => {
+      const all = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width, height } }), shown = require('electron').screen.getAllDisplays();
+      return new Map(all.map((x, i) => [x.display_id || String(shown[i]?.id || ''), x.thumbnail]));
+    },
+    start: () => ((process.env.QWS_TEST_PLATFORM || process.platform) === 'win32' ? spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', require('./screenshare').HELPER], { windowsHide: true, env: commandEnv() }) : null),
+    sign: showScreenSign,
+    log: (t) => log('main', t)
+  }));
+}
+app.on('will-quit', () => screenStore?.stop());
 const shareDevices = () => (loadSettings().monitorShare?.devices || []).filter((d) => d.v === 2); // the first app (v0.82) had no keys: allowed anew
 function setShareDevices(change) {
   const s = loadSettings();
@@ -2067,13 +2106,14 @@ const shareDeps = {
   name: () => os.hostname(),
   privateKey: monitorKey,
   devices: shareDevices,
-  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, control: !!answer, at: Date.now() }]),
+  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, control: !!answer, screen: false, at: Date.now() }]), // the screen is never part of "everything"
   ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
   answer: (a) => askRenderer('deviceAnswer', a, 8000),
   get update() { return (switchApp ||= require('./switchapp').createStore({ dir: path.join(app.getPath('userData'), 'switch-app'), version: app.getVersion(), api: process.env.QWS_GITHUB_API || undefined })); },
   snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
   message: (m) => askRenderer('deviceMessage', m, 8000),
   control: (m) => askRenderer('deviceControl', m, 30_000),
+  screen: (m, name) => theScreen().act(m, name),
   addresses: () => monitorShare.ownAddresses(os.networkInterfaces()),
   // The chat on screen, always without secrets, whatever the setting for models says.
   chat: async () => {
@@ -2096,9 +2136,9 @@ const shareDeps = {
     return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(82);
   }
 };
-ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky, control: !!d.control })) }));
-ipcMain.handle('monitor:shareForget', (_e, id) => setShareDevices((l) => l.filter((d) => d.id !== id)));
-ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky', 'control'].includes(what)) setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) }))); });
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky, control: !!d.control, screen: !!d.screen })) }));
+ipcMain.handle('monitor:shareForget', (_e, id) => { screenStore?.stop(); return setShareDevices((l) => l.filter((d) => d.id !== id)); });
+ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky', 'control', 'screen'].includes(what)) { if (what === 'screen' && !on) screenStore?.stop(); setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) })));  } });
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

@@ -104,6 +104,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:powershell
       - run: xvfb-run -a npm run test:e2e:guards
       - run: xvfb-run -a npm run test:e2e:install
+      - run: xvfb-run -a npm run test:e2e:screen
       - run: xvfb-run -a npm run test:e2e:background
       - run: xvfb-run -a npm run test:e2e:monitor
       - run: xvfb-run -a npm run test:e2e:circles

@@ -91,7 +91,7 @@ async function follow() {
 let chat = null, rev = '', menu = null, tab = 'monitor';
 const pictures = new Map();
 let shownPic = '';
-function fresh() { chat = null; rev = ''; menu = null; pictures.clear(); shownPic = ''; closeAsk(); hiddenAsk = ''; }
+function fresh() { closeScreen(); chat = null; rev = ''; menu = null; pictures.clear(); shownPic = ''; closeAsk(); hiddenAsk = ''; }
 async function more(l) {
   if (tab === 'chat' && data.mayChat) {
     const r = await sayOn(l, { do: 'chat', rev });
@@ -188,12 +188,16 @@ const PAGES = {
     };
     return [el('h2', { text: `Chats${menu.project ? ` in ${menu.project}` : ''}` }), el('button', { class: 'item plain', text: '+ New chat', onclick: () => order({ do: 'control', op: 'newchat' }, on) }), ...menu.chats.map((c) => item(c, c.busy ? 'working' : c.when, 'openchat')),
       el('h2', { text: 'Projects' }), el('button', { class: 'item plain', text: '+ New project', onclick: () => newProject(on) }), ...(menu.projects || []).map((p) => item(p, p.in, 'openproject'))];
+  },
+  screen(d) {
+    if (!d.mayScreen) return [may('screen')];
+    return [el('div', { class: 'center' }, el('b', { text: `The screen of ${pcs[0].name}` }), 'See it, tap to click, and type. A sign is shown on the PC meanwhile.'), el('button', { class: 'btn go', text: 'Open the screen', onclick: () => openScreen(pcs[0]) })];
   }
 };
-const may = (what) => el('div', { class: 'center' }, el('b', { text: 'Not allowed for this phone' }), `On the PC: QWS → Settings → Remote sessions → tick “${what}” for this phone.${what === 'steers' ? ' This needs QWS 0.85 or newer there.' : ''}`);
+const may = (what) => el('div', { class: 'center' }, el('b', { text: 'Not allowed for this phone' }), `On the PC: QWS → Settings → Remote sessions → tick “${what}” for this phone.${what === 'steers' ? ' This needs QWS 0.85 or newer there.' : what === 'screen' ? ' This needs QWS 0.89 or newer there. Whoever holds the phone can then do what you can do at the PC.' : ''}`);
 // Drawn, not letters: a phone's font may not have them.
 const icon = (...d) => svg('icon', 24, 24, d.map((p) => ['path', { d: p, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.9, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }]));
-const TABS = [['monitor', ['M3 13h4l3-8 4 14 3-6h4'], 'Monitor'], ['progress', ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4'], 'Progress'], ['chat', ['M4 5h16v11H10l-5 4v-4H4z'], 'Chat'], ['projects', ['M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z'], 'Projects']];
+const TABS = [['monitor', ['M3 13h4l3-8 4 14 3-6h4'], 'Monitor'], ['progress', ['M4 5h16v14H4z', 'M4 16l5-5 4 4 3-3 4 4'], 'Progress'], ['chat', ['M4 5h16v11H10l-5 4v-4H4z'], 'Chat'], ['projects', ['M3 7a2 2 0 012-2h4l2 3h8a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2z'], 'Projects'], ['screen', ['M3 5h18v11H3z', 'M9 20h6', 'M12 16v4'], 'Screen']];
 
 let before = '', drawnTab = '';
 function draw() {
@@ -341,6 +345,172 @@ async function pair(f, mine, stop) {
   }
 }
 
+// ---------- the PC's screen ----------
+// Two lines of their own to the same PC, so that a tap never waits for a picture. What is seen is
+// moved and zoomed at once; the sharp picture of that part comes after it. A tap goes to the
+// screen it was made on, and only while that very PC is shown.
+const glass = $('glass');
+let view = null; // { pc, id, screens, z, ox, oy, pic: {…}, run }
+const KEYS = [['Enter', 'enter'], ['Esc', 'esc'], ['Tab', 'tab'], ['Delete back', 'back'], ['Del', 'del'], ['Left', 'left'], ['Up', 'up'], ['Down', 'down'], ['Right', 'right'], ['Windows', 'win'], ['Copy', 'c', 'ctrl'], ['Paste', 'v', 'ctrl'], ['Undo', 'z', 'ctrl'], ['All', 'a', 'ctrl'], ['Save', 's', 'ctrl'], ['Next window', 'tab', 'alt'], ['Close window', 'f4', 'alt'], ['Page up', 'pageup'], ['Page down', 'pagedown'], ['F5', 'f5']];
+function closeScreen() {
+  if (!view) return;
+  view.run = false;
+  view = null;
+  $('screen').hidden = true;
+  for (const i of ['whole', 'part']) { $(i).removeAttribute('src'); $(i).hidden = true; }
+}
+async function openScreen(pc) {
+  const l = await lineTo(pc);
+  if (!l) return toast('The PC is not there.');
+  const r = await sayOn(l, { do: 'screen', op: 'list' });
+  if (pc !== pcs[0] || !Array.isArray(r.screens) || !r.screens.length) return toast(r.error || 'No screen was found.');
+  const v = view = { pc, screens: r.screens, id: (r.screens.find((x) => x.main) || r.screens[0]).id, z: 1, ox: 0, oy: 0, run: true, eyes: null, hands: null, queue: [], sending: false };
+  $('screen').hidden = false;
+  $('keys').hidden = $('typing').hidden = true;
+  $('keys').replaceChildren(...KEYS.map(([t, k, mod]) => el('button', { text: t, onclick: () => send2({ t: 'key', k, mods: mod ? [mod] : [] }) })));
+  tools();
+  fit();
+  toast('Tap: click. Hold: right click. Hold and move: drag. Two fingers: scroll or zoom.');
+  for (let first = true; v.run; first = false) {
+    if (hidden) { await wait(400); continue; }
+    const t0 = Date.now(), ok = await look2(v, first);
+    if (v.run) await wait(Math.max(ok ? 60 : 900, 280 - (Date.now() - t0)));
+  }
+}
+const shown = (v) => v.screens.find((x) => x.id === v.id);
+function fit() { const v = view, s = shown(v), w = glass.clientWidth, h = glass.clientHeight; v.min = Math.min(w / s.w, h / s.h); v.z = v.min; v.ox = (w - s.w * v.z) / 2; v.oy = (h - s.h * v.z) / 2; $('whole').hidden = $('part').hidden = true; v.again = true; $('veil').textContent = 'Loading the screen…'; }
+function keep() { // never lost outside
+  const v = view, s = shown(v), W = glass.clientWidth, H = glass.clientHeight, w = s.w * v.z, h = s.h * v.z;
+  v.ox = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, v.ox));
+  v.oy = h <= H ? (H - h) / 2 : Math.min(0, Math.max(H - h, v.oy));
+  place();
+}
+function place() {
+  const v = view, s = shown(v);
+  for (const i of ['whole', 'part']) { const e = $(i), r = e.at; if (r) { e.style.width = `${r.w * s.w * v.z}px`; e.style.height = `${r.h * s.h * v.z}px`; e.style.transform = `translate(${v.ox + r.x * s.w * v.z}px, ${v.oy + r.y * s.h * v.z}px)`; } }
+}
+function seen(v) { // the part of the screen that is on the glass
+  const s = shown(v), W = s.w * v.z, H = s.h * v.z, x = Math.max(0, -v.ox / W), y = Math.max(0, -v.oy / H);
+  return { x, y, w: Math.min(1 - x, glass.clientWidth / W), h: Math.min(1 - y, glass.clientHeight / H) };
+}
+// A line for the screen: { s } of this very PC, or null. It is made anew when it broke.
+async function side(v, which) {
+  if (!v[which]) { const l = line?.pc === v.pc ? line : null; v[which] = l && (await reach(v.pc, l.ip, l.port)); }
+  return v.run && v === view ? v[which] : null;
+}
+async function look2(v, first) {
+  const l = await side(v, 'eyes');
+  if (!l) { if (v.run) $('veil').textContent = 'Connecting…'; return false; }
+  const r = seen(v), all = r.w > 0.98 && r.h > 0.98, id = v.id, again = v.again || first, px = Math.round(Math.min(1920, glass.clientWidth * Math.min(2, window.devicePixelRatio || 1) * 1.1));
+  v.again = false;
+  const a = await sayOn(l, { do: 'screen', op: 'shot', id, ...(all ? { x: 0, y: 0, w: 1, h: 1 } : r), px, fresh: again });
+  if (!v.run || v !== view) return false;
+  if (a.lost) { v.eyes = null; v.again = true; $('veil').textContent = 'Connecting…'; return false; }
+  if (a.error) {
+    v.again = true;
+    if (/may not/.test(a.error)) { closeScreen(); toast('The screen was stopped on the PC.'); return false; }
+    $('veil').textContent = a.error; $('whole').hidden = $('part').hidden = true;
+    return false;
+  }
+  if (!a.picture || id !== v.id) return true;
+  const e = $(all ? 'whole' : 'part');
+  await new Promise((ok) => { const i = new Image(); i.onload = i.onerror = ok; i.src = `data:image/jpeg;base64,${a.picture}`; e.next = i.src; }); // no flicker
+  if (!v.run || v !== view || id !== v.id) return false;
+  e.src = e.next; e.at = all ? { x: 0, y: 0, w: 1, h: 1 } : r; e.hidden = false;
+  if (all) $('part').hidden = true;
+  $('veil').textContent = '';
+  place();
+  return true;
+}
+// What the fingers did, in order, a few at a time. Never sent twice: a click that may have got through is not made again.
+async function send2(...events) {
+  const v = view;
+  if (!v) return;
+  const moving = events.length === 1 && events[0].t === 'move' && v.queue.at(-1)?.t === 'move'; // only the newest place counts
+  if (moving) v.queue.pop();
+  v.queue.push(...events.map((e) => ({ ...e, id: v.id })));
+  if (v.sending) return;
+  v.sending = true;
+  while (v.run && v.queue.length) {
+    const id = v.queue[0].id, n2 = v.queue.findIndex((e) => e.id !== id), some = v.queue.splice(0, Math.min(40, n2 < 0 ? 40 : n2)), l = await side(v, 'hands');
+    const r = l ? await sayOn(l, { do: 'screen', op: 'input', id, events: some.map(({ id: _, ...e }) => e) }) : { lost: 1 };
+    if (!v.run) return;
+    if (r.lost) { v.hands = null; v.queue = []; toast('It did not get through. Look what the screen shows.'); } else if (r.error || r.note) { toast(r.error || r.note); if (r.error) v.queue = []; }
+  }
+  v.sending = false;
+}
+function tools() {
+  const v = view, b = (text, on, onclick) => el('button', { text, class: on ? 'on' : '', onclick });
+  $('tools').replaceChildren(
+    b('Keys', !$('keys').hidden, () => { $('keys').hidden = !$('keys').hidden; tools(); keep(); }),
+    b('Type', !$('typing').hidden, () => { $('typing').hidden = !$('typing').hidden; tools(); keep(); if (!$('typing').hidden) $('typed').focus(); }),
+    b('Fit', false, fit),
+    ...(v.screens.length > 1 ? v.screens.map((s, i) => b(`Screen ${i + 1}`, s.id === v.id, () => { v.id = s.id; fit(); tools(); })) : []),
+    el('button', { text: 'Close', class: 'end', onclick: closeScreen }));
+}
+$('typing').onsubmit = (e) => { e.preventDefault(); const t = $('typed').value; if (t) send2({ t: 'text', s: t }); else send2({ t: 'key', k: 'enter', mods: [] }); $('typed').value = ''; };
+{ // the fingers
+  let g = null, tapAt = null, holding = null;
+  const spot = (t) => { const r = glass.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; };
+  const on = (p) => { const v = view, s = shown(v), x = (p.x - v.ox) / (s.w * v.z), y = (p.y - v.oy) / (s.h * v.z); return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null; };
+  const ring = (p, cls) => { const r = $('ring'); r.className = ''; r.style.left = `${p.x}px`; r.style.top = `${p.y}px`; void r.offsetWidth; r.className = cls; };
+  const two = (t) => { const a = spot(t[0]), b = spot(t[1]); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
+  glass.ontouchstart = (e) => {
+    e.preventDefault();
+    if (!view) return;
+    clearTimeout(holding);
+    if (e.touches.length === 1) {
+      const p = spot(e.touches[0]);
+      g = { kind: 'tap', from: p, p, ox: view.ox, oy: view.oy };
+      holding = setTimeout(() => { if (g?.kind === 'tap') { g.kind = 'hold'; ring(g.from, 'hold'); } }, 480);
+    } else if (g?.kind === 'drag') return; else { const c = two(e.touches); g = { kind: 'two', c, from: c, z: view.z, at: on(c) }; $('ring').className = ''; }
+  };
+  glass.ontouchmove = (e) => {
+    e.preventDefault();
+    const v = view;
+    if (!g || !v) return;
+    if (e.touches.length === 1 && g.kind !== 'two') {
+      const p = spot(e.touches[0]), far = Math.hypot(p.x - g.from.x, p.y - g.from.y) > 11;
+      g.p = p;
+      if (g.kind === 'tap' && far) { clearTimeout(holding); g.kind = 'pan'; }
+      if (g.kind === 'hold' && far) { const a = on(g.from); if (!a) { g = null; return; } g.kind = 'drag'; send2({ t: 'down', b: 'l', ...a }); }
+      if (g.kind === 'drag') { const a = on(p); if (a) send2({ t: 'move', ...a }); ring(p, 'hold'); }
+      if (g.kind === 'pan') { v.ox = g.ox + p.x - g.from.x; v.oy = g.oy + p.y - g.from.y; keep(); }
+    } else if (e.touches.length === 2 && g.kind !== 'drag') {
+      const c = two(e.touches);
+      if (g.kind === 'two') { if (Math.abs(c.d / g.from.d - 1) > 0.12) g.kind = 'zoom'; else if (Math.hypot(c.x - g.from.x, c.y - g.from.y) > 14) g.kind = 'wheel'; }
+      if (g.kind === 'zoom') {
+        const z = Math.min(Math.max(v.min * 8, 2), Math.max(v.min, v.z * (c.d / g.c.d)));
+        v.ox = c.x - (g.c.x - v.ox) * (z / v.z); v.oy = c.y - (g.c.y - v.oy) * (z / v.z); v.z = z;
+        keep();
+      }
+      if (g.kind === 'wheel' && g.at) { const dy = Math.round((c.y - g.c.y) * 4), dx = Math.round((g.c.x - c.x) * 4); if (Math.abs(dy) + Math.abs(dx) < 30) return; send2({ t: 'wheel', ...g.at, dy, dx: Math.abs(dx) > Math.abs(dy) * 2 ? dx : 0 }); }
+      g.c = c;
+    }
+  };
+  const end = (e, cancelled) => {
+    e.preventDefault();
+    clearTimeout(holding);
+    const was = g;
+    if (e.touches.length) { if (was && was.kind !== 'drag') g = { kind: 'over' }; return; }
+    g = null;
+    if (!was || !view) return;
+    if (was.kind === 'drag') { $('ring').className = ''; send2({ t: 'up', b: 'l', ...(on(was.p) || {}) }); return; }
+    if (cancelled) { $('ring').className = ''; return; }
+    if (was.kind !== 'tap' && was.kind !== 'hold') return;
+    let p = was.from;
+    if (was.kind === 'tap' && tapAt && Date.now() - tapAt.t < 450 && Math.hypot(p.x - tapAt.p.x, p.y - tapAt.p.y) < 28) p = tapAt.p; // the second of a double click is where the first was
+    tapAt = { p, t: Date.now() };
+    const a = on(p);
+    if (!a) return;
+    ring(p, 'on');
+    send2({ t: 'click', b: was.kind === 'hold' ? 'r' : 'l', ...a });
+  };
+  glass.ontouchend = (e) => end(e, false);
+  glass.ontouchcancel = (e) => end(e, true);
+  window.addEventListener('resize', () => { if (view) { const near = view.z <= view.min * 1.02; const s = shown(view); view.min = Math.min(glass.clientWidth / s.w, glass.clientHeight / s.h); if (near || view.z < view.min) fit(); else keep(); } });
+}
+
 // ---------- writing ----------
 const draft = $('draft');
 let mid = '';
@@ -365,7 +535,7 @@ $('banner').onclick = () => { hiddenAsk = ''; draw(); };
 window.App = {
   done,
   away(v) { hidden = v; if (!v) kick(); },
-  back() { if (onBack) { onBack(); return true; } if (tab !== 'monitor') { tab = 'monitor'; draw(); kick(); return true; } return false; }
+  back() { if (onBack) { onBack(); return true; } if (view) { closeScreen(); return true; } if (tab !== 'monitor') { tab = 'monitor'; draw(); kick(); return true; } return false; }
 };
 $('send').replaceChildren(icon('M4 12h15', 'M13 5l7 7-7 7'));
 $('pc').lastElementChild.replaceWith(icon('M7 10l5 5 5-5'));

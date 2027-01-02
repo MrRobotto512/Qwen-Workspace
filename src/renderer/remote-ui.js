@@ -119,6 +119,7 @@ function askPairMonitor({ name, pin }) {
     setTimeout(() => { t.close(); resolve(false); }, 110_000);
   });
 }
+api.onMonitorShareChanged?.(() => renderShareDevices());
 // The devices that may see the monitor, in Settings.
 async function renderShareDevices() {
   const box = $('#s-share-devices');
@@ -129,13 +130,13 @@ async function renderShareDevices() {
     ...(st.problem ? [el('div', { class: 'hint danger-text', text: st.problem })] : []),
     ...st.devices.map((d) => {
       const box2 = (what, on, label, title) => { const b = el('input', { type: 'checkbox', checked: on, onchange: async () => { await api.monitorShareMay(d.id, what, b.checked); renderShareDevices(); } }); return el('label', { class: 'check', title }, b, label); };
-      return el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.chat ? ', the chat' : ''}${d.answer ? ', answer' : ''}${d.write ? ', write to Qwen' : ''}${d.control ? ', steer' : ''}${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
+      return el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.chat ? ', the chat' : ''}${d.answer ? ', answer' : ''}${d.write ? ', write to Qwen' : ''}${d.control ? ', steer' : ''}${d.screen ? ', use the screen' : ''}${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
         box2('chat', d.chat, ' chat', 'It shows the chat on screen here, without secrets and thinking'),
         box2('answer', d.answer, ' answers', 'It can answer Qwen\'s questions and approve steps that are not risky'),
         d.answer ? box2('risky', d.risky, ' risky steps', 'It can also approve steps that could delete, overwrite or start something, after a warning and a second press') : null,
         box2('write', d.write, ' writes', 'It can send messages to Qwen in the chat on screen here. Qwen then does what it may do on this PC.'),
         box2('control', d.control, ' steers', 'It can stop Qwen, change chats, and open and make projects. Making a repository on GitHub still asks with a card.'),
-        el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')));
+        box2('screen', d.screen, ' screen', 'It sees everything on this PC\'s screen and uses its mouse and keyboard: whoever holds it can do what you can do here, also allow every step of Qwen. A sign with Stop is shown here meanwhile.'),        el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')));
     }));
 }
 
