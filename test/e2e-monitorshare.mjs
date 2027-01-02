@@ -46,7 +46,7 @@ const script = [
   ['write_file', { path: 'city.html', content: '<body style="margin:0;background:teal;color:white"><h1>A teal city</h1><p>Enough text that the page is not taken for an empty one.</p></body>' }],
   ['test_app', { command: 'city.html' }],
   ['ask_user', { questions: [{ question: 'Which color should the towers have?', options: ['Blue glass', 'Red brick'] }, { question: 'What is the city called?', options: [] }] }],
-  ['run_command', { command: `${Array.from({ length: 600 }, (_, i) => `echo step ${i}`).join(' && ')} && echo built > done.txt` }],
+  ['run_command', { command: `${Array.from({ length: 400 }, (_, i) => `echo step ${i}`).join(' && ')} && echo built > done.txt` }],
   ['run_command', { command: 'rm -rf old' }],
   ['run_command', { command: 'rm -rf older' }]
 ];
@@ -193,7 +193,10 @@ try {
     await keys('dda');
     await new Promise((r) => setTimeout(r, 900));
     if (fs.existsSync(path.join(ws, 'done.txt')) || !(await win.evaluate(() => DeviceAsk.open()))) fail('a long command was decided before its end was seen');
-    for (let i = 0; i < 8 && !fs.existsSync(path.join(ws, 'done.txt')); i++) { await keys('a'); await new Promise((r) => setTimeout(r, 900)); if (!i) keep('approve3'); }
+    for (let i = 0; i < 6; i++) { await keys('a'); await new Promise((r) => setTimeout(r, 700)); if (!i) keep('approve3'); }
+    keep('approve4');
+    if (fs.existsSync(path.join(ws, 'done.txt')) || !(await win.evaluate(() => DeviceAsk.open()))) fail('turning the pages with A ran into Allow');
+    await keys('ua');
     if (!(await until(async () => fs.existsSync(path.join(ws, 'done.txt'))))) fail('the allowed command did not run');
     fs.mkdirSync(path.join(ws, 'old'));
     fs.mkdirSync(path.join(ws, 'older'));
@@ -262,7 +265,7 @@ try {
     const ended = new Promise((r) => device.once('exit', r));
     fs.writeFileSync(`${keysFile}.new`, 'm');
     fs.renameSync(`${keysFile}.new`, keysFile);
-    const code = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still running'), 25_000))]);
+    const code = await Promise.race([ended, new Promise((r) => setTimeout(() => r('still running'), 25_000).unref())]);
     if (code !== 0 || !/RESTART/.test(out) || !fs.readFileSync(self).equals(newApp) || fs.readdirSync(home).some((f) => /\.(?:old|new)$/.test(f))) fail(`the update: ${code} ${out} ${fs.readdirSync(home)} ${said.slice(0, 800)}`);
     if (/ERROR|runtime error/.test(said)) fail(`the app: ${said.slice(0, 1500)}`);
   } else { release(); console.log('(the app is not built here: make -C switch pc)'); }

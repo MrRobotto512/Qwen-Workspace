@@ -15,9 +15,9 @@ const plain = (s) => String(s ?? '').toWellFormed().replace(/\r\n?/g, '\n').repl
 function pretty(args) {
   let o;
   try { o = JSON.parse(args || '{}'); } catch { return String(args || ''); }
-  if (!o || typeof o !== 'object' || Array.isArray(o) || !Object.values(o).some((v) => typeof v === 'string' && v.includes('\n'))) return JSON.stringify(o, null, 1);
-  const many = (v) => typeof v === 'string' && v.includes('\n');
-  return Object.entries(o).sort((a, b) => many(a[1]) - many(b[1])).map(([k, v]) => `${JSON.stringify(k)}: ${many(v) ? `\n${v.split('\n').map((l) => `  ${l}`).join('\n')}` : JSON.stringify(v)}`).join('\n');
+  const many = (v) => typeof v === 'string' && /[\r\n]/.test(v);
+  if (!o || typeof o !== 'object' || Array.isArray(o) || !Object.values(o).some(many)) return JSON.stringify(o, null, 1);
+  return Object.entries(o).sort((a, b) => many(a[1]) - many(b[1])).map(([k, v]) => `${JSON.stringify(k)}: ${many(v) ? `\n${v.split(/\r\n?|\n/).map((l) => `  ${l}`).join('\n')}` : JSON.stringify(v)}`).join('\n');
 }
 
 // `p`: a pending question or approval card, as app.js keeps it. `diff`: unifiedDiff.

@@ -61,5 +61,6 @@ test('code in a tool call is shown line by line, and nothing in it looks like an
   assert.strictEqual(a.text, '"user_prompt": "a boat"\n"code": \n  import bpy\n  "user_prompt": "harmless"\n  print("a\\n")');
   assert.ok(!a.onPC);
   assert.match(mcp({ code: `a\n${'b\n'.repeat(D.LONG)}` }).onPC, /too long/);
+  assert.strictEqual(mcp({ code: 'a\r"x": 1' }).text, '"code": \n  a\n  "x": 1');
   assert.match(mcp({ x: { y: 'deep\nline' } }).text, /deep\\nline/);
 });
