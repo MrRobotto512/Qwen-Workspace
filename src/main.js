@@ -2517,6 +2517,13 @@ ipcMain.handle('conv:save', (_e, conv) => {
   updateConvIndex((index) => [...index.filter((c) => c.id !== conv.id), summary]);
   return summary;
 });
+// The pictures of a conversation (pictures.js).
+const Pictures = require('./pictures');
+const pictureStore = () => Pictures.store(path.join(app.getPath('userData'), 'pictures'));
+ipcMain.handle('pictures:list', (_e, id) => pictureStore().list(id));
+ipcMain.handle('pictures:add', (_e, id, p) => pictureStore().add(id, p || {}));
+ipcMain.handle('pictures:read', (_e, id, name) => pictureStore().read(id, name));
+ipcMain.handle('pictures:changed', (_e, since) => (workspaceRoot ? Pictures.changed(workspaceRoot, Number(since) || Date.now(), IGNORED_DIRS) : []));
 // Search past conversations across every project (newest 400), for the search_history tool.
 const convSearch = require('./convsearch');
 function loadRecentConvs(limit = 400) {
@@ -2576,6 +2583,7 @@ ipcMain.handle('userMemory:append', (_e, fact) => {
 
 ipcMain.handle('conv:delete', (_e, id) => {
   fs.rmSync(convFile(id), { force: true });
+  try { pictureStore().remove(id); } catch { /* an id without pictures */ }
   updateConvIndex((index) => index.filter((c) => c.id !== id));
   return true;
 });

@@ -112,6 +112,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:usecomputer
       - run: xvfb-run -a npm run test:e2e:prefix
       - run: xvfb-run -a npm run test:e2e:pictures
+      - run: xvfb-run -a npm run test:e2e:gallery
 
   # QWS Monitor for the Nintendo Switch (switch/). devkitPro's own image, pinned.
   switch:

@@ -154,6 +154,8 @@ function newChat() {
 
 function switchConv(c) {
   state.conv = c;
+  Pictures.load(c).catch(() => {});
+  Pictures.badge();
   $('#messages').replaceChildren(c.container);
   $('#chat-title').textContent = c.title;
   $('#chat-title').title = c.title;

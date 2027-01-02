@@ -1694,6 +1694,7 @@ function makeStepRow(c, container, call, rec) {
   };
   const setImage = (src) => {
     body.append(el('img', { class: 'step-shot', src, alt: 'Screenshot' }));
+    Pictures.add(c, src, Pictures.labelOf(call.function.name, safeArgs(call)));
     row.classList.add('open');
   };
   const setDiffBody = (diffText) => {
@@ -2599,6 +2600,7 @@ function bindUi() {
   $('#sb-update').onclick = onUpdateButton;
   $$('.act[data-view]').forEach((b) => (b.onclick = () => showView(b.dataset.view, true)));
   $('#act-terminal').onclick = () => showTerminal($('#terminal').classList.contains('hidden'));
+  $('#sb-pictures').onclick = () => Monitor.open('pictures');
   $('#sb-monitor').onclick = () => {
     if (!state.ws || !state.conv) return flash('Open a project folder first');
     const shown = !$('#home').classList.contains('hidden') && Monitor.wanted();

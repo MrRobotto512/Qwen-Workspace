@@ -4044,6 +4044,7 @@ async function runOrSkip(c, call, row, seen, step) {
   c.cmdChanged = false;
   c.cmdOutcome = null;
   const out = await executeTool(c, call, row);
+  if (!out.rejected && (['run_command', 'run_program', 'write_file', 'edit_file'].includes(name) || name.startsWith('mcp__'))) Pictures.look(c, t0 - 1000).catch(() => {});
   if (command && !out.rejected) {
     if (c.cmdOutcome !== null && CmdRepeat.note(runs, command, c.cmdOutcome, c.cmdChanged) > 2) out.progress = false; // null: it did not run
   } else if (c.lastWrite || (!out.failed && !out.rejected && (['ask_user', 'install_app', 'install_git'].includes(name) || name.startsWith('mcp__')))) CmdRepeat.worked(runs);

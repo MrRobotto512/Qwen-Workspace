@@ -20,6 +20,7 @@
     "test:e2e:lessons": "node test/e2e-lessons.mjs",
     "test:e2e:toolargs": "node test/e2e-toolargs.mjs",
     "test:e2e:remote": "node test/e2e-remote.mjs",
+    "test:e2e:gallery": "node test/e2e-gallery.mjs",
     "test:e2e:monitorshare": "node test/e2e-monitorshare.mjs",
     "test:e2e:review": "node test/e2e-review.mjs",
     "test:e2e:strata": "node test/e2e-strata.mjs",
