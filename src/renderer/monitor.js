@@ -137,7 +137,14 @@ function cardHolds(j) {
   };
 }
 
-const MonitorExports = { cardDoing, cardHolds, speedStats, perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
+// How a card's memory is shared: [the model, everything else] in MB, or null when not known.
+function cardShare(g, list) {
+  if (!list.length) return null;
+  const model = list.reduce((a, j) => a + (j.modelMB || 0) + (j.cacheMB || 0) + (j.contextMB || 0) + (j.computeMB || 0), 0);
+  return model > 0 && model <= g.usedMB * 1.02 ? [Math.min(model, g.usedMB), Math.max(0, g.usedMB - model)] : null;
+}
+
+const MonitorExports = { cardShare, cardDoing, cardHolds, speedStats, perRow, KEEP, steps, newTask, account, taskFromLog, timeSplit, liveRate, phaseOf, PHASES, push, kilo, gb, span, shortCard, points, progressOf, outcome, speed, STRIP };
 if (typeof module !== 'undefined' && module.exports) { module.exports = MonitorExports; return; }
 
 // ---------- on screen ----------
@@ -181,6 +188,7 @@ function cardPanel(g, i) {
   const h = hist.cards[i] || { util: [], temp: [], watts: [], link: [] };
   const many = hw.cards.length > 1;
   const list = (many && jobs[i]) || [];
+  const share = cardShare(g, list);
   const held1 = list.length === 1 ? cardHolds(list[0]) : null;
   const line = (name, value, tip) => el('div', { class: 'mon-line mon-wide', title: tip || '' }, el('span', { class: 'mon-n', text: name }), el('span', { class: 'mon-x', text: value }));
   return panel(shortCard(g.name), many && g.screen ? 'also runs the screen' : '',
@@ -189,6 +197,7 @@ function cardPanel(g, i) {
     held1 ? line('Holds', held1.mem, held1.tip) : null,
     reading('Load', `${g.util}%`, chart(h.util, 100)),
     reading('Memory', `${gb(g.usedMB)} of ${gb(g.totalMB)} GB`, bar(g.usedMB / Math.max(1, g.totalMB))),
+    share ? el('div', { class: 'mon-line mon-wide small', title: 'The model as Ollama lists it. Everything else: Windows, the screen, open programs, and what the graphics driver needs itself.' }, el('span', { class: 'mon-n', text: '' }), el('span', { class: 'mon-x', text: `${gb(share[0])} GB model · ${gb(share[1])} GB everything else` })) : null,
     g.temp ? reading('Temperature', `${Math.round(g.temp)} °C`, chart(h.temp, 100), g.temp >= 85 ? 'hot' : '') : null,
     g.watts ? reading('Power', `${Math.round(g.watts)}${g.limitW ? ` of ${Math.round(g.limitW)}` : ''} W`, chart(h.watts, g.limitW || undefined)) : null,
     g.pcieGen ? reading('PCIe', `Gen ${g.pcieGen} x${g.pcieWidth}`) : null,
@@ -215,8 +224,10 @@ function sample() {
 }
 // While nothing runs the cards are looked at once in a while only: each look starts nvidia-smi.
 // The processor, memory and disks cost next to nothing. True when there is something new.
+let measuredAt = 0;
 async function measure(at, busy) {
   const look = at % 2 === 0;
+  if (look) measuredAt = Date.now();
   if (look) {
     const withCards = at % (busy ? 2 : 60) === 0 || at <= coolUntil;
     const got = await api.monitorHardware(withCards).catch(() => null);
@@ -375,5 +386,44 @@ function render(home) {
   return true;
 }
 
-window.Monitor = { ...MonitorExports, wanted, render };
+// The same figures as plain data, for a device that shows the monitor (src/monitorshare.js). It
+// works while the monitor is not on screen here too: then the looks are taken now.
+let glances = 0;
+async function snapshot() {
+  const c = state.conv;
+  const busy = !!c?.busy;
+  if (Date.now() - measuredAt > 1900 || !hw?.cards?.length) await measure((glances++ % 4) * 2, true).catch(() => {});
+  if (busy && (!timer || document.hidden)) sample();
+  const now = Date.now();
+  const p = c?.live;
+  const phase = !c ? 'idle' : phaseOf({ busy, waiting: !!c.pendingQuestion || convStatus(c) === 'waiting', live: p, silent: !!p && Progress.pastReading(p, now) });
+  const task = c ? c.task || taskFromLog(c.log) : null;
+  const list = task ? steps(c.log, task.at) : [];
+  const known = (c && state.speeds[c.lastSpeedKey]) || {};
+  const stats = speedStats(list);
+  const use = c ? contextUse(c) : { tokens: 0, window: 0 };
+  const todos = c?.todos || [];
+  const remote = workingNode();
+  const end = busy ? now : Math.max(c?.taskEndedAt || 0, list[0]?.at || 0);
+  const r = (x) => Math.round(Number(x) || 0);
+  return {
+    busy, phase, label: phase === 'idle' && list.length ? { error: 'Stopped with an error', stopped: 'Stopped' }[c.status] || 'Finished' : PHASES[phase],
+    model: c ? String(state.settings.model || '') : '', node: remote?.name || '', seconds: task && end ? Math.max(0, r((end - task.at) / 1000)) : 0,
+    plan: { done: todos.filter((t) => t.status === 'completed').length, total: todos.length, step: String(todos.find((t) => t.status === 'in_progress')?.content || '').slice(0, 120) },
+    write: { now: p?.firstAt ? r(liveRate(live.tokens)) : 0, last: r(known.write), avg: r(stats.write?.avg), max: r(stats.write?.max), line: hist.rate.slice(-60).map(r) },
+    read: { last: r(known.read), avg: r(stats.read?.avg), max: r(stats.read?.max) },
+    context: { used: r(use.tokens), size: r(use.window) },
+    gpus: remote || !hw ? [] : hw.cards.slice(0, 4).map((g, i) => {
+      const mine = jobs[i] || [];
+      const h = mine.length === 1 ? cardHolds(mine[0]) : null;
+      return { name: shortCard(g.name), util: r(g.util), used: r(g.usedMB), total: r(g.totalMB), temp: r(g.temp), watts: r(g.watts), limit: r(g.limitW), toCard: r(g.toCard), doing: hw.cards.length > 1 && jobs.length ? cardDoing(g, mine, phase) : '', part: h?.part || '', model: r(cardShare(g, mine)?.[0]), line: (hist.cards[i]?.util || []).slice(-60).map(r) };
+    }),
+    cpu: remote || !hw ? null : { pct: r(hw.cpuPct), temp: hw.cpuTemp == null ? 0 : r(hw.cpuTemp), cores: (hw.cores || []).slice(0, 64).map(r) },
+    memory: remote || !hw ? null : { used: Math.round(hw.ramUsedGB * 10) / 10, total: r(hw.ramGB) },
+    disk: remote || !hw?.disk ? null : { read: Math.round(hw.disk.read * 10) / 10, write: Math.round(hw.disk.write * 10) / 10 },
+    steps: list.length ? Math.max(num(task.all), task.steps, list.length) : 0
+  };
+}
+
+window.Monitor = { ...MonitorExports, wanted, render, snapshot };
 })();

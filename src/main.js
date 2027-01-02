@@ -50,6 +50,7 @@ const DEFAULT_SETTINGS = {
   ollamaNodes: [], // extra Ollama servers [{ id, name, baseUrl, enabled, keepAlive }]; "This PC" (baseUrl above) is implicit
   escalation: { failStreak: false, failStreakN: 2, bigPlan: false, bigPlanN: 5 }, // planner-handoff triggers, all off by default
   branchPerTask: false, // agent tasks that edit files start a qwen/<task> branch
+  monitorShare: { enabled: false, devices: [] }, // the monitor, read-only, for allowed devices on this network
   remoteAccess: { enabled: false, port: 8931, token: '' }, // let paired devices view and drive this app's conversations
   devices: [], // paired peers: [{ id, name, url, token }]
   lessonsEnabled: true,
@@ -287,6 +288,8 @@ ipcMain.handle('settings:set', (_e, patch, { ifNoModel } = {}) => {
   if (s.remoteAccess?.enabled && !s.remoteAccess.token) {
     s.remoteAccess = { ...s.remoteAccess, token: remoteSessions.makeToken() };
   }
+  // The list of allowed devices changes here only (monitor:share...), not with a saved page.
+  s.monitorShare = { enabled: !!s.monitorShare?.enabled, devices: was.monitorShare?.devices || [] };
   saveSettings(s);
   syncRemote();
   return s;
@@ -1955,7 +1958,28 @@ const remoteDeps = {
   stop: (id) => askRenderer('stop', { id })
 };
 
+const monitorShare = require('./monitorshare');
+const shareDeps = {
+  name: () => os.hostname(),
+  devices: () => loadSettings().monitorShare?.devices || [],
+  allow: ({ id, name }) => {
+    const s = loadSettings();
+    const devices = (s.monitorShare?.devices || []).filter((d) => d.id !== id);
+    s.monitorShare = { ...s.monitorShare, devices: [...devices, { id, name, at: Date.now() }].slice(-20) };
+    saveSettings(s);
+  },
+  ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed === true,
+  snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 1, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; }
+};
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDeps.devices().map((d) => ({ id: d.id, name: d.name, at: d.at })) }));
+ipcMain.handle('monitor:shareForget', (_e, id) => {
+  const s = loadSettings();
+  s.monitorShare = { ...s.monitorShare, devices: (s.monitorShare?.devices || []).filter((d) => d.id !== id) };
+  saveSettings(s);
+});
+
 function syncRemote() {
+  monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });
   remoteSessions.syncServer(loadSettings(), remoteDeps, (m) => console.log(m));
 }
 

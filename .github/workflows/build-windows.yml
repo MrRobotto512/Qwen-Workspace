@@ -87,6 +87,11 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:lessons
       - run: xvfb-run -a npm run test:e2e:toolargs
       - run: xvfb-run -a npm run test:e2e:remote
+      - name: The Switch app, built for this runner, against the real QWS
+        run: |
+          sudo apt-get install -y -q libsdl2-dev libsdl2-ttf-dev libjansson-dev fonts-dejavu-core
+          make -C switch pc
+          xvfb-run -a npm run test:e2e:monitorshare
       - run: xvfb-run -a npm run test:e2e:review
       - run: xvfb-run -a npm run test:e2e:strata
       - run: xvfb-run -a npm run test:e2e:cachekeep
@@ -107,6 +112,34 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:usecomputer
       - run: xvfb-run -a npm run test:e2e:prefix
       - run: xvfb-run -a npm run test:e2e:pictures
+
+  # QWS Monitor for the Nintendo Switch (switch/). devkitPro's own image, pinned.
+  switch:
+    runs-on: ubuntu-latest
+    container:
+      image: devkitpro/devkita64@sha256:82575ea78651b530b2e232bb3799cfd1fe331514e053d5f724bb4b28191fb79d
+    steps:
+      - uses: actions/checkout@v4
+      - run: make -C switch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: qws-monitor-switch
+          path: switch/qws-monitor.nro
+          if-no-files-found: error
+
+  attach-switch:
+    needs: [smoke, switch]
+    if: github.event_name == 'release' || inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: qws-monitor-switch
+      - name: Attach the Switch app to the release
+        run: gh release upload "$RELEASE_TAG" qws-monitor.nro --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
 
   build:
     needs: smoke

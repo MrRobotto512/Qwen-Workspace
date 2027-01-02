@@ -93,7 +93,7 @@ try {
   let go;
   hold = new Promise((r) => (go = r));
   await win.evaluate(() => { document.querySelector('#prompt').value = 'look at my purple elephant page'; document.querySelector('#btn-send').onclick(); });
-  await shows('Monitor\\s+Live[^]*Thinking[^]*about \\d+ tokens written[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+Doing\\s+Thinking · Qwen4 35B A3B\\s+Its part\\s+21 of 41 layers\\s+Holds\\s+0\\.6 GB fixed · 6\\.5 GB cache · 0\\.3 GB context\\s+Load\\s+92%[^]*11\\.0 of 12\\.0 GB[^]*61 °C[^]*143 of 200 W[^]*Gen 4 x16\\s+to card 3\\.5 GB/s\\s+from card 21 MB/s[^]*RTX 3060\\s+also runs the screen\\s+Doing[^]*20 of 41 layers[^]*Load\\s+7%[^]*44 °C\\s+PCIe\\s+Gen 3 x4\\s+Processor', 'live figures');
+  await shows('Monitor\\s+Live[^]*Thinking[^]*about \\d+ tokens written[^]*Writing speed\\s+\\d+ tok/s\\s+now[^]*RTX 4070\\s+Doing\\s+Thinking · Qwen4 35B A3B\\s+Its part\\s+21 of 41 layers\\s+Holds\\s+0\\.6 GB fixed · 6\\.5 GB cache · 0\\.3 GB context\\s+Load\\s+92%[^]*11\\.0 of 12\\.0 GB\\s+7\\.4 GB model · 3\\.7 GB everything else[^]*61 °C[^]*143 of 200 W[^]*Gen 4 x16\\s+to card 3\\.5 GB/s\\s+from card 21 MB/s[^]*RTX 3060\\s+also runs the screen\\s+Doing[^]*20 of 41 layers[^]*Load\\s+7%[^]*44 °C\\s+PCIe\\s+Gen 3 x4\\s+Processor', 'live figures');
   const cores = await win.evaluate(() => [document.querySelectorAll('.mon-core').length, navigator.hardwareConcurrency]);
   if (!cores[0] || cores[0] !== cores[1]) fail(`one bar per processor thread: ${cores}`);
   await shows('Loaded models\\s+mock:7b', 'the loaded model');

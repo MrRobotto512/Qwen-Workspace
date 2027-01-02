@@ -60,3 +60,10 @@ test('a small program that prints lines of a file is a read', () => {
   assert.ok(R.scriptLooks(`node -e "const s=require('fs').readFileSync('a.js','utf8');console.log(s.indexOf('x'))"`));
   for (const no of [`node -e "const fs=require('fs');const s=fs.readFileSync('a.js','utf8');fs.writeFileSync('a.js',s);console.log('ok')"`, 'node merge.js', `node -e "const s=require('fs').readFileSync('a.js','utf8');console.log(s.indexOf('x'))"`]) assert.strictEqual(R.scriptRead(no), null, no);
 });
+
+test('how the memory of a card is shared', () => {
+  const j = { modelMB: 614, cacheMB: 5222, contextMB: 1000, computeMB: 536 };
+  assert.deepStrictEqual(M.cardShare({ usedMB: 10854 }, [j]), [7372, 3482]);
+  assert.strictEqual(M.cardShare({ usedMB: 3000 }, [j]), null, 'the log is of another load: nothing is claimed');
+  assert.strictEqual(M.cardShare({ usedMB: 3000 }, []), null);
+});

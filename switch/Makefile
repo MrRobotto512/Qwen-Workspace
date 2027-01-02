@@ -1,0 +1,31 @@
+# QWS Monitor for the Nintendo Switch.   make        -> qws-monitor.nro (needs devkitPro: switch-dev,
+#                                                       switch-sdl2, switch-sdl2_ttf, switch-jansson)
+#                                        make pc     -> the same app for Linux, for tests
+TITLE   := QWS Monitor
+AUTHOR  := Qwen Workspace
+VERSION := 1.0.0
+ARCH := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+DKA  := $(DEVKITPRO)/devkitA64/bin/aarch64-none-elf-
+LIBNX := $(DEVKITPRO)/libnx
+PORT := $(DEVKITPRO)/portlibs/switch
+TOOLS := $(DEVKITPRO)/tools/bin
+WARN := -O2 -Wall -Wextra -Wno-format-truncation
+
+qws-monitor.nro: build/app.elf build/app.nacp icon.jpg
+	$(TOOLS)/elf2nro build/app.elf $@ --icon=icon.jpg --nacp=build/app.nacp
+build/app.elf: build/main.o
+	$(DKA)g++ -specs=$(LIBNX)/switch.specs $(ARCH) -g $< -L$(PORT)/lib -L$(LIBNX)/lib \
+	  $$(PKG_CONFIG_LIBDIR=$(PORT)/lib/pkgconfig pkg-config --static --libs SDL2_ttf sdl2 jansson) -lnx -lm -o $@
+build/main.o: source/main.c
+	mkdir -p build
+	$(DKA)gcc $(ARCH) -g -ffunction-sections -D__SWITCH__ -D_GNU_SOURCE $(WARN) -I$(PORT)/include -I$(LIBNX)/include -c $< -o $@
+build/app.nacp:
+	mkdir -p build
+	$(TOOLS)/nacptool --create "$(TITLE)" "$(AUTHOR)" "$(VERSION)" $@
+pc: build/qws-monitor
+build/qws-monitor: source/main.c
+	mkdir -p build
+	gcc -g -fsanitize=address,undefined $(WARN) $< $$(pkg-config --cflags --libs sdl2 SDL2_ttf jansson) -o $@
+clean:
+	rm -rf build qws-monitor.nro
+.PHONY: pc clean

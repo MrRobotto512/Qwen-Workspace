@@ -12,6 +12,8 @@ async function handleRemoteAsk({ id, kind, payload }) {
     if (kind === 'start') result = await remoteStartConversation(payload || {});
     else if (kind === 'message') result = await remoteContinueConversation(payload || {});
     else if (kind === 'stop') result = remoteStopConversation(payload || {});
+    else if (kind === 'monitor') result = { ok: true, monitor: await Monitor.snapshot() };
+    else if (kind === 'pairMonitor') result = { ok: true, allowed: await askPairMonitor(payload || {}) };
     else result = { ok: false, code: 400, error: 'Unknown action' };
   } catch (e) {
     result = { ok: false, code: 500, error: cleanError(e) };
@@ -96,6 +98,30 @@ function remoteStopConversation({ id }) {
   if (!c.busy) return { ok: true, id, note: 'It was not running.' };
   stopChat(c);
   return { ok: true, id };
+}
+
+// A device on the network asks to see the monitor: allowed here, by the user, once.
+function askPairMonitor({ name, pin }) {
+  return new Promise((resolve) => {
+    const t = toast({
+      key: 'pair-monitor',
+      icon: 'server',
+      text: [el('b', { text: `${name} wants to show your QWS monitor.` }), ` Allow it only if it shows the number ${pin}. It can only look, not change anything.`],
+      actions: [{ label: 'Not now', onClick: () => resolve(false) }, { label: 'Allow', primary: true, onClick: () => { resolve(true); setTimeout(renderShareDevices, 500); } }]
+    });
+    setTimeout(() => { t.close(); resolve(false); }, 110_000);
+  });
+}
+// The devices that may see the monitor, in Settings.
+async function renderShareDevices() {
+  const box = $('#s-share-devices');
+  if (!box) return;
+  const st = await api.monitorShare().catch(() => null);
+  if (!st) return;
+  box.replaceChildren(
+    ...(st.problem ? [el('div', { class: 'hint danger-text', text: st.problem })] : []),
+    ...st.devices.map((d) => el('div', { class: 'mcp-item' }, el('span', { class: 'dot ready' }), el('div', { class: 'mcp-main' }, el('div', { class: 'mcp-name', text: d.name }), el('div', { class: 'mcp-sub', text: `may see the monitor${d.at ? `, since ${new Date(d.at).toLocaleDateString()}` : ''}` })),
+      el('button', { class: 'icon-btn', title: 'Remove this device', onclick: async () => { await api.monitorShareForget(d.id); renderShareDevices(); } }, iconEl('trash')))));
 }
 
 // ---------- viewer: paired devices in History ----------

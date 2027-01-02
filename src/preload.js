@@ -144,6 +144,8 @@ contextBridge.exposeInMainWorld('api', {
   },
 
   remoteState: () => ipcRenderer.invoke('remote:state'),
+  monitorShare: () => ipcRenderer.invoke('monitor:share'),
+  monitorShareForget: (id) => ipcRenderer.invoke('monitor:shareForget', id),
   remoteCall: (device, path, method, body) => ipcRenderer.invoke('remote:call', device, path, method, body),
   remoteAnswer: (id, result) => ipcRenderer.invoke('remote:answer', id, result),
   onRemoteAsk: (cb) => {
