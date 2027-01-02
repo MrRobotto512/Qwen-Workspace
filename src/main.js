@@ -116,15 +116,7 @@ function loadSettings() {
     if (!saved.approvalMode && saved.autoApproveCommands) saved.approvalMode = 'auto';
     delete saved.autoApproveEdits;
     delete saved.autoApproveCommands;
-    // Remote sessions with a pairing code (until v0.89) are PCs paired with six digits now: the
-    // codes, which were passwords for everything, go; the addresses stay, to pair them again.
-    if (saved.devices || saved.remoteAccess) {
-      if (saved.remoteAccess?.enabled) saved.monitorShare = { ...(saved.monitorShare || {}), enabled: true, devices: saved.monitorShare?.devices || [] };
-      saved.pairAgain = (Array.isArray(saved.devices) ? saved.devices : []).map((d) => { try { return { name: String(d.name || '').slice(0, 40), host: new URL(d.url).hostname }; } catch { return null; } }).filter(Boolean).slice(0, 12);
-      delete saved.devices;
-      delete saved.remoteAccess;
-      saveSettings({ ...DEFAULT_SETTINGS, ...saved });
-    }
+    if (require('./peers').migrate(saved)) try { saveSettings({ ...DEFAULT_SETTINGS, ...saved }); } catch { /* it is done again at the next start; what was read counts all the same */ }
     return { ...DEFAULT_SETTINGS, ...saved };
   } catch {
     return { ...DEFAULT_SETTINGS };

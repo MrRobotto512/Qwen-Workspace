@@ -95,6 +95,45 @@ test('the list of all PCs for a device: figures for all, titles only where the c
   assert.strictEqual(r.pcs[0].cpu.cores, undefined, 'short');
   h.stop();
 });
+test('the settings from before: codes go, addresses stay, and nobody is let back in', () => {
+  const old = (o) => ({ devices: [{ id: 'd', name: 'Alien', url: 'http://100.76.1.2:8931', token: 'QW-SECRET' }, { url: 'nonsense' }], remoteAccess: { enabled: true, token: 'QW-MINE' }, model: 'm', ...o });
+  let s = old();
+  assert.ok(P.migrate(s));
+  assert.deepStrictEqual(s, { model: 'm', monitorShare: { enabled: true, devices: [] }, pairAgain: [{ name: 'Alien', host: '100.76.1.2' }] });
+  assert.ok(!P.migrate(s) && !/QW-/.test(JSON.stringify(s)));
+  s = old({ monitorShare: { enabled: false, devices: [{ id: 'phone', screen: true }] } });
+  P.migrate(s);
+  assert.deepStrictEqual([s.monitorShare.enabled, s.shareNote], [false, true], 'a phone that was shut out is let in again');
+  s = old({ remoteAccess: { enabled: false } });
+  P.migrate(s);
+  assert.strictEqual(s.monitorShare, undefined);
+});
+test('a PC that is off does not hold up the others, and a message after a pause gets through once', async () => {
+  const alien = await host('Alien'), me = mine(), dead = http.createServer(() => {}), own = L.idOf(L.rawPublic(me.key));
+  await new Promise((r) => dead.listen(0, '127.0.0.1', r));
+  alien.devices.push({ id: own, name: 'Robot', answer: true, chat: true, write: true, control: true });
+  const pub = L.rawPublic(alien.key).toString('hex');
+  fs.writeFileSync(me.file, JSON.stringify({ peers: [{ pub: 'ab'.repeat(32), name: 'Dead', ip: '127.0.0.1', port: dead.address().port }, { pub, name: 'Alien', ip: '127.0.0.1', port: alien.port }] }));
+  const p = me.make();
+  p.start();
+  await until(() => p.list()[1].state === 'live', 'the other one', 3000);
+  assert.deepStrictEqual(await p.say(pub, { do: 'message', text: 'one' }), { ok: true });
+  // It forgets its sessions, as after a long pause or a new start.
+  const h = await host('Alien', { key: alien.key, devices: alien.devices });
+  alien.handler = h.handler;
+  assert.deepStrictEqual(await p.say(pub, { do: 'message', text: 'two' }), { ok: true });
+  assert.deepStrictEqual([...alien.got, ...h.got].map((m) => m.text), ['one', 'two'], 'not once each');
+  p.stop();
+  for (const s of [alien, h]) s.stop();
+  dead.close();
+  dead.closeAllConnections();
+});
+test('thoughts are not for other PCs', () => {
+  const C = require('../src/renderer/devicechat.js'), t = (x) => C.shape([{ w: 'qwen', t: x }], (v) => v, true)[0]?.t;
+  assert.strictEqual(t('<think>secret plan</think>**Hi** `a`'), '**Hi** `a`');
+  assert.strictEqual(t('cut off secret</think>Hi'), 'Hi');
+  assert.strictEqual(t('<think>still at it'), undefined);
+});
 test('what the list says', () => {
   const now = 1e12, p = (o) => V.lineOf({ state: 'live', project: 'Harbor', title: 'Fog', ...o }, now);
   assert.strictEqual(p({ busy: true, label: 'Writing' }), 'Harbor · Fog · Writing');

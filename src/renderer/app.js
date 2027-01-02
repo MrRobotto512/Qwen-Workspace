@@ -1400,12 +1400,13 @@ renderer.code = function ({ text, lang }) {
 renderer.html = ({ text }) => escapeHtml(text);
 marked.setOptions({ renderer, gfm: true, breaks: false });
 
-function renderMarkdown(node, text) {
+// `foreign`: a text of another PC (peerview.js): its code can be copied, not put into files here.
+function renderMarkdown(node, text, { foreign = false } = {}) {
   node.innerHTML = DOMPurify.sanitize(marked.parse(text), { FORBID_TAGS: ['style', 'form', 'input'] });
-  node.querySelectorAll('pre').forEach(decorateCodeBlock);
+  node.querySelectorAll('pre').forEach((pre) => decorateCodeBlock(pre, foreign));
 }
 
-function decorateCodeBlock(pre) {
+function decorateCodeBlock(pre, foreign = false) {
   const code = pre.querySelector('code');
   const text = code ? code.textContent : pre.textContent;
   const lang = pre.dataset.lang || '';
@@ -1423,7 +1424,7 @@ function decorateCodeBlock(pre) {
         setTimeout(() => (b.lastChild.textContent = 'Copy'), 1200);
       }
     }, iconEl('copy'), el('span', { text: 'Copy' })),
-    el('button', {
+    foreign ? null : el('button', {
       title: 'Insert at the cursor (or replace the selection) in the open file',
       onclick: () => {
         if (!state.active) return alert('Open a file first.');
@@ -1431,7 +1432,7 @@ function decorateCodeBlock(pre) {
         editor.focus();
       }
     }, iconEl('insert'), 'Insert'),
-    filePath && state.ws ? el('button', { class: 'apply', title: `Write this code to ${filePath} (shows a diff first)`, onclick: () => applyCodeToFile(normPath(filePath), text) }, iconEl('check'), 'Apply') : null
+    !foreign && filePath && state.ws ? el('button', { class: 'apply', title: `Write this code to ${filePath} (shows a diff first)`, onclick: () => applyCodeToFile(normPath(filePath), text) }, iconEl('check'), 'Apply') : null
   );
   const wrap = el('div', { class: 'codeblock' });
   pre.replaceWith(wrap);

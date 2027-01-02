@@ -118,13 +118,14 @@ async function lookAround() {
   if (round2) return;
   round2 = true;
   while (tab === 'pcs' && !hidden) {
-    await Promise.all(pcs.slice(status === 'live' ? 1 : 0).map(async (p) => {
+    const todo = pcs.slice(status === 'live' ? 1 : 0), one = async (p) => {
       const o = others.get(p.pub) || {};
       others.set(p.pub, o);
       for (const ip of o.l ? [0] : new Set([p.ip, p.home, p.away])) { if (ip) o.l = await reach(p, ip); if (o.l) break; }
       const r = o.l ? await sayOn(o.l, { do: 'monitor' }) : {};
       if (r.phase) { o.d = r; o.at = Date.now(); } else { o.l = null; o.d = null; }
-    }));
+    };
+    await Promise.all([0, 1].map(async () => { while (todo.length) { await one(todo.shift()); draw(); } })); // two at a time: the rest of the app goes on
     draw();
     await wait(3000);
   }

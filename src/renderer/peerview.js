@@ -74,21 +74,27 @@ async function enter(id) {
   build(me);
   drawSwitch();
   for (let round = 0; me.run; round++) {
-    const d = await api.peersSay(id, { do: 'monitor' });
-    if (!me.run) return;
-    me.unpaired = d?.error === 'pair';
-    me.lost = !d?.phase;
-    if (!me.lost) {
-      me.data = d;
-      me.name = peer(id)?.name || me.name;
-      if (d.mayChat) { const c = await api.peersSay(id, { do: 'chat', rev: me.rev, full: true }); if (!me.run) return; if (c?.rev && !c.same) { me.rev = c.rev; me.chat = c; drawChat(me); } }
-      if (d.mayControl && (round % 4 === 0 || me.fresh)) { me.fresh = false; const m = await api.peersSay(id, { do: 'control', op: 'menu' }); if (!me.run) return; if (Array.isArray(m?.chats)) me.menu = m; }
-      const pics = d.pictures || [], want = (pics.find((x) => x.name === me.pic) || pics.at(-1))?.name;
-      if (want && !me.pics.has(want)) { const r = await api.peersSay(id, { do: 'picture', name: want }); if (!me.run) return; if (!r?.lost) me.pics.set(want, r?.picture ? `data:image/jpeg;base64,${r.picture}` : ''); if (me.pics.size > 24) me.pics.delete(me.pics.keys().next().value); }
-    }
-    draw(me);
+    try { if (await follow(me, round) === false) return; } catch (e) { me.lost = true; api.logWrite('notice', `the window of ${me.name}: ${e.message}`); try { draw(me); } catch { /* what it sends can't be shown */ } } // a newer QWS may send other things
     await Promise.race([wait(me.lost ? 2500 : 1000), new Promise((go) => { me.kick = go; })]);
   }
+}
+// One round: its figures, and what is on screen besides them. False: this window is closed.
+async function follow(me, round) {
+  const id = me.id;
+  const d = await api.peersSay(id, { do: 'monitor' });
+  if (!me.run) return false;
+  me.unpaired = d?.error === 'pair';
+  me.lost = !d?.phase;
+  if (!me.lost) {
+    me.data = d;
+    me.name = peer(id)?.name || me.name;
+    if (d.mayChat) { const c = await api.peersSay(id, { do: 'chat', rev: me.rev, full: true }); if (!me.run) return false; if (c?.rev && !c.same) { me.rev = c.rev; me.chat = c; drawChat(me); } }
+    if (d.mayControl && (round % 4 === 0 || me.fresh)) { me.fresh = false; const m = await api.peersSay(id, { do: 'control', op: 'menu' }); if (!me.run) return false; if (Array.isArray(m?.chats)) me.menu = m; }
+    const pics = d.pictures || [], want = (pics.find((x) => x.name === me.pic) || pics.at(-1))?.name;
+    if (want && !me.pics.has(want)) { const r = await api.peersSay(id, { do: 'picture', name: want }); if (!me.run) return false; if (!r?.lost) me.pics.set(want, r?.picture ? `data:image/jpeg;base64,${r.picture}` : ''); if (me.pics.size > 24) me.pics.delete(me.pics.keys().next().value); }
+  }
+  draw(me);
+  return true;
 }
 function leave() {
   if (!on) return;
@@ -205,7 +211,7 @@ function drawChat(me) {
   const kids = (me.chat.entries || []).map((e) => {
     if (e.w === 'step') return el('div', { class: 'pv-msg step' }, el('i', { class: `dot ${['warn', 'ready', 'error'][n(e.s)] || ''}` }), el('span', { text: e.t, title: e.t }), el('small', { text: e.m || '' }));
     const m = el('div', { class: `pv-msg ${{ user: 'user', error: 'error', note: 'note' }[e.w] || 'qwen md'}` });
-    if (e.w === 'user' || e.w === 'error' || e.w === 'note') m.textContent = e.t; else renderMarkdown(m, e.t);
+    if (e.w === 'user' || e.w === 'error' || e.w === 'note') m.textContent = e.t; else renderMarkdown(m, e.t, { foreign: true });
     return m;
   });
   log.was = null;
@@ -247,10 +253,13 @@ function drawAsk(me, a) {
 }
 
 // ---------- adding a PC ----------
+let adding = null; // ends the one that is open
 async function add(known = {}) {
+  adding?.();
   let open = true, searching = true;
   const body = el('div'), t = toast({ key: 'peer-add', icon: 'server', text: body, onDismiss: () => stop() });
-  const stop = () => { open = searching = false; api.peersPairStop(); };
+  const stop = () => { open = searching = false; if (adding === stop) adding = null; api.peersPairStop(); };
+  adding = stop;
   const where = el('input', { placeholder: 'or its address or name: 192.168.1.20, alien', value: known.host || '', spellcheck: false });
   const found = el('div', {}, el('p', { class: 'hint', text: 'Looking for QWS on this network…' }));
   const go = async (o) => {
@@ -270,7 +279,7 @@ async function add(known = {}) {
   };
   const peerHere = (name) => (list.some((p) => p.name === name) ? 'in the list already' : '');
   const follow = async () => {
-    const TEXT = { asking: (s) => [`Asking ${s.name}…`], busy: (s) => [`${s.name} is busy with another request. This goes on by itself.`], refused: (s) => [`${s.name} did not allow it. You can ask again in a minute.`], none: (s) => [`No answer from ${s.name}. Is QWS open there, and the sharing switched on?`], self: () => ['That is this PC.'], known: (s) => [`${s.name} knows this PC, but this PC does not know it. There: Settings → Remote sessions → remove this PC, then pair again.`] };
+    const TEXT = { asking: (s) => [`Asking ${s.name}…`], busy: (s) => [`${s.name} is busy with another request. This goes on by itself.`], refused: (s) => [`${s.name} did not allow it. You can ask again in a minute.`], none: (s) => [`No answer from ${s.name}. Is QWS open there, and the sharing switched on?`], self: () => ['That is this PC.'], full: () => ['This PC knows 12 others already. Forget one in Settings → Remote sessions first.'], known: (s) => [`${s.name} knows this PC, but this PC does not know it. There: Settings → Remote sessions → remove this PC, then pair again.`] };
     for (let was = ''; open;) {
       const s = await api.peersPairState();
       if (!open) return;
@@ -282,7 +291,7 @@ async function add(known = {}) {
         if (s.state === 'waiting') body.replaceChildren(el('b', { text: `${s.name} is asking` }), pin(), el('p', { class: 'hint', text: `Is the same number shown on ${s.name}? Then allow it there.` }));
         else if (s.state === 'confirm') { const t0 = Date.now(); body.replaceChildren(el('b', { text: `${s.name} says you allowed this PC` }), pin(), el('p', { class: 'hint', text: `Did ${s.name} show this same number, and did you allow it there?` }), el('div', { class: 't-actions' }, el('button', { class: 'ghost', text: 'No', onclick: () => { stop(); t.close(); } }), el('button', { class: 'primary', text: 'Yes, the same', onclick: () => { if (Date.now() - t0 > 600) api.peersConfirm(); } }))); } else body.replaceChildren(el('p', { text: (TEXT[s.state] || TEXT.asking)(s)[0] }));
       }
-      if (['refused', 'none', 'self', 'known', 'off'].includes(s.state)) return;
+      if (['refused', 'none', 'self', 'known', 'full', 'off'].includes(s.state)) return;
       await wait(500);
     }
   };
@@ -305,12 +314,16 @@ async function init() {
   api.onPeers((l) => { list = l; drawSwitch(); if (!$('#settings-modal')?.classList.contains('hidden')) settings(); });
   list = await api.peersList().catch(() => []);
   drawSwitch();
+  if (state.settings?.shareNote) {
+    state.settings = await api.setSettings({ shareNote: false });
+    toast({ key: 'share-note', icon: 'server', text: [el('b', { text: 'Your other PCs are paired in a new way.' }), ' The pairing code is gone. To let another PC work on this one, switch on “Show the monitor on other devices” in Settings → Remote sessions. It is off, and devices you allowed earlier would be let in again with it.'], actions: [{ label: 'Open Settings', primary: true, onClick: openSettings }] });
+  }
   setInterval(drawSwitch, 3000); // whether this PC waits for an answer
   // The keys of the window below it (save, new chat, go to file…) are this PC's: not while another one is shown.
   window.addEventListener('keydown', (e) => {
     if (!on) return;
     if (e.key === 'Escape' && $('#pc-menu')) { closeMenu(); return; }
-    const plain = ['a', 'c', 'v', 'x', 'z', 'y'].includes(e.key.toLowerCase());
+    const k = e.key.toLowerCase(), plain = e.shiftKey ? k === 'z' : ['a', 'c', 'v', 'x', 'z', 'y'].includes(k);
     if (((e.ctrlKey || e.metaKey) && !plain) || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); if (!e.altKey) e.preventDefault(); }
   }, true);
 }

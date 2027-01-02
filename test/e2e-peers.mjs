@@ -21,7 +21,7 @@ const sse = (res, events) => { res.writeHead(200, { 'Content-Type': 'text/event-
 const call = (id, name, args) => [{ choices: [{ delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }];
 const say = (t) => [{ choices: [{ delta: { content: t }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }];
 const long = `${Array.from({ length: 120 }, (_, i) => `echo line ${i}`).join(' && ')} && echo made > made-there.txt`;
-const SCRIPT = [() => call('c1', 'run_command', { command: long }), () => call('c2', 'ask_user', { questions: [{ question: 'Which color?', options: ['Teal', 'Red'] }] }), () => say('**All done** <img src=x onerror="document.title=1"> on the other PC.')];
+const SCRIPT = [() => call('c1', 'run_command', { command: long }), () => call('c2', 'ask_user', { questions: [{ question: 'Which color?', options: ['Teal', 'Red'] }] }), () => say('**All done** <img src=x onerror="document.title=1"> on the other PC.\n```js path=evil.js\nalert(1)\n```\n')];
 let turn = 0;
 const bodies = [];
 const model = http.createServer((req, res) => {
@@ -104,6 +104,8 @@ try {
   await shows(a.win, /All done/, '.pv-log', 20_000);
   if (!bodies.some((x) => JSON.stringify(x.messages).includes('Teal'))) fail('the answer did not arrive');
   if (await a.win.evaluate(() => !!document.querySelector('.pv-log [onerror], .pv-log script') || document.title === '1' || !document.querySelector('.pv-log strong'))) fail('the text of the other PC became a page, or no Markdown');
+  const tools = await a.win.evaluate(() => document.querySelector('.pv-log .codeblock')?.innerText || '');
+  if (!/Copy/.test(tools) || /Insert|Apply/.test(tools)) fail(`code of the other PC: ${tools}`);
   await shot(a.win, 'done');
 
   // The keys of the window below do nothing here; a new project and a new chat are there.

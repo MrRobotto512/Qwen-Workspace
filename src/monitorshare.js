@@ -84,7 +84,7 @@ function createHandler(deps, now = Date.now) {
     // This PC and the user's others (peers.js): the figures, and what they work on where the chat may be seen.
     if (msg.do === 'pcs') {
       const own = brief(await deps.snapshot());
-      return { pcs: [{ name: deps.name(), here: true, on: true, ...own }, ...(deps.pcs?.() || [])].map((p) => (device.chat ? p : { ...p, title: '' })) };
+      return { pcs: [{ name: deps.name(), here: true, on: true, ...own }, ...(deps.pcs?.() || [])].map((p) => (device.chat ? p : { ...p, title: '', ...(p.here ? {} : { project: '' }) })) };
     }
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
     if (msg.do === 'message') return device.write ? deps.message({ id: String(msg.id || ''), mid: String(msg.mid || '').slice(0, 40), text: String(msg.text || ''), device: device.name }) : { error: 'This device may not write' };

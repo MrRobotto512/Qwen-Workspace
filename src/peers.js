@@ -18,6 +18,8 @@ const HEX32 = /^[0-9a-f]{64}$/;
 const MAX = 8 * 1024 * 1024;
 const LOOK_MS = 5000; // how often the others are looked at while QWS is in front; else
 const CALM_MS = 20_000;
+const SLOW_MS = 60_000; // a PC that is not there is looked for less and less often
+const MOST = 12;
 // What the view may send. Pairing and the screen are not among it.
 const DO = new Set(['monitor', 'chat', 'picture', 'message', 'answer', 'control']);
 
@@ -57,7 +59,7 @@ async function connect(key, ip, port) {
       sid.copy(head);
       head.writeBigUInt64BE(BigInt(c), 8);
       const [status, body] = await post(ip, port, '/v2/msg', Buffer.concat([head, L.seal(k.toQws, c, sid, Buffer.from(JSON.stringify(msg)))]), ms);
-      if (status !== 200) throw new Error(`HTTP ${status}`);
+      if (status !== 200) throw Object.assign(new Error(`HTTP ${status}`), { unheard: status === 409 }); // 409: it knows no such session, and read nothing
       const plain = L.open(k.toDevice, c, sid, body);
       return plain[0] === 0x50 ? { picture: plain.subarray(1).toString('base64') } : JSON.parse(plain.subarray(1).toString('utf8'));
     } catch (e) { over = true; throw e; }
@@ -101,7 +103,7 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
   let peers = [];
   try { peers = (JSON.parse(fs.readFileSync(file, 'utf8')).peers || []).filter((p) => HEX32.test(p?.pub)).map((p) => ({ pub: p.pub, name: cleanName(p.name), ip: isIp(p.ip) ? p.ip : '', home: isIp(p.home) ? p.home : '', away: isIp(p.away) ? p.away : '', port: Number(p.port) || PORT, seen: Number(p.seen) || 0 })); } catch { /* none yet */ }
   const live = new Map(); // pub → { eyes, hands: sessions, state, data, at, ms, tried }
-  let timer = null, stopped = false, pairing = null;
+  let stopped = false, pairing = null;
   const save = () => { fs.writeFileSync(`${file}.new`, JSON.stringify({ peers }), { mode: 0o600 }); fs.renameSync(`${file}.new`, file); };
   const of = (pub) => peers.find((p) => p.pub === pub);
   const now = (p) => { let l = live.get(p.pub); if (!l) live.set(p.pub, (l = { eyes: null, hands: null, state: 'finding', data: null, ms: 0 })); return l; };
@@ -109,32 +111,36 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
   const tell = () => changed(list());
 
   // A session with this very PC, wherever it is: where it was last, at home, over Tailscale; then by calling out.
-  async function reach(p) {
+  async function reach(p, far = true) {
     for (const ip of new Set([p.ip, p.home, p.away])) {
       if (!ip) continue;
       const s = await connect(key(), ip, p.port).catch(() => null);
       if (s?.pub === p.pub) { p.ip = ip; return s; }
     }
+    if (!far) return null;
+    // By calling out: those of its name; now and then all, it may have another name by now.
+    const all = (p.calls = (p.calls || 0) + 1) % 6 === 0;
     for (const f of await find({ port, nets: nets(), extra, own })) {
+      if (!all && f.name !== p.name) continue;
       const s = await connect(key(), f.ip, f.port).catch(() => null);
       if (s?.pub === p.pub) { p.ip = f.ip; p.port = f.port; return s; }
     }
     return null;
   }
   // `which`: 'eyes' for what is asked all the time, 'hands' for what the user does, so that one never waits for the other.
-  async function session(p, which) {
+  async function session(p, which, far = true) {
     const l = now(p);
     if (l[which] && !l[which].over()) return l[which];
-    l[`${which}Coming`] ||= reach(p).finally(() => { l[`${which}Coming`] = null; });
+    l[`${which}Coming`] ||= reach(p, far).finally(() => { l[`${which}Coming`] = null; });
     l[which] = await l[`${which}Coming`];
     return l[which];
   }
-  async function look(p) {
+  async function look(p, far = true) {
     const l = now(p), t = Date.now();
     if (l.looking) return l.looking;
     return (l.looking = (async () => {
       let d = null;
-      try { const s = await session(p, 'eyes'); d = s ? await s.say({ do: 'monitor' }, 8000) : null; } catch { l.eyes = null; }
+      try { const s = await session(p, 'eyes', far); d = s ? await s.say({ do: 'monitor' }, 8000) : null; } catch { l.eyes = null; }
       if (!of(p.pub)) return null;
       const was = l.state;
       if (d?.phase) {
@@ -151,21 +157,37 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
       return d;
     })().finally(() => { l.looking = null; }));
   }
-  function start() {
-    if (timer || stopped || !peers.length) return;
-    const go = async () => { await Promise.all(peers.map(look)); if (!stopped && peers.length) { timer = setTimeout(go, front() ? LOOK_MS : CALM_MS); timer.unref?.(); } else timer = null; };
-    timer = setTimeout(go, 50);
-    timer.unref?.();
+  // Each PC has a beat of its own: one that is off does not hold up the others.
+  const beats = new Map(); // pub → { t, misses }
+  function beat(p) {
+    if (stopped || beats.has(p.pub)) return;
+    const b = { t: null, misses: 0 };
+    beats.set(p.pub, b);
+    const go = async () => {
+      const d = await look(p, b.misses % 3 === 0);
+      if (stopped || beats.get(p.pub) !== b) return;
+      b.misses = d?.phase || d?.error ? 0 : b.misses + 1;
+      const every = front() ? LOOK_MS : CALM_MS;
+      b.t = setTimeout(go, b.misses ? Math.min(SLOW_MS, Math.max(every, LOOK_MS * 2 ** Math.min(4, b.misses - 1))) : every);
+      b.t.unref?.();
+    };
+    b.t = setTimeout(go, 50);
+    b.t.unref?.();
   }
+  function rest(pub) { clearTimeout(beats.get(pub)?.t); beats.delete(pub); }
+  function start() { for (const p of peers) beat(p); }
   // One message of the user's or of the view, to this very PC. Never sent twice by itself.
   async function say(pub, msg) {
     const p = of(pub);
     if (!p || !DO.has(msg?.do)) return { error: 'This PC is not in the list.' };
     if (msg.do === 'monitor') return (await look(p)) || { lost: true };
     const act = ['message', 'answer', 'control'].includes(msg.do) && msg.op !== 'menu', which = act ? 'hands' : 'eyes';
-    const s = await session(p, which).catch(() => null);
-    if (!s) return { lost: true, sent: false };
-    try { return await s.say(msg, act ? 45_000 : 12_000); } catch { now(p)[which] = null; return { lost: true, sent: act }; }
+    for (let again = false; ; again = true) {
+      const s = await session(p, which).catch(() => null);
+      if (!s) return { lost: true, sent: false };
+      // Only what was surely not heard is said again, on a new session, once.
+      try { return await s.say(msg, act ? 45_000 : 12_000); } catch (e) { if (now(p)[which] === s) now(p)[which] = null; if (!e.unheard || again) return { lost: true, sent: act && !e.unheard }; }
+    }
   }
 
   // ---------- pairing: the same digits on both screens, allowed there, confirmed here ----------
@@ -185,6 +207,7 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
           if (r.state === 'waiting') { mine.compared = s.pin; Object.assign(mine, { state: 'waiting', pin: s.pin, pub: s.pub }); } // always our own digits
           else if (r.state === 'allowed') {
             if (of(s.pub)) { keep(s, mine); mine.state = 'kept'; return; }
+            if (peers.length >= MOST) { mine.state = 'full'; return; }
             if (mine.compared !== s.pin) { mine.state = 'known'; return; } // it knows this PC, but nobody has compared anything now
             Object.assign(mine, { state: 'confirm', pin: s.pin, pub: s.pub, session: s });
             return;
@@ -201,12 +224,12 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
     const old = of(s.pub), p = old || { pub: s.pub, home: '', away: '', seen: 0 };
     Object.assign(p, { name: at.name, ip: at.ip, port: at.port, seen: Date.now() });
     at.pub = s.pub;
-    if (!old) peers = [...peers, p].slice(-12);
+    if (!old) peers = [...peers, p];
     save();
     now(p).state = 'finding';
     tell();
-    look(p);
-    start();
+    rest(p.pub);
+    beat(p);
   }
   function confirm() {
     if (pairing?.state !== 'confirm') return pairState();
@@ -214,15 +237,29 @@ function createPeers({ key, file, name, nets = () => ({}), changed = () => {}, f
     pairing.state = 'kept';
     return pairState();
   }
-  function forget(pub) { peers = peers.filter((p) => p.pub !== pub); live.delete(pub); save(); tell(); }
+  function forget(pub) { rest(pub); peers = peers.filter((p) => p.pub !== pub); live.delete(pub); save(); tell(); }
   return {
     list, say, pair, pairState, pairStop, confirm, forget, start,
     find: () => find({ port, nets: nets(), extra, own }),
     look: (pub) => { const p = of(pub); return p ? look(p) : null; },
     // For a device of this PC: the figures of the others, as they were seen last.
     briefs: () => peers.map((p) => { const l = now(p); return { name: p.name, on: l.state === 'live', seen: p.seen, ...(l.data ? brief(l.data) : {}) }; }),
-    stop() { stopped = true; clearTimeout(timer); timer = null; pairing = null; }
+    stop() { stopped = true; for (const pub of [...beats.keys()]) rest(pub); pairing = null; }
   };
 }
 
-module.exports = { createPeers, connect, find, brief, isIp, cleanName, ownAddresses, DO };
+// The settings of a version before v0.90: remote sessions with a pairing code are PCs paired with
+// six digits now. The codes, which were passwords for everything, go; the addresses stay, to pair
+// them again. Where other PCs were let in, the sharing is switched on in its place, but not when
+// that would let devices back in that were shut out with it: then the user is told. True: changed.
+function migrate(s) {
+  if (!s.devices && !s.remoteAccess) return false;
+  const share = s.monitorShare || {}, known = Array.isArray(share.devices) ? share.devices : [];
+  if (s.remoteAccess?.enabled && !share.enabled) { if (known.length) s.shareNote = true; else s.monitorShare = { ...share, enabled: true, devices: known }; }
+  s.pairAgain = (Array.isArray(s.devices) ? s.devices : []).map((d) => { try { return { name: String(d.name || '').slice(0, 40), host: new URL(d.url).hostname }; } catch { return null; } }).filter(Boolean).slice(0, MOST);
+  delete s.devices;
+  delete s.remoteAccess;
+  return true;
+}
+
+module.exports = { migrate, createPeers, connect, find, brief, isIp, cleanName, ownAddresses, DO };
