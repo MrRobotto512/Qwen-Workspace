@@ -90,3 +90,9 @@ test('more copies than there is room for, and a dark color that counts twice', (
   assert.match(of(0.1, 0.1), /3 meshes are nearly black because a dark color counts twice \(tower/);
   for (const [m, v] of [[1, 0.1], [0.1, 1], [0.6, 0.6], [1, 0.01]]) assert.ok(!/counts twice/.test(of(m, v)), `${m} ${v}`);
 });
+
+test('moving things that never got room', () => {
+  const r = S.report(S.inspect(page([{ isLight: true }, ...Array.from({ length: 4 }, () => inst(0, 1)), inst(0, 50)])));
+  assert.match(r.text, /5 InstancedMesh have count 0[^]*4 of them have room for one copy only[^]*cars, people/);
+  assert.ok(!/room for one copy/.test(S.report(S.inspect(page([{ isLight: true }, inst(0, 50), inst(0, 1)]))).text));
+});

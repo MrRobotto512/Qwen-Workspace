@@ -15,7 +15,7 @@ function inspect(seen) {
   const scenes = (seen || []).filter((x) => x && x.isScene);
   const renderer = (seen || []).filter((x) => x && x.info && x.domElement).pop();
   if (!scenes.length || !renderer) return null;
-  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0, metal: [], white: [], twice: [], room: [], roomMost: 0, roomHas: 0, painted: 0, groups: 0, spare: 0 };
+  const out = { meshes: 0, instanced: 0, copies: 0, calls: renderer.info.render.calls, triangles: renderer.info.render.triangles, noGroups: [], lost: [], lostShare: 0, lostTop: 0, lostMats: 0, down: [], empty: [], single: [], nan: [], noPosition: [], zero: [], lights: 0, lit: 0, metal: [], white: [], twice: [], room: [], roomMost: 0, roomHas: 0, painted: 0, tiny: 0, groups: 0, spare: 0 };
   const label = (o) => o.name || (o.geometry && o.geometry.name) || (o.parent && !o.parent.isScene && o.parent.name) || '';
   const add = (list, o) => { list.push(label(o)); };
   for (const scene of scenes) {
@@ -31,7 +31,7 @@ function inspect(seen) {
       if (o.isInstancedMesh) {
         out.instanced++;
         out.copies += o.count;
-        if (!o.count) { add(out.empty, o); return; }
+        if (!o.count) { add(out.empty, o); if (o.instanceMatrix.count === 1) out.tiny++; return; }
         if (o.count > o.instanceMatrix.count) {
           add(out.room, o);
           if (o.count > out.roomMost) { out.roomMost = o.count; out.roomHas = o.instanceMatrix.count; }
@@ -134,7 +134,7 @@ function report(s) {
   if (s.noPosition.n) hints.push(`${p(s.noPosition.n, 'mesh has', 'meshes have')} a geometry without vertices${list(s.noPosition)}. Fine for an empty chunk or a trail that has not begun.`);
   if (s.zero.n) hints.push(`${p(s.zero.n, 'mesh is', 'meshes are')} scaled to zero${list(s.zero)}. Fine for a pool or an animation that has not begun.`);
   if (s.single.n >= 5) hints.push(`${num(s.single.n)} InstancedMesh have room for one copy only${list(s.single)}: the third argument of new THREE.InstancedMesh(geometry, material, count) is the most copies it can ever hold. Collect the placements first, then create each mesh with their number.`);
-  if (s.empty.n) hints.push(`${p(s.empty.n, 'InstancedMesh has', 'InstancedMesh have')} count 0 and show${s.empty.n === 1 ? 's' : ''} nothing${list(s.empty)}${s.empty.n > 3 ? '. Fine for levels of detail that are not in use, else nothing was placed' : ''}.`);
+  if (s.empty.n) hints.push(`${p(s.empty.n, 'InstancedMesh has', 'InstancedMesh have')} count 0 and show${s.empty.n === 1 ? 's' : ''} nothing${list(s.empty)}${s.empty.n > 3 ? '. Fine for levels of detail that are not in use, else nothing was placed' : ''}.${s.tiny >= 3 ? ` ${num(s.tiny)} of them have room for one copy only, so they were made before anything was placed: if they stand for moving things (cars, people), give the constructor the number of all of that type, and set mesh.count every frame after the matrices are written; code that runs later must not set it back to 0.` : ''}`);
   if (s.metal.n) hints.push(`${p(s.metal.n, 'mesh has', 'meshes have')} a metallic material (metalness 0.6 or more) and nothing to reflect${list(s.metal)}: metal shows only reflections, so it looks black. Set scene.environment, for example new THREE.PMREMGenerator(renderer).fromScene(skyScene).texture, or lower the metalness to about 0.2.`);
   if (s.twice.n >= 3) hints.push(`${num(s.twice.n)} meshes are nearly black because a dark color counts twice${list(s.twice)}: three.js multiplies material.color by the vertex colors, and both are dark. Where the parts are painted with vertex colors, make the material white: color: 0xffffff with vertexColors: true, also when a color was passed in.`);
   if (s.white.n >= 4 && s.white.n >= s.painted * 0.3) hints.push(`${num(s.white.n)} of ${num(s.painted)} meshes with vertexColors have only white in their color attribute${list(s.white)}, so they show white or grey. Something sets every color to white after the parts were colored, for example a paint(geometry, 0xffffff, jitter) that overwrites: it has to multiply the colors that are there.`);
