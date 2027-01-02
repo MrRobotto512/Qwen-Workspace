@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:">
+<title>QWS Monitor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top"><button id="pc"><i id="dot"></i><b id="pcname">QWS Monitor</b><span></span></button><em id="phase"></em><button id="stop" hidden>Stop</button></header>
+<button id="banner" hidden></button>
+<main id="page"></main>
+<form id="write" hidden><textarea id="draft" rows="1" placeholder="Write to Qwen…"></textarea><button id="send" type="submit" aria-label="Send"></button></form>
+<nav id="tabs"></nav>
+<div id="shade" hidden></div>
+<section id="sheet" hidden></section>
+<div id="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
