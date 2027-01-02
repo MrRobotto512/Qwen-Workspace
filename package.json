@@ -22,6 +22,7 @@
     "test:e2e:remote": "node test/e2e-remote.mjs",
     "test:e2e:gallery": "node test/e2e-gallery.mjs",
     "test:e2e:monitorshare": "node test/e2e-monitorshare.mjs",
+    "test:switchpcs": "node test/switchpcs.mjs",
     "test:e2e:review": "node test/e2e-review.mjs",
     "test:e2e:strata": "node test/e2e-strata.mjs",
     "test:e2e:cachekeep": "node test/e2e-cachekeep.mjs",

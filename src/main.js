@@ -534,8 +534,9 @@ let watching = 0; // commands running with a look before and after
 let watchId = 0;
 const savedAt = new Map(); // file -> when QWS itself last saved it (the editor, an edit, a revert)
 const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWorkspace('.'), abs).replace(/\\/g, '/'), Date.now()); };
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own } = {}) => {
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside } = {}) => {
   const cwd = resolveInWorkspace('.');
+  if (inside && path.resolve(inside) !== cwd) return { code: 1, output: 'Another project is open now: the command was not run.' };
   if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
   const look = async () => {
     const known = filesKnown.root === cwd ? filesKnown.files : null;

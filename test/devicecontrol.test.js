@@ -6,7 +6,7 @@ const S = require('../src/monitorshare.js');
 
 test('a project has a name and nothing else', () => {
   for (const [a, b] of [['My Game', 'My Game'], ['  a   b ', 'a b'], ['Über-App_2', 'Über-App_2'], ['x...', 'x']]) assert.strictEqual(C.folderName(a), b);
-  for (const bad of ['', '.', '..', '../x', 'a/b', 'a\\b', 'C:x', 'con', 'NUL.txt', 'a\nb/c', '-rf', '$(x)', 'a"b', 'x'.repeat(61), null, {}]) assert.strictEqual(C.folderName(bad), '', String(bad));
+  for (const bad of ['', '.', '..', '../x', 'a/b', 'a\\b', 'C:x', 'con', 'NUL.txt', 'COM¹', 'lpt².a', 'a\nb/c', '-rf', '$(x)', 'a"b', 'x'.repeat(61), null, {}]) assert.strictEqual(C.folderName(bad), '', String(bad));
 });
 test('recent projects without their paths', () => {
   const p = C.projectsOf(['C:\\Users\\me\\Games\\City', '/home/me/app'], '/home/me/app', (x) => `#${x.length}`);

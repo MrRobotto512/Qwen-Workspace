@@ -53,6 +53,7 @@
 #define BODY_MAX (2 * 1024 * 1024)
 
 typedef struct { char name[48]; char ip[24]; char id[24]; int port; } Pc; // id: one QWS, whichever address it answers from
+typedef struct { json_t *o; unsigned char to[32]; } Queued; // for one PC only, by its key: never for another one that is there by now
 typedef enum { FINDING, CHOOSING, PAIRING, CONFIRMING, REFUSED, LIVE, LOST } Screen;
 typedef unsigned char u8x;
 
@@ -67,11 +68,12 @@ static struct {
   int pcWanted;         // a known PC the user chose, -2 a new one, -1 none
   bool wantMenu;        // the menu page is on screen
   json_t *menu;         // the newest menu, until the screen takes it
-  json_t *order;        // something to steer
+  Queued order;         // something to steer
   char done[160];       // what became of it
   bool doneBad;
   json_t *data;         // the last figures
   Uint32 dataAt;
+  u8x dataFrom[32];     // the PC it came from
   char wanted[96];      // the picture to show, by its name
   char have[96];        // the one in `pic`
   bool gone;            // that one can't be shown
@@ -80,11 +82,11 @@ static struct {
   bool replaces;        // other PCs are known already
   void *pic;            // its JPEG, until the screen takes it
   size_t picLen;
-  json_t *reply;        // an answer to send
+  Queued reply;         // an answer to send
   char said[160];       // what QWS said to the last answer
   bool wantChat;        // the chat page is on screen
   json_t *chat;         // the newest chat, until the screen takes it
-  json_t *message;      // a message to send
+  Queued message;       // a message to send
   int sent;             // what became of it: 0 on its way, 1 arrived, 2 not
   int update;           // 0 nothing, 1 wanted by the user, 2 running, 3 done, 4 failed
   int updatePct;
@@ -147,10 +149,19 @@ static bool x25519(u8x *out, const u8x *scalar, const u8x *point) {
   mbedtls_ecp_group_free(&g);
   return ok && any;
 }
+// Text cut to fit, never in the middle of a letter: half a letter cannot be saved.
+static void fit(char *out, size_t n, const char *t) {
+  size_t l = strlen(t);
+  if (l >= n) { l = n - 1; while (l && ((unsigned char)t[l] & 0xC0) == 0x80) l--; }
+  memmove(out, t, l);
+  memset(out + l, 0, n - l);
+}
+static int savedCur = -1; // the last used PC as the file has it
 static void saveConfig(void) {
   mkdir(CONFIG_DIR, 0777);
-  char path[256], hex[65];
+  char path[256], fresh[264], hex[65];
   configPath(path, sizeof path);
+  snprintf(fresh, sizeof fresh, "%s.new", path);
   toHex(hex, secret, 32);
   json_t *pcs = json_array(), *j = json_pack("{s:s, s:i, s:i, s:o}", "secret", hex, "port", searchPort, "last", cur, "pcs", pcs);
   for (int i = 0; i < nKnown; i++) {
@@ -158,13 +169,17 @@ static void saveConfig(void) {
     toHex(hex, k->pub, 32);
     json_array_append_new(pcs, json_pack("{s:s, s:s, s:s, s:s, s:s, s:i}", "pub", hex, "name", k->name, "ip", k->ip, "home", k->home, "away", k->away, "port", k->port));
   }
-  if (j) { json_dump_file(j, path, JSON_INDENT(2)); json_decref(j); }
+  // A whole new file first: an interruption must not cost the key and every PC.
+  if (j && !json_dump_file(j, fresh, JSON_INDENT(2)) && rename(fresh, path)) { remove(path); rename(fresh, path); } // the SD card does not replace a file by renaming
+  json_decref(j);
+  savedCur = cur;
 }
 static void copyText(char *out, size_t n, json_t *o, const char *k) { const char *t = json_string_value(json_object_get(o, k)); snprintf(out, n, "%s", t ? t : ""); }
 static bool loadConfig(void) {
   char path[256];
   configPath(path, sizeof path);
   json_t *j = json_load_file(path, 0, NULL);
+  if (!j) { strcat(path, ".new"); j = json_load_file(path, 0, NULL); } // interrupted between the two
   bool have = fromHex(secret, json_string_value(json_object_get(j, "secret")), 32);
   int port = (int)json_integer_value(json_object_get(j, "port"));
   if (port > 0 && port < 65536) searchPort = port;
@@ -189,6 +204,7 @@ static bool loadConfig(void) {
   }
   cur = json_is_integer(json_object_get(j, "last")) ? (int)json_integer_value(json_object_get(j, "last")) : 0;
   if (cur < 0 || cur >= nKnown) cur = nKnown ? 0 : -1;
+  savedCur = cur;
   json_decref(j);
   if (!have) { randomBytes(secret, 32); nKnown = 0; cur = -1; }
   if (!x25519(mine, secret, NULL)) return false;
@@ -429,12 +445,44 @@ static void search(int ms) {
 
 static void nap(int ms) { for (; ms > 0 && !quitting(); ms -= 100) SDL_Delay(100); }
 
+static u8x seenPc[32]; // the PC whose figures the user has before them (the screen's thread)
+// `lock` is held. Only while that PC is there: nothing is carried out much later.
+static bool queueUp(Queued *q, json_t *o) {
+  json_decref(q->o);
+  q->o = NULL;
+  if (o && (S.screen != LIVE || memcmp(seenPc, S.dataFrom, 32))) { json_decref(o); o = NULL; }
+  q->o = o;
+  memcpy(q->to, seenPc, 32);
+  return o != NULL;
+}
+static void unsent(Queued *q) {
+  if (!q->o) return;
+  const char *why = "Not sent: the PC is not there any more.";
+  json_decref(q->o);
+  q->o = NULL;
+  if (q == &S.order) { snprintf(S.done, sizeof S.done, "%s", why); S.doneBad = true; }
+  else snprintf(S.said, sizeof S.said, "%s", why);
+  if (q == &S.message) S.sent = 2;
+  S.dirty = true;
+}
+static void dropQueue(void) {
+  SDL_LockMutex(lock);
+  unsent(&S.reply);
+  unsent(&S.message);
+  unsent(&S.order);
+  SDL_UnlockMutex(lock);
+}
+static json_t *take(Queued *q) { // `lock` is held
+  if (q->o && memcmp(q->to, L.pc, 32)) unsent(q);
+  json_t *o = q->o;
+  q->o = NULL;
+  return o;
+}
 // An answer of the user goes out first; then the picture that is wanted.
 static void errands(const Pc *pc) {
   int status;
   SDL_LockMutex(lock);
-  json_t *reply = S.reply;
-  S.reply = NULL;
+  json_t *reply = take(&S.reply);
   char want[96];
   strcpy(want, strcmp(S.wanted, S.have) ? S.wanted : "");
   SDL_UnlockMutex(lock);
@@ -566,8 +614,7 @@ static char chatRev[20];
 static void chatErrands(const Pc *pc, bool may) {
   int status;
   SDL_LockMutex(lock);
-  json_t *m = S.message;
-  S.message = NULL;
+  json_t *m = take(&S.message);
   bool want = S.wantChat;
   SDL_UnlockMutex(lock);
   if (m) {
@@ -600,12 +647,12 @@ static void remember(const Pc *pc, json_t *j) {
   json_t *at = json_object_get(j, "at");
   Known k = known[cur];
   const char *name = json_string_value(json_object_get(j, "pc")), *home = json_string_value(json_array_get(json_object_get(at, "home"), 0)), *away = json_string_value(json_object_get(at, "away"));
-  if (name) snprintf(k.name, sizeof k.name, "%.47s", name);
-  if (home && *home) snprintf(k.home, sizeof k.home, "%.23s", home);
-  if (at) snprintf(k.away, sizeof k.away, "%.23s", away ? away : "");
-  snprintf(k.ip, sizeof k.ip, "%s", pc->ip);
+  if (name) fit(k.name, sizeof k.name, name);
+  if (home && *home) fit(k.home, sizeof k.home, home);
+  if (at) fit(k.away, sizeof k.away, away ? away : "");
+  fit(k.ip, sizeof k.ip, pc->ip);
   k.port = pc->port;
-  if (!memcmp(&k, &known[cur], sizeof k)) return;
+  if (!memcmp(&k, &known[cur], sizeof k) && savedCur == cur) return;
   SDL_LockMutex(lock);
   known[cur] = k;
   SDL_UnlockMutex(lock);
@@ -615,8 +662,7 @@ static void remember(const Pc *pc, json_t *j) {
 static void menuErrands(const Pc *pc, bool may) {
   int status;
   SDL_LockMutex(lock);
-  json_t *o = S.order;
-  S.order = NULL;
+  json_t *o = take(&S.order);
   bool want = S.wantMenu;
   SDL_UnlockMutex(lock);
   if (o) {
@@ -646,9 +692,6 @@ static bool follow(Pc pc, int as) {
   bool met = false;
   char compared[8] = ""; // the digits the user saw
   bool chatOk = false;    // may this console show the chat?
-  SDL_LockMutex(lock);
-  S.again = false;
-  SDL_UnlockMutex(lock);
   L.up = false;
   chatRev[0] = 0;
   while (!quitting()) {
@@ -667,6 +710,7 @@ static bool follow(Pc pc, int as) {
       met = true;
     }
     if (!there && !met && as >= 0) return false; // the next address
+    if (there && cur >= 0 && !trusted()) { L.up = false; return met; } // another computer has this address by now: no pairing with it here
     bool ours = there && trusted();
     json_t *j = ours ? talkJson(&pc, json_pack("{s:s}", "do", "monitor"), &status, ASKING) : NULL;
     const char *err = json_string_value(json_object_get(j, "error"));
@@ -676,6 +720,13 @@ static bool follow(Pc pc, int as) {
       if (strcmp(pc.name, known[cur].name)) snprintf(pc.name, sizeof pc.name, "%s", known[cur].name);
       json_t *pics = json_object_get(j, "pictures");
       SDL_LockMutex(lock);
+      if (memcmp(S.dataFrom, L.pc, 32)) { // nothing of another PC stays
+        memcpy(S.dataFrom, L.pc, 32);
+        json_decref(S.chat);
+        json_decref(S.menu);
+        S.chat = S.menu = NULL;
+        S.wanted[0] = S.have[0] = S.done[0] = S.said[0] = 0;
+      }
       json_decref(S.data);
       S.data = json_incref(j);
       S.dataAt = SDL_GetTicks();
@@ -729,7 +780,7 @@ static bool follow(Pc pc, int as) {
             memset(&known[at], 0, sizeof known[at]);
           }
           memcpy(known[at].pub, L.pc, 32);
-          snprintf(known[at].name, sizeof known[at].name, "%.47s", name);
+          fit(known[at].name, sizeof known[at].name, name);
           snprintf(known[at].ip, sizeof known[at].ip, "%s", pc.ip);
           known[at].port = pc.port;
           cur = at;
@@ -740,11 +791,12 @@ static bool follow(Pc pc, int as) {
       else if (st && !strcmp(st, "busy")) show(REFUSED, "%s is asking about another device. This goes on by itself.", name);
     } else missed++;
     json_decref(j);
+    if (missed >= 3) dropQueue();
     if (missed >= 3) show(LOST, "No answer from %s (%s). Is QWS 0.83 or newer running there?", pc.name, pc.ip);
     SDL_LockMutex(lock);
-    bool hurry = S.reply || S.message || S.order || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
+    bool hurry = S.reply.o || S.message.o || S.order.o || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
     SDL_UnlockMutex(lock);
-    if (missed >= 4 && as >= 0) return met; // gone: another way to it, home or Tailscale, is tried
+    if (missed >= 4 && met && cur >= 0) return met; // gone: another way to it, home or Tailscale, is tried
     nap(missed >= 3 ? 3000 : hurry ? 100 : 1000);
   }
   return met;
@@ -761,42 +813,68 @@ static bool visit(int i) {
     snprintf(pc.name, sizeof pc.name, "%s", k.name);
     if (follow(pc, i)) return true;
     SDL_LockMutex(lock);
-    bool stop = S.again || S.quit;
+    bool stop = S.again || S.quit || S.pick >= 0;
     SDL_UnlockMutex(lock);
     if (stop) return false;
   }
   return false;
 }
+// After a PC: the one that is known now, or the last one again.
+static int settle(int last) {
+  SDL_LockMutex(lock);
+  if (cur >= 0) last = cur;
+  else cur = last;
+  SDL_UnlockMutex(lock);
+  return last;
+}
 static int network(void *unused) {
   (void)unused;
-  int want = cur; // the PC from last time first
+  int last = cur; // the PC from last time first, and again after every stranger
   while (!quitting()) {
+    dropQueue();
     SDL_LockMutex(lock);
     S.again = false;
     S.pick = -1;
     S.npcs = 0;
-    if (S.pcWanted >= 0 && S.pcWanted < nKnown) want = S.pcWanted;
-    else if (S.pcWanted == -2) want = -1; // a new one
+    int want = S.pcWanted == -2 ? -1 : S.pcWanted >= 0 && S.pcWanted < nKnown ? S.pcWanted : last; // -2: a new one
     S.pcWanted = -1;
     Pc typedPc = { .name = "your PC", .port = PORT };
     strcpy(typedPc.ip, S.manual);
     S.manual[0] = 0;
+    if (typedPc.ip[0] || want < 0) cur = -1;
     SDL_UnlockMutex(lock);
-    if (typedPc.ip[0]) { show(FINDING, "%s", ""); follow(typedPc, -1); want = cur; continue; }
-    if (want >= 0) show(FINDING, "%s", known[want].name);
-    if (want >= 0 && visit(want)) { want = cur; continue; } // it was there and is gone: from the start
+    if (typedPc.ip[0]) { show(FINDING, "%s", ""); follow(typedPc, -1); last = settle(last); continue; }
     show(FINDING, "%s", want >= 0 ? known[want].name : "");
-    for (int round = 0; !quitting(); round++) {
+    if (want >= 0 && visit(want)) { last = settle(last); continue; } // it was there and is gone: from the start
+    int tried = 0;
+    for (int round = 1; !quitting(); round++) {
       search(1500);
       SDL_LockMutex(lock);
       if (S.again) { SDL_UnlockMutex(lock); break; }
       int n = S.npcs, pick = S.pick;
-      if (n == 1 && pick < 0) pick = S.pick = 0;
-      Pc pc = pick >= 0 && pick < n ? S.pcs[pick] : (Pc){ 0 };
-      if (n > 1 && pick < 0) { S.screen = CHOOSING; S.dirty = true; }
+      // Of itself only the PC that is meant, or the very first one. Any other is the user's choice:
+      // on a network of strangers somebody may answer who is none of theirs.
+      if (n == 1 && pick < 0 && !nKnown) pick = S.pick = 0;
+      Pc pcs[MAX_PC];
+      memcpy(pcs, S.pcs, sizeof pcs);
       SDL_UnlockMutex(lock);
-      if (pc.ip[0]) { follow(pc, -1); want = cur; break; }
-      if (want >= 0 && !n && round % 3 == 2) break; // the known addresses again: Tailscale may have come up
+      if (pick >= 0 && pick < n) {
+        SDL_LockMutex(lock);
+        cur = -1;
+        SDL_UnlockMutex(lock);
+        follow(pcs[pick], -1);
+        last = settle(last);
+        break;
+      }
+      bool back = false;
+      if (want >= 0) {
+        for (; tried < n && !back; tried++) back = follow(pcs[tried], want); // it may have a new address at home
+        if (!back && round % 3 == 0) { tried = 0; back = visit(want); } // Tailscale may have come up
+      }
+      if (back) { last = settle(last); break; }
+      SDL_LockMutex(lock);
+      if (n && S.screen != CHOOSING) { S.screen = CHOOSING; S.dirty = true; }
+      SDL_UnlockMutex(lock);
     }
   }
   return 0;
@@ -1182,6 +1260,7 @@ static void scrollChat(double by) {
 }
 // The chat that is open in QWS, from the menu's list.
 static json_t *menuNow;
+static bool fromSeen(void) { return !memcmp(S.dataFrom, seenPc, 32); } // `lock` is held: what came belongs to what is on screen
 static const char *chatIdNow(void) {
   json_t *chats = json_object_get(menuNow, "chats");
   for (size_t i = 0; i < json_array_size(chats); i++) if (json_is_true(json_object_get(json_array_get(chats, i), "open"))) return str(json_array_get(chats, i), "id");
@@ -1191,8 +1270,8 @@ static void drawChat(json_t *d) {
   mayChat = json_is_true(json_object_get(d, "mayChat"));
   mayWrite = mayChat && json_is_true(json_object_get(d, "mayWrite"));
   SDL_LockMutex(lock);
-  json_t *fresh = S.chat;
-  S.chat = NULL;
+  json_t *fresh = fromSeen() ? S.chat : NULL;
+  if (fresh) S.chat = NULL;
   int sent = S.sent;
   char said[160];
   strcpy(said, S.said);
@@ -1263,9 +1342,7 @@ static void sendDraft(void) {
   if (sending || !mayWrite || !chatSeen || !draft[n]) return;
   if (!mid[0]) { u8x b[8]; randomBytes(b, 8); toHex(mid, b, 8); }
   SDL_LockMutex(lock);
-  json_decref(S.message);
-  S.message = json_pack("{s:s, s:s, s:s, s:s}", "do", "message", "id", chatId, "mid", mid, "text", draft);
-  S.sent = S.message ? 0 : 2;
+  S.sent = queueUp(&S.message, json_pack("{s:s, s:s, s:s, s:s}", "do", "message", "id", chatId, "mid", mid, "text", draft)) ? 0 : 2;
   S.said[0] = 0;
   S.dirty = true;
   SDL_UnlockMutex(lock);
@@ -1305,8 +1382,14 @@ static Row *row(What what, const char *t, const char *side) {
 }
 static bool can(int i) { return i >= 0 && i < nRowsM && rows[i].what != HEAD; }
 static void step(int by) { int i = at; do i += by; while (i >= 0 && i < nRowsM && !can(i)); if (can(i)) at = i; }
+static bool menuTurned = true; // the lists are others because the user did something
+static Uint32 menuHold;        // until then a press was meant for a row that is gone
+static int touched;
 static void buildMenu(json_t *d) {
-  Row keep = can(at) ? rows[at] : (Row){ 0 };
+  Row keep = !menuTurned && can(at) ? rows[at] : (Row){ 0 };
+  if (menuTurned) at = 0;
+  menuTurned = false;
+  bool found = keep.what == HEAD;
   nRowsM = 0;
   if (newName[0]) {
     char t[300];
@@ -1353,7 +1436,8 @@ static void buildMenu(json_t *d) {
     row(NEWPC, "Another PC…", "");
   }
   (void)d;
-  for (int i = 0; keep.what != HEAD && i < nRowsM; i++) if (rows[i].what == keep.what && rows[i].n == keep.n && !strcmp(rows[i].id, keep.id)) { at = i; break; } // the lists move, the choice does not
+  for (int i = 0; keep.what != HEAD && i < nRowsM; i++) if (rows[i].what == keep.what && rows[i].n == keep.n && !strcmp(rows[i].id, keep.id)) { at = i; found = true; break; } // the lists move, the choice does not
+  if (!found) { at = 0; touched = -1; menuHold = SDL_GetTicks() + 1200; }
   if (!can(at)) { at = 0; while (at < nRowsM && !can(at)) at++; }
 }
 #define ROW_H 42
@@ -1363,7 +1447,7 @@ static void drawMenu(json_t *d) {
   mayControl = json_is_true(json_object_get(d, "mayControl"));
   menuBusy = json_is_true(json_object_get(d, "busy"));
   SDL_LockMutex(lock);
-  if (S.menu) { json_decref(menuNow); menuNow = S.menu; S.menu = NULL; }
+  if (S.menu && fromSeen()) { json_decref(menuNow); menuNow = S.menu; S.menu = NULL; }
   char done[160];
   strcpy(done, S.done);
   bool bad = S.doneBad;
@@ -1389,15 +1473,13 @@ static void drawMenu(json_t *d) {
 static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max);
 static void order(const char *op, const char *id, const char *name, const char *github) {
   SDL_LockMutex(lock);
-  json_decref(S.order);
-  S.order = json_pack("{s:s, s:s, s:s, s:s, s:s}", "do", "control", "op", op, "id", id, "name", name, "github", github);
-  strcpy(S.done, "One moment…");
-  S.doneBad = false;
+  S.doneBad = !queueUp(&S.order, json_pack("{s:s, s:s, s:s, s:s, s:s}", "do", "control", "op", op, "id", id, "name", name, "github", github));
+  strcpy(S.done, S.doneBad ? "Not sent: the PC is not there." : "One moment…");
   S.dirty = true;
   SDL_UnlockMutex(lock);
 }
 static void pickMenu(void) {
-  if (!can(at)) return;
+  if (!can(at) || menuTurned || (int)(SDL_GetTicks() - menuHold) < 0) return;
   Row r = rows[at];
   if (r.what == STOP) order("stop", chatIdNow(), "", "");
   else if (r.what == NEWCHAT) order("newchat", "", "", "");
@@ -1405,11 +1487,11 @@ static void pickMenu(void) {
   else if (r.what == PROJECT) order("openproject", r.id, "", "");
   else if (r.what == NEWPROJECT && !newName[0]) {
     char out[260] = "";
-    if (typeAnswer("It becomes a folder in \"QWS Projects\" on the PC.", "Name of the new project", "", out, sizeof out, 60)) { snprintf(newName, sizeof newName, "%s", out); at = 1; }
+    if (typeAnswer("It becomes a folder in \"QWS Projects\" on the PC.", "Name of the new project", "", out, sizeof out, 60)) { snprintf(newName, sizeof newName, "%s", out); menuTurned = true; }
   } else if (r.what == NEWPROJECT) {
     if (r.n < 4) order("newproject", "", newName, r.n == 2 ? "private" : r.n == 3 ? "public" : "");
     newName[0] = 0;
-    at = 1;
+    menuTurned = true;
   } else {
     SDL_LockMutex(lock);
     if (r.what == NEWPC || r.n != cur) { S.pcWanted = r.what == NEWPC ? -2 : r.n; S.again = true; }
@@ -1424,6 +1506,7 @@ static void pickMenu(void) {
 static char askId[48];          // the one on screen; answers are collected for it
 static char hidden[48];         // put aside with B, or answered
 static int askAt, choice, touched = -1; // which question of several, which row
+static int pickAt; // of the PCs that were found
 static char answers[4][1024];
 static json_t *askShown;        // the one on screen, word for word: it goes back with the answer
 static Uint32 sure;             // since when "Allow" of a risky step waits for a second press
@@ -1437,9 +1520,8 @@ static json_t *asking(json_t *d) {
 }
 static void sendAnswer(json_t *value) { // takes value
   SDL_LockMutex(lock);
-  json_decref(S.reply);
-  S.reply = json_pack("{s:s, s:s, s:o, s:O}", "do", "answer", "id", askId, "value", value, "shown", askShown);
-  S.said[0] = 0;
+  bool on = queueUp(&S.reply, json_pack("{s:s, s:s, s:o, s:O}", "do", "answer", "id", askId, "value", value, "shown", askShown));
+  snprintf(S.said, sizeof S.said, "%s", on ? "" : "Not sent: the PC is not there.");
   SDL_UnlockMutex(lock);
   snprintf(hidden, sizeof hidden, "%s", askId);
 }
@@ -1538,10 +1620,22 @@ static void drawUpdate(int st, int pct, const char *note) {
 static void logo(int y) {
   text(F38, 0, y, W, 1, TEXT, "QWS Monitor");
 }
+// Another PC is on screen: nothing of the one before may be used for it. A draft stays.
+static void otherPc(void) {
+  chatSeen = sending = false;
+  nLines = 0;
+  chatId[0] = mid[0] = hidden[0] = newName[0] = 0;
+  json_decref(menuNow);
+  json_decref(askShown);
+  menuNow = askShown = NULL;
+  menuTurned = true;
+}
 static void draw(void) {
   SDL_LockMutex(lock);
   Screen s = S.screen;
   json_t *d = json_incref(S.data);
+  if (memcmp(seenPc, S.dataFrom, 32)) { memcpy(seenPc, S.dataFrom, 32); otherPc(); }
+  int chosen = pickAt;
   char pin[8], note[160], said[160];
   strcpy(pin, S.pin);
   strcpy(said, S.said);
@@ -1581,9 +1675,10 @@ static void draw(void) {
     text(F26, 60, 460, W - 120, 1, GREEN, "−  Yes, the same number          B  No");
   } else if (s == CHOOSING) {
     logo(90);
-    text(F26, 60, 180, W - 120, 1, DIM, "More than one QWS was found. Touch the one you want.");
+    text(F26, 60, 180, W - 120, 1, DIM, note[0] ? "Not found yet. These answer here: choose one only if it is yours." : "Choose your PC.");
     for (int i = 0; i < n; i++) {
       panel(340, 240 + i * 66, 600, 56);
+      if (i == chosen) fill(340, 240 + i * 66, 6, 56, ACCENT);
       text(F26, 360, 250 + i * 66, 380, 0, TEXT, pcs[i].name);
       text(F20, 740, 254 + i * 66, 180, 2, FAINT, pcs[i].ip);
     }
@@ -1605,7 +1700,7 @@ static void draw(void) {
   }
   else if (live && newer(str(d, "app"), myVersion())) textf(F16, 760, H - 26, 500, 2, ACCENT, "Version %s is there. −: update", str(d, "app"));
   if (up && live) drawUpdate(up, upPct, upNote);
-  text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : nKnown > 1 ? "Left / Right  Another PC      X  Find again      Y  Enter an address      +  Close" : "X  Find again      Y  Enter an address      +  Close");
+  text(F16, 20, H - 26, 740, 0, FAINT, s == LIVE ? keys : s == CHOOSING ? "Up / Down  Choose      A  Open      X  Find again      Y  Enter an address      +  Close" : nKnown > 1 ? "Left / Right  Another PC      X  Find again      Y  Enter an address      +  Close" : "X  Find again      Y  Enter an address      +  Close");
   json_decref(d);
   SDL_RenderPresent(R);
 }
@@ -1650,7 +1745,13 @@ static void writeMessage(void) {
 // The buttons, by the letters a PC uses for them in tests.
 static void key(char k) {
   SDL_LockMutex(lock);
-  if ((S.screen == FINDING || S.screen == LOST || S.screen == REFUSED) && (k == 'l' || k == 'r') && nKnown > 1) { // another known PC, also while this one is not there
+  if (S.screen == CHOOSING) {
+    if (S.npcs && k == 'u') pickAt = (pickAt + S.npcs - 1) % S.npcs;
+    if (S.npcs && k == 'd') pickAt = (pickAt + 1) % S.npcs;
+    if (k == 'a' && pickAt < S.npcs) S.pick = pickAt;
+    S.dirty = true;
+  }
+  if ((S.screen == FINDING || S.screen == CHOOSING || S.screen == LOST || S.screen == REFUSED) && (k == 'l' || k == 'r') && nKnown) { // another known PC, also while this one is not there
     int from = S.pcWanted >= 0 ? S.pcWanted : cur >= 0 ? cur : 0;
     S.pcWanted = (from + (k == 'r' ? 1 : nKnown - 1)) % nKnown;
     S.again = true;
@@ -1691,7 +1792,7 @@ static void key(char k) {
     if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; json_decref(askShown); askShown = NULL; } // from its start
     else if (k == 'a' && page == 2) writeMessage();
     else if (k == 'a' && page == 3) pickMenu();
-    if (k == 'b' && page == 3) newName[0] = 0;
+    if (k == 'b' && page == 3 && newName[0]) { newName[0] = 0; menuTurned = true; }
     if (page == 3 && k == 'u') step(-1);
     if (page == 3 && k == 'd') step(1);
     if (k == 't') page = (page + 1) % 4;
