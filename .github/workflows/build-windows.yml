@@ -103,6 +103,7 @@ jobs:
       - run: xvfb-run -a npm run test:e2e:helper
       - run: xvfb-run -a npm run test:e2e:powershell
       - run: xvfb-run -a npm run test:e2e:guards
+      - run: xvfb-run -a npm run test:e2e:install
       - run: xvfb-run -a npm run test:e2e:monitor
       - run: xvfb-run -a npm run test:e2e:circles
       - run: xvfb-run -a npm run test:e2e:blender

@@ -534,7 +534,20 @@ let watching = 0; // commands running with a look before and after
 let watchId = 0;
 const savedAt = new Map(); // file -> when QWS itself last saved it (the editor, an edit, a revert)
 const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWorkspace('.'), abs).replace(/\\/g, '/'), Date.now()); };
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside } = {}) => {
+// Programs that get installed: what is there before and after (installs.js).
+const Installs = require('./installs.js');
+let installsStore = null;
+const installs = () => (installsStore ||= Installs.createInstalls({ env: commandEnv, dir: path.join(app.getPath('userData'), 'installers') }));
+ipcMain.handle('installs:have', (_e, target) => installs().have(String(target || '').slice(0, 300)));
+ipcMain.handle('installs:open', (_e, target) => installs().open(String(target || '').slice(0, 2000), resolveInWorkspace('.')));
+ipcMain.handle('installs:stop', () => installs().stop());
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs, owner, opts) => {
+  const installer = owner ? Installs.installerIn(rawCommand) : '';
+  const before = installer ? await installs().look().catch(() => null) : null;
+  const r = await runWatched(rawCommand, timeoutMs, owner, opts);
+  return before ? { ...r, installer: { file: installer, added: r.code === 0 ? await installs().compare(before).catch(() => null) : null } } : r;
+});
+async function runWatched(rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside } = {}) {
   const cwd = resolveInWorkspace('.');
   if (inside && path.resolve(inside) !== cwd) return { code: 1, output: 'Another project is open now: the command was not run.' };
   if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
@@ -560,7 +573,7 @@ ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = nu
   } finally {
     if (--watching === 0) savedAt.clear();
   }
-});
+}
 async function runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet } = {}) {
   const shimmed = await shimPython3(rawCommand, cwd);
   let { command, note } = shimmed;

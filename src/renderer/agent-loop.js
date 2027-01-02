@@ -67,7 +67,7 @@ function systemPrompt(c) {
       '- When a task looks like earlier work (a recurring error, a toolchain or app type you set up before), search_history finds how it was done. When the user states a lasting fact about themselves or their setup (their machines, OS, preferred stacks), save it with remember.',
       '- When you need several independent lookups (reads, searches, listings), request them all in the same reply; they run in parallel. Edits and commands run one at a time, in the order you give them.',
       subagentsAvailable(c) ? `- delegate_tasks hands subtasks to fresh agents${parallelSubagents() ? ' (at the same time, on your other machines)' : activeHelper() ? ' (a "light" one runs on a second, smaller model at the same time as the others)' : ''}. Give each its own files and all the context it needs; do dependent steps yourself. Pick each one's tier: "strong" for work that needs the best model or fresh eyes (writing or reviewing a spec, design, a bug you could not fix, verifying finished work), "light" for simple mechanical work, else "mid".` : null,
-      '- Install what the task needs instead of asking the user to do it by hand: when a command fails because a program is "not found" or "not recognized" (a compiler, SDK, CLI or build tool), install the missing tool with install_app (a winget id like "OpenJS.NodeJS" or "Rustlang.Rustup", or a plain name) — or install_git for Git — then retry.',
+      '- Install what the task needs instead of asking the user to do it by hand: when a command fails because a program is "not found" or "not recognized" (a compiler, SDK, CLI or build tool), install the missing tool with install_app (a winget id like "OpenJS.NodeJS" or "Rustlang.Rustup", or a plain name) — or install_git for Git — then retry. When it is not in winget, look for a Docker image or a portable version first; an installer that has to be clicked through is opened with the installer argument of install_app, never run silently by guessing its switches.',
       '- A build or install that takes long is normal: pass timeout_seconds (up to 3600) to run_command instead of splitting the build or giving up when the 2-minute default cuts it off.',
       '- Windows "permission" errors usually are not about rights: "Filename too long" means long paths — run `git config --global core.longpaths true` (the app enables this when git is available) and retry, or clone to a short path like D:/dev. "Access is denied" during a build usually means the folder is protected (never work in Program Files or C:/Windows — use the project folder), synced by OneDrive, or a file is locked by a previous build (retry, or kill leftover MSBuild/cmake processes with taskkill). You already run with the user\'s full rights and cannot elevate a command; if something genuinely needs administrator rights, say so and ask the user to run that one step.',
       state.settings.stopRule !== false ? FailStreak.SYSTEM_LINE : null,
@@ -950,6 +950,8 @@ async function executeTool(c, call, row) {
         row.setBody(r.output || '(no output)');
         state.fileIndex = null;
         renderTree();
+        const hollow = InstallHelp.hollow(r.installer);
+        if (hollow) return { result: `Exit code: ${r.code}\n${await fitResult(c, r.output || '(no output)', 'install')}\n${hollow}`, meta: 'nothing installed', failed: true };
         const almost = LookFor.missed(r.code, r.output) ? await almostThere(cmd).catch(() => '') : '';
         const streak = streakAfter(c, 'cmd', cmd, r.code === 0, r.output);
         const hint = [ToolParse.cmdShellHint(cmd, r.output, state.ws?.platform), r.code !== 0 ? ToolParse.apiErrorHint(r.output) : '', r.code !== 0 && !/consult_planner|Stop now/.test(streak) && state.settings.consultFreely && heavyOverride() ? 'If the cause is not clear, ask consult_planner (paste this error) before trying another fix.' : '', streak].filter(Boolean).join('\n');
@@ -1134,35 +1136,42 @@ async function executeTool(c, call, row) {
       case 'install_app': {
         const id = String(args.id || '').trim();
         const nm = String(args.name || '').trim();
-        if (!id && !nm) return { result: 'Error: provide an app id or name to install.' };
-        const target = id || nm;
-        const q = (x) => `"${String(x).replace(/"/g, '')}"`;
+        const file = String(args.installer || '').trim();
+        if (!id && !nm && !file) return { result: 'Error: provide an app id or name to install.' };
+        const target = id || nm || file;
+        const q = (x) => `"${String(x).replace(/["%]/g, '')}"`;
         const mac = state.ws?.platform === 'darwin' || state.appInfo?.platform === 'darwin';
-        const cmd = mac
-          ? `brew install ${args.cask ? '--cask ' : ''}${q(target)}`
-          : `winget install ${id ? `-e --id ${q(id)}` : q(nm)} --accept-package-agreements --accept-source-agreements --silent`;
+        setActivity(c, 'Looking at what this PC already has');
+        const have = args.again || mac ? { programs: [], images: [] } : await api.installsHave(`${id} ${nm}`.trim() && !file ? target : `${nm} ${file}`).catch(() => ({ programs: [], images: [] }));
+        const again = 'If that is not enough, call install_app again with again: true.';
+        if (!file && have.programs.length) return { result: `Nothing was installed: this PC already has ${have.programs.map((p) => `${p.name}${p.version && !p.name.includes(p.version) ? ` ${p.version}` : ''}${p.where ? ` in ${p.where}` : ''}`).join('; ')}. Use it; when its command is not found, use its full path. ${again}`, meta: 'already there' };
+        if (file) return openInstaller(c, row, file, have.images, again);
+        const install = `winget install ${id ? `-e --id ${q(id)}` : q(nm)} --accept-package-agreements --accept-source-agreements --silent`;
+        const cmd = mac ? `brew install ${args.cask ? '--cask ' : ''}${q(target)}` : install;
         if (needsApproval('command', cmd)) {
-          const ok = await row.requestApproval({ kind: 'command', question: `Install ${target} with winget?`, command: cmd, dangerous: false });
+          const ok = await row.requestApproval({ kind: 'command', question: `Install ${target} with ${mac ? 'Homebrew' : 'winget'}?`, command: cmd, dangerous: false });
           if (!ok) return { result: 'The user declined to install this app. Do not retry; ask how they would like to proceed.', rejected: true };
         }
         showTerminal(true, false);
-        termWrite(`\n❯ ${cmd}  (Qwen)\n`, 'term-cmd');
         setActivity(c, `Installing ${target}`);
-        const r = await api.runCommand(cmd, 20 * 60_000);
-        termWrite(`[exit code ${r.code}]\n`, 'term-exit');
+        const go = async (x) => {
+          termWrite(`\n❯ ${x}  (Qwen)\n`, 'term-cmd');
+          const r = await api.runCommand(x, 20 * 60_000);
+          termWrite(`[exit code ${r.code}]\n`, 'term-exit');
+          return r;
+        };
+        // For this user first: that needs no administrator, so it also works when nobody is at the PC.
+        let r = await go(mac ? cmd : `${cmd} --scope user`);
+        if (!mac && InstallHelp.noUserScope(r)) r = await go(cmd);
         row.setBody(r.output || '(no output)');
         if (mac && /brew: command not found|not found: brew/i.test(r.output)) {
           return { result: 'Homebrew is not installed. Ask the user to install it from https://brew.sh (it needs their password), then retry. Do not try to install Homebrew yourself.', failed: true };
         }
-        if (!mac && /not recognized|is not recognized as|'winget' is not|cannot find the path/i.test(r.output)) {
-          return { result: "winget isn't available on this PC. Install \"App Installer\" from the Microsoft Store (or update Windows) to enable app installs. For Git specifically, use the install_git tool instead, which doesn't need winget.", failed: true };
-        }
         if (mac && /No available formula|No casks found|Did you mean/i.test(r.output)) {
           return { result: `Homebrew couldn't match "${target}".\n${truncate(r.output, c)}\nRetry with the exact formula or cask name (set cask: true for GUI apps), or search with run_command: brew search ${q(target)}.`, failed: true };
         }
-        if (!mac && /No package found|Multiple packages found/i.test(r.output)) {
-          return { result: `winget couldn't uniquely match "${target}".\n${truncate(r.output, c)}\nRetry install_app with an exact winget id (e.g. "Kitware.CMake").`, failed: true };
-        }
+        const why = mac ? '' : InstallHelp.explain(r, target, have);
+        if (why) return { result: `${why.text}${why.output ? `\n${truncate(r.output, c)}` : ''}`, meta: why.ok ? 'already there' : 'not installed', failed: !why.ok };
         if (r.code === 0) {
           return { result: `Exit code: 0\n${truncate(r.output || '(no output)', c)}\nThe install succeeded. PATH is refreshed automatically, so the installed command works in your next run_command. If it still is not found, use its full install path instead of reinstalling.`, meta: 'installed' };
         }
@@ -1173,6 +1182,24 @@ async function executeTool(c, call, row) {
     }
   } catch (e) {
     return { result: `Error: ${e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')}` };
+  }
+}
+
+// An installer that has to be clicked through: opened on the PC, after a yes in every mode.
+async function openInstaller(c, row, file, images, again) {
+  if ((state.appInfo?.platform || state.ws?.platform) !== 'win32') return { result: 'Error: `installer` works on Windows only.', failed: true };
+  if (images.length) return { result: InstallHelp.useImage(images, again), meta: 'Docker has it' };
+  const ok = await row.requestApproval({ kind: 'command', question: 'Open this installer on the PC? You click through it there.', command: `${/^https?:/i.test(file) ? 'Download and open' : 'Open'}: ${file}`, dangerous: true, careful: 'Allow it only when you know this program and where it comes from.' });
+  if (!ok) return { result: 'The user declined to open this installer. Do not retry it; ask how they would like to proceed.', rejected: true };
+  setActivity(c, 'Waiting for the installer on the PC');
+  const watch = setInterval(() => { if (c.stopRequested) api.installsStop(); }, 400);
+  try {
+    const r = await api.installsOpen(file);
+    const text = InstallHelp.opened(r);
+    row.setBody(text);
+    return { result: text, meta: r.added && !r.added.nothing ? 'installed' : 'not installed', failed: !(r.added && !r.added.nothing) };
+  } finally {
+    clearInterval(watch);
   }
 }
 

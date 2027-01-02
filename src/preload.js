@@ -27,6 +27,9 @@ contextBridge.exposeInMainWorld('api', {
   saveOutput: (label, text) => ipcRenderer.invoke('output:save', label, text),
   restoreSecrets: (text) => ipcRenderer.invoke('secrets:restore', text),
   backgroundList: () => ipcRenderer.invoke('cmd:background'),
+  installsHave: (target) => ipcRenderer.invoke('installs:have', target),
+  installsOpen: (target) => ipcRenderer.invoke('installs:open', target),
+  installsStop: () => ipcRenderer.invoke('installs:stop'),
   stopBackground: (id) => ipcRenderer.invoke('cmd:stopBackground', id),
   onBackground: (fn) => {
     const h = (_e, list) => fn(list);
