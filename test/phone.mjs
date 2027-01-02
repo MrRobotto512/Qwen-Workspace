@@ -20,6 +20,8 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, what, ms = 15_000) => { for (const t = Date.now(); Date.now() - t < ms; await wait(60)) if (await f()) return; throw new Error(`not: ${what}`); };
 const ok = (v, what) => { if (!v) throw new Error(what); };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-phone-'));
+// What the phone has saved; '' as long as there is nothing yet.
+const pcsFile = () => { try { return fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8'); } catch { return ''; } };
 const PORT = 21_500 + (process.pid % 400) * 2;
 const assets = path.resolve('android/assets');
 
@@ -104,13 +106,13 @@ try {
   await shot('pin');
   robot.decide = 'answer';
   await has('#sheet', /Yes, the same/);
-  ok(!/Robot/.test(fs.existsSync(path.join(dir, 'data/pcs.json')) ? fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8') : ''), 'a PC was trusted without the user');
+  ok(!/Robot/.test(pcsFile()), 'a PC was trusted without the user');
   await wait(800);
   await tap('Yes, the same');
   await has('#page', /61 tok\/s[^]*RTX 4070[^]*92%/);
   await shot('monitor');
-  await until(() => /127\.0\.0\.3/.test(fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8')), 'the Tailscale address is kept');
-  ok(!fs.readFileSync(path.join(dir, 'data/pcs.json'), 'utf8').includes(fs.readFileSync(path.join(dir, 'data/key')).toString('hex')), 'the key is in the list');
+  await until(() => /127\.0\.0\.3/.test(pcsFile()), 'the Tailscale address is kept');
+  ok(!pcsFile().includes(fs.readFileSync(path.join(dir, 'data/key')).toString('hex')), 'the key is in the list');
 
   await tap('Progress');
   await until(() => page.evaluate(() => document.querySelector('img.pic')?.naturalWidth > 100), 'the picture');
