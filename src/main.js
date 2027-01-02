@@ -192,6 +192,9 @@ function createWindow() {
       sandbox: true
     }
   });
+  // Without QWS's own window nobody uses this screen from elsewhere (the sign is a window too, and would keep QWS alive).
+  screenStore?.reopen();
+  mainWindow.on('closed', () => screenStore?.close());
   if (process.platform === 'darwin') {
     Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }]));
   } else {
@@ -2061,19 +2064,34 @@ function monitorKey() {
 // This PC's screen on a phone (screenshare.js).
 let screenStore = null;
 let screenSign = null;
-function showScreenSign(name) {
-  screenSign?.destroy();
-  screenSign = null;
-  if (!name) return;
+// True once the sign can be seen. One window, whose text changes; when it goes, the sharing goes too.
+async function showScreenSign(names) {
+  const text = `\u25cf ${names.map((n) => String(n).replace(/[^\p{L}\p{N} ._()-]/gu, '').slice(0, 50)).join(', ')} ${names.length > 1 ? 'see and control' : 'sees and controls'} this screen`;
   const { workArea } = require('electron').screen.getPrimaryDisplay();
-  const width = 430;
-  const w = screenSign = new BrowserWindow({ width, height: 44, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y, frame: false, resizable: false, movable: true, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, backgroundColor: '#3a2a00', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+  const width = Math.min(520, workArea.width), at = { width, height: 44, x: Math.round(workArea.x + (workArea.width - width) / 2), y: workArea.y };
+  let w = screenSign;
+  if (!w || w.isDestroyed()) {
+    w = screenSign = new BrowserWindow({ ...at, frame: false, resizable: false, movable: false, minimizable: false, maximizable: false, fullscreenable: false, closable: false, skipTaskbar: true, focusable: false, alwaysOnTop: true, show: false, backgroundColor: '#3a2a00', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    const gone = () => { if (screenSign === w) { screenSign = null; screenStore?.stop(); } };
+    w.on('closed', gone);
+    w.webContents.on('render-process-gone', () => { gone(); if (!w.isDestroyed()) w.destroy(); });
+    w.webContents.on('will-navigate', (e) => { e.preventDefault(); stopScreen(); });
+    w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    await w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<body style="margin:0;height:44px;display:flex;align-items:center;gap:12px;padding:0 14px;box-sizing:border-box;background:#3a2a00;color:#ffd778;font:600 14px system-ui;user-select:none;border:1px solid #e2b23e"><span id="t" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span><a href="https://stop.invalid/" style="color:#201800;background:#e2b23e;padding:5px 14px;border-radius:12px;text-decoration:none">Stop</a>')}`);
+  }
+  if (w.isDestroyed()) return false;
+  await w.webContents.executeJavaScript(`document.getElementById('t').textContent = ${JSON.stringify(text)}; 1`);
+  if (w.isDestroyed() || screenSign !== w) return false;
+  w.setBounds(at);
   w.setAlwaysOnTop(true, 'screen-saver');
-  w.webContents.on('will-navigate', (e) => { e.preventDefault(); stopScreen(); });
-  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  const safe = String(name).replace(/[^\p{L}\p{N} ._()-]/gu, '').slice(0, 50);
-  w.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`<body style="margin:0;height:44px;display:flex;align-items:center;gap:12px;padding:0 14px;box-sizing:border-box;background:#3a2a00;color:#ffd778;font:600 14px system-ui;-webkit-app-region:drag;user-select:none;border:1px solid #e2b23e"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">\u25cf ${safe} sees and controls this screen</span><a href="https://stop.invalid/" style="-webkit-app-region:no-drag;color:#201800;background:#e2b23e;padding:5px 14px;border-radius:12px;text-decoration:none">Stop</a>`)}`);
-  w.once('ready-to-show', () => { if (!w.isDestroyed()) w.showInactive(); });
+  w.showInactive();
+  w.moveTop();
+  return w.isVisible();
+}
+function hideScreenSign() {
+  const w = screenSign;
+  screenSign = null;
+  if (w && !w.isDestroyed()) w.destroy();
 }
 // Stop on the sign: no device sees the screen until it is ticked again in Settings.
 function stopScreen() {
@@ -2089,10 +2107,12 @@ function theScreen() {
     },
     capture: async (width, height) => {
       const all = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width, height } }), shown = require('electron').screen.getAllDisplays();
-      return new Map(all.map((x, i) => [x.display_id || String(shown[i]?.id || ''), x.thumbnail]));
+      // Which picture is which screen must be certain: the clicks go by it.
+      return new Map(all.filter((x) => x.display_id || (all.length === 1 && shown.length === 1)).map((x) => [x.display_id || String(shown[0].id), x.thumbnail]));
     },
     start: () => ((process.env.QWS_TEST_PLATFORM || process.platform) === 'win32' ? spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', require('./screenshare').HELPER], { windowsHide: true, env: commandEnv() }) : null),
     sign: showScreenSign,
+    hide: hideScreenSign,
     log: (t) => log('main', t)
   }));
 }

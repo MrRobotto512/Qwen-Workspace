@@ -10,10 +10,12 @@ const crypto = require('crypto');
 
 const SIGN_MS = 8000; // how long the sign stays after the last request
 const HOLD_MS = 4000; // a button that is held and never let go of (the line broke) is let go
-const VK = { enter: 13, esc: 27, tab: 9, back: 8, del: 46, left: 37, up: 38, right: 39, down: 40, home: 36, end: 35, pageup: 33, pagedown: 34, space: 32, win: 91, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, 112 + i])) };
+const bare = (o) => Object.assign(Object.create(null), o); // "constructor" is no key
+const VK = bare({ enter: 13, esc: 27, tab: 9, back: 8, del: 46, left: 37, up: 38, right: 39, down: 40, home: 36, end: 35, pageup: 33, pagedown: 34, space: 32, win: 91, ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`f${i + 1}`, 112 + i])) });
 const EXTENDED = new Set([46, 37, 38, 39, 40, 36, 35, 33, 34, 91]);
-const MODS = { ctrl: 17, alt: 18, shift: 16, win: 91 };
-const BUTTONS = { l: [2, 4], r: [8, 16], m: [32, 64] };
+const MODS = bare({ ctrl: 17, alt: 18, shift: 16, win: 91 });
+const BUTTONS = bare({ l: [2, 4], r: [8, 16], m: [32, 64] });
+const CAPTURE_MS = 5000;
 const part = (v) => Math.min(1, Math.max(0, Number(v) || 0));
 
 // The helper: reads one line per batch and gives it to Windows. "m x y" moves (real pixels), "b
@@ -106,50 +108,93 @@ function translate(events, rect, held = new Set()) {
 
 // deps: displays(): [{ id, label, rect (real pixels), main }]; capture(width, height): Promise<Map id → image>,
 // an image as Electron's nativeImage; start(): a child process that runs HELPER, or null where there is none;
-// sign(name | null): shows or hides the sign.
-function createScreen({ displays, capture, start, sign = () => {}, log = () => {}, now = Date.now }) {
-  let helper = null, answers = [], signTimer = null, holdTimer = null, by = '', busy = Promise.resolve();
+// sign(names): shows the sign with these devices, and is true once it can be seen; hide().
+function createScreen({ displays, capture, start, sign = async () => true, hide = () => {}, log = () => {}, now = Date.now }) {
+  let helper = null; // { child, answers }
+  let round = 0; // counts up at every stop: what was asked for before it gets nothing
+  let closed = false, holdTimer = null, tidyTimer = null, busy = Promise.resolve(), shownFor = '', showing = null;
+  const devices = new Map(); // who uses it, until when
   const held = new Set();
   const last = new Map(); // device → { ask, print }: the picture it has
-  const pick = (id) => { const l = displays(); return l.find((d) => d.id === id) || l.find((d) => d.main) || l[0]; };
-  const used = (device) => {
-    if (by !== device) { by = device; sign(device); log(`the screen is shown on "${device}"`); }
-    clearTimeout(signTimer);
-    signTimer = setTimeout(stop, SIGN_MS);
-    signTimer.unref?.();
-  };
+  const ENDED = { error: 'The screen was stopped on the PC.', stopped: true };
+  const pick = (id) => { const l = displays(); return id ? l.find((d) => d.id === id) : l.find((d) => d.main) || l[0]; };
+  const GONE = { error: 'That screen is not there any more.', gone: true };
+  // The sign comes first: nothing is seen or done before it is on the screen.
+  function signed() {
+    const names = [...devices.keys()].sort(), key = names.join('\n');
+    if (key !== shownFor) {
+      if (names.length > shownFor.split('\n').filter(Boolean).length) log(`the screen is shown on: ${names.join(', ')}`);
+      shownFor = key;
+      showing = Promise.resolve().then(() => sign(names)).then((ok) => ok !== false, () => false);
+    }
+    return showing;
+  }
+  async function enter(device) {
+    if (closed) return false;
+    const r = round;
+    devices.set(device, now() + SIGN_MS);
+    if (!tidyTimer) { tidyTimer = setInterval(tidy, 1000); tidyTimer.unref?.(); }
+    if (!(await signed())) { if (r === round) stop(); return false; }
+    return r === round && !closed;
+  }
+  function tidy() {
+    for (const [d, until] of devices) if (until <= now()) { devices.delete(d); last.delete(d); }
+    if (!devices.size) return stop();
+    signed();
+    // In its place, on top and seen, every second; else it ends.
+    const r = round;
+    Promise.resolve().then(() => sign([...devices.keys()].sort())).catch(() => false).then((ok) => { if (ok === false && r === round) stop(); });
+  }
   function stop() {
-    clearTimeout(signTimer);
+    round++;
+    clearInterval(tidyTimer);
     clearTimeout(holdTimer);
-    if (by) { sign(null); log('the screen is shown no more'); }
-    by = '';
+    tidyTimer = null;
+    if (shownFor) { hide(); log('the screen is shown no more'); }
+    shownFor = '';
+    showing = null;
+    devices.clear();
     last.clear();
-    if (helper) { release(); const h = helper; helper = null; h.stdin.end(); setTimeout(() => h.kill(), 1000).unref?.(); }
+    const h = helper, working = !!h?.answers.length;
+    helper = null;
+    if (!h) { held.clear(); return; }
+    h.child.kill(); // at once: what is still in its pipe is not typed
+    for (const a of h.answers.splice(0)) a('stopped');
+    if (held.size || working) { // nothing stays pressed
+      const c = start();
+      if (c) { c.stdin.on('error', () => {}); c.on('error', () => {}); c.stdin.write(`${[...[...held].map((b) => `b ${BUTTONS[b][1]} 0`), ...(working ? ['k 17 2', 'k 18 2', 'k 16 2', 'k 91 3'] : [])].join(';')}\n`); c.stdin.end(); setTimeout(() => c.kill(), 5000).unref?.(); }
+    }
+    held.clear();
   }
   function release() {
-    if (held.size && helper) helper.stdin.write(`${[...held].map((b) => `b ${BUTTONS[b][1]} 0`).join(';')}\n`);
+    if (held.size && helper) { helper.answers.push(() => {}); helper.child.stdin.write(`${[...held].map((b) => `b ${BUTTONS[b][1]} 0`).join(';')}\n`); }
     held.clear();
   }
   function begin() {
     if (helper) return helper;
-    const h = start();
-    if (!h) return null;
+    const child = start();
+    if (!child) return null;
+    const h = { child, answers: [] }; // answers come in the order of the lines
     let text = '';
-    h.stdout.on('data', (d) => { text += d; const l = text.split(/\r?\n/); text = l.pop(); for (const x of l) if (x && x !== 'ready') answers.shift()?.(x); });
-    h.stdin.on('error', () => {});
-    const gone = () => { if (helper === h) helper = null; for (const a of answers.splice(0)) a('gone'); };
-    h.on('error', gone);
-    h.on('close', gone);
+    child.stdout.on('data', (d) => { text += d; const l = text.split(/\r?\n/); text = l.pop(); for (const x of l) if (x && x !== 'ready') h.answers.shift()?.(x); });
+    child.stdin.on('error', () => {});
+    const gone = () => { if (helper === h) helper = null; for (const a of h.answers.splice(0)) a('gone'); };
+    child.on('error', gone);
+    child.on('close', gone);
     return (helper = h);
   }
   const list = () => displays().map((d) => ({ id: d.id, label: d.label, w: d.rect.width, h: d.rect.height, main: !!d.main }));
+  const soon = (p) => { let t; return Promise.race([p, new Promise((ok) => { t = setTimeout(() => ok(null), CAPTURE_MS); })]).finally(() => clearTimeout(t)); };
   // A part of one screen as a JPEG, as many pixels wide as the device shows. { same: true } when it has that picture.
-  function shot(m, device) {
-    used(device);
+  async function shot(m, device) {
+    if (!(await enter(device))) return ENDED;
+    const mine = round;
     const go = async () => {
+      if (mine !== round) return ENDED;
       const d = pick(m.id);
-      if (!d) return { error: 'No screen was found.' };
-      const img = (await capture(d.rect.width, d.rect.height)).get(d.id);
+      if (!d) return GONE;
+      const img = (await soon(Promise.resolve(capture(d.rect.width, d.rect.height)).catch(() => null)))?.get(d.id);
+      if (mine !== round) return ENDED;
       if (!img || img.isEmpty()) return { error: 'The screen can\'t be seen: it is locked or off, or Windows shows an administrator prompt.' };
       const size = img.getSize(), x = part(m.x), y = part(m.y), w = Math.min(1 - x, part(m.w) || 1), h = Math.min(1 - y, part(m.h) || 1);
       const cut = { x: Math.floor(x * size.width), y: Math.floor(y * size.height) };
@@ -167,8 +212,10 @@ function createScreen({ displays, capture, start, sign = () => {}, log = () => {
     return (busy = busy.catch(() => {}).then(go)); // one at a time: taking a picture is work
   }
   async function input(m, device) {
-    used(device);
-    const d = pick(m.id), h = d && begin();
+    if (!(await enter(device))) return ENDED;
+    const d = pick(m.id);
+    if (!d) return GONE;
+    const h = begin();
     if (!h) return { error: 'Mouse and keyboard work on Windows only.' };
     const lines = translate(m.events, d.rect, held);
     clearTimeout(holdTimer);
@@ -176,18 +223,20 @@ function createScreen({ displays, capture, start, sign = () => {}, log = () => {
     if (!lines.length) return { ok: true };
     const state = await new Promise((ok) => {
       const t = setTimeout(() => ok('slow'), 8000);
-      answers.push((x) => { clearTimeout(t); ok(x); });
-      h.stdin.write(`${lines.join(';')}\n`);
+      h.answers.push((x) => { clearTimeout(t); ok(x); });
+      h.child.stdin.write(`${lines.join(';')}\n`);
     });
-    return { ok: true, ...(state === 'locked' ? { note: 'Windows shows an administrator prompt or the lock screen. That works at the PC only.' } : state === 'admin' ? { note: 'The window in front runs as administrator, so it takes nothing from here.' } : state === 'gone' ? { note: 'It did not get through. Try again.' } : {}) };
+    if (state === 'stopped') return ENDED;
+    return { ok: true, ...(state === 'locked' ? { note: 'Windows shows an administrator prompt or the lock screen. That works at the PC only.' } : state === 'admin' ? { note: 'The window in front runs as administrator, so it takes nothing from here.' } : state === 'gone' ? { note: 'It may not have got through. Look what the screen shows.' } : {}) };
   }
   async function act(m, device) {
+    if (closed) return ENDED;
     if (m.op === 'list') return { screens: list() };
     if (m.op === 'shot') return shot(m, device);
     if (m.op === 'input') return input(m, device);
     return { error: 'Unknown request' };
   }
-  return { act, stop, by: () => by };
+  return { act, stop, close() { closed = true; stop(); }, reopen() { closed = false; } };
 }
 
 module.exports = { createScreen, translate, HELPER, SIGN_MS, HOLD_MS };

@@ -359,12 +359,15 @@ function closeScreen() {
   $('screen').hidden = true;
   for (const i of ['whole', 'part']) { $(i).removeAttribute('src'); $(i).hidden = true; }
 }
+let opening = false;
 async function openScreen(pc) {
-  const l = await lineTo(pc);
+  if (opening || view) return;
+  opening = true;
+  const l = await lineTo(pc), r = l ? await sayOn(l, { do: 'screen', op: 'list' }) : {};
+  opening = false;
   if (!l) return toast('The PC is not there.');
-  const r = await sayOn(l, { do: 'screen', op: 'list' });
-  if (pc !== pcs[0] || !Array.isArray(r.screens) || !r.screens.length) return toast(r.error || 'No screen was found.');
-  const v = view = { pc, screens: r.screens, id: (r.screens.find((x) => x.main) || r.screens[0]).id, z: 1, ox: 0, oy: 0, run: true, eyes: null, hands: null, queue: [], sending: false };
+  if (view || pc !== pcs[0] || !Array.isArray(r.screens) || !r.screens.length) return toast(r.error || 'No screen was found.');
+  const v = view = { pc, screens: r.screens, id: (r.screens.find((x) => x.main) || r.screens[0]).id, z: 1, ox: 0, oy: 0, run: true, eyes: null, hands: null, queue: [], sending: false, live: false, still: 0, wake() {} }; // live: what is on the glass is this screen, just now
   $('screen').hidden = false;
   $('keys').hidden = $('typing').hidden = true;
   $('keys').replaceChildren(...KEYS.map(([t, k, mod]) => el('button', { text: t, onclick: () => send2({ t: 'key', k, mods: mod ? [mod] : [] }) })));
@@ -372,13 +375,16 @@ async function openScreen(pc) {
   fit();
   toast('Tap: click. Hold: right click. Hold and move: drag. Two fingers: scroll or zoom.');
   for (let first = true; v.run; first = false) {
-    if (hidden) { await wait(400); continue; }
+    if (v !== view) return;
+    if (hidden) { v.live = false; await wait(400); continue; }
     const t0 = Date.now(), ok = await look2(v, first);
-    if (v.run) await wait(Math.max(ok ? 60 : 900, 280 - (Date.now() - t0)));
+    if (!ok) v.live = false;
+    // Where nothing moves, a picture a second is enough; a finger on the glass wakes it.
+    if (v.run && v === view) await Promise.race([wait(Math.max(ok ? 60 : 900, (v.still > 5 ? 1000 : 280) - (Date.now() - t0))), new Promise((go) => { v.wake = ok ? go : () => {}; })]);
   }
 }
 const shown = (v) => v.screens.find((x) => x.id === v.id);
-function fit() { const v = view, s = shown(v), w = glass.clientWidth, h = glass.clientHeight; v.min = Math.min(w / s.w, h / s.h); v.z = v.min; v.ox = (w - s.w * v.z) / 2; v.oy = (h - s.h * v.z) / 2; $('whole').hidden = $('part').hidden = true; v.again = true; $('veil').textContent = 'Loading the screen…'; }
+function fit() { const v = view, s = shown(v), w = glass.clientWidth, h = glass.clientHeight; v.min = Math.min(w / s.w, h / s.h); v.z = v.min; v.ox = (w - s.w * v.z) / 2; v.oy = (h - s.h * v.z) / 2; $('whole').hidden = $('part').hidden = true; v.again = true; v.live = false; v.still = 0; v.wake(); $('veil').textContent = 'Loading the screen…'; }
 function keep() { // never lost outside
   const v = view, s = shown(v), W = glass.clientWidth, H = glass.clientHeight, w = s.w * v.z, h = s.h * v.z;
   v.ox = w <= W ? (W - w) / 2 : Math.min(0, Math.max(W - w, v.ox));
@@ -406,18 +412,32 @@ async function look2(v, first) {
   const a = await sayOn(l, { do: 'screen', op: 'shot', id, ...(all ? { x: 0, y: 0, w: 1, h: 1 } : r), px, fresh: again });
   if (!v.run || v !== view) return false;
   if (a.lost) { v.eyes = null; v.again = true; $('veil').textContent = 'Connecting…'; return false; }
+  if (a.gone) { // that screen was unplugged
+    const n2 = await sayOn(l, { do: 'screen', op: 'list' });
+    if (!v.run || v !== view) return false;
+    if (!n2.screens?.length) { closeScreen(); return false; }
+    v.screens = n2.screens;
+    if (!shown(v)) v.id = (v.screens.find((x) => x.main) || v.screens[0]).id;
+    v.queue = [];
+    fit(); tools();
+    return false;
+  }
   if (a.error) {
     v.again = true;
-    if (/may not/.test(a.error)) { closeScreen(); toast('The screen was stopped on the PC.'); return false; }
+    if (a.stopped || /may not/.test(a.error)) { closeScreen(); toast('The screen was stopped on the PC.'); return false; }
     $('veil').textContent = a.error; $('whole').hidden = $('part').hidden = true;
     return false;
   }
-  if (!a.picture || id !== v.id) return true;
+  if (id !== v.id) return true;
+  if (a.same) { v.still++; v.live = !$('whole').hidden || !$('part').hidden; return true; }
+  if (!a.picture) return false;
+  v.still = 0;
   const e = $(all ? 'whole' : 'part');
   await new Promise((ok) => { const i = new Image(); i.onload = i.onerror = ok; i.src = `data:image/jpeg;base64,${a.picture}`; e.next = i.src; }); // no flicker
   if (!v.run || v !== view || id !== v.id) return false;
   e.src = e.next; e.at = all ? { x: 0, y: 0, w: 1, h: 1 } : r; e.hidden = false;
   if (all) $('part').hidden = true;
+  v.live = true;
   $('veil').textContent = '';
   place();
   return true;
@@ -426,16 +446,23 @@ async function look2(v, first) {
 async function send2(...events) {
   const v = view;
   if (!v) return;
+  v.still = 0;
+  v.wake();
   const moving = events.length === 1 && events[0].t === 'move' && v.queue.at(-1)?.t === 'move'; // only the newest place counts
   if (moving) v.queue.pop();
-  v.queue.push(...events.map((e) => ({ ...e, id: v.id })));
+  v.queue.push(...events.map((e) => ({ ...e, id: v.id, at: Date.now() })));
   if (v.sending) return;
   v.sending = true;
   while (v.run && v.queue.length) {
+    // What waited behind a slow line was meant for a screen that has changed since.
+    const now = v.queue.filter((e) => e.t === 'up' || Date.now() - e.at < 1500);
+    if (now.length < v.queue.length) toast('The line was slow, so that was not sent. Look what the screen shows.');
+    v.queue = now;
+    if (!now.length) break;
     const id = v.queue[0].id, n2 = v.queue.findIndex((e) => e.id !== id), some = v.queue.splice(0, Math.min(40, n2 < 0 ? 40 : n2)), l = await side(v, 'hands');
-    const r = l ? await sayOn(l, { do: 'screen', op: 'input', id, events: some.map(({ id: _, ...e }) => e) }) : { lost: 1 };
+    const r = l ? await sayOn(l, { do: 'screen', op: 'input', id, events: some.map(({ id: _i, at: _t, ...e }) => e) }) : { lost: 1 };
     if (!v.run) return;
-    if (r.lost) { v.hands = null; v.queue = []; toast('It did not get through. Look what the screen shows.'); } else if (r.error || r.note) { toast(r.error || r.note); if (r.error) v.queue = []; }
+    if (r.lost) { v.hands = null; v.queue = []; toast('It did not get through. Look what the screen shows.'); } else if (r.error || r.note) { toast(r.error || r.note); if (r.error) v.queue = []; if (r.stopped) closeScreen(); }
   }
   v.sending = false;
 }
@@ -452,7 +479,7 @@ $('typing').onsubmit = (e) => { e.preventDefault(); const t = $('typed').value; 
 { // the fingers
   let g = null, tapAt = null, holding = null;
   const spot = (t) => { const r = glass.getBoundingClientRect(); return { x: t.clientX - r.left, y: t.clientY - r.top }; };
-  const on = (p) => { const v = view, s = shown(v), x = (p.x - v.ox) / (s.w * v.z), y = (p.y - v.oy) / (s.h * v.z); return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null; };
+  const on = (p) => { const v = view; if (!v.live) return null; const s = shown(v), x = (p.x - v.ox) / (s.w * v.z), y = (p.y - v.oy) / (s.h * v.z); return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? { x, y } : null; };
   const ring = (p, cls) => { const r = $('ring'); r.className = ''; r.style.left = `${p.x}px`; r.style.top = `${p.y}px`; void r.offsetWidth; r.className = cls; };
   const two = (t) => { const a = spot(t[0]), b = spot(t[1]); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, d: Math.hypot(a.x - b.x, a.y - b.y) }; };
   glass.ontouchstart = (e) => {

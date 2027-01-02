@@ -53,10 +53,26 @@ try {
   const want = `m ${Math.round(0.5 * (screens[0].w - 1))} ${Math.round(0.5 * (screens[0].h - 1))};b 2 0;b 4 0;u 104 0;u 104 2;u 105 0;u 105 2`;
   if (!r.ok || fs.readFileSync(log, 'utf8').trim() !== want) fail(`the click: ${JSON.stringify(r)} ${fs.readFileSync(log, 'utf8')}`);
 
+  const size = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((w) => w.webContents.getURL().startsWith('data:text/html')).map((w) => [w.isVisible(), w.isAlwaysOnTop()]));
+  if (JSON.stringify(size) !== '[[true,true]]') fail(`the sign's window: ${JSON.stringify(size)}`);
+  // Moved away, it comes back.
+  const where = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('data:text/html'))?.getBounds().x);
+  const place = await where();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('data:text/html')).setPosition(3, 300));
+  await until(async () => (await where()) === place, 'the sign back in its place', 4000);
   await sign()?.evaluate(() => document.querySelector('a').click()).catch(() => {});
   await until(async () => /may not see the screen/.test((await phone.say({ do: 'screen', op: 'shot' })).error || ''), 'Stop takes the right away');
   await until(() => !sign(), 'the sign is gone');
   if (!(await phone.say({ do: 'monitor' })).phase) fail('Stop took the monitor too');
+  // The sign's window goes: so does the sharing, and the next picture brings a new sign first.
+  await win.evaluate((i) => api.monitorShareMay(i, 'screen', true), id);
+  await phone.say({ do: 'screen', op: 'shot', fresh: true });
+  await until(() => sign(), 'the sign again');
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().startsWith('data:text/html')).destroy());
+  const next = await phone.say({ do: 'screen', op: 'shot', fresh: true });
+  if (Buffer.isBuffer(next) && !(await until(() => sign(), 'a picture without a sign', 1500))) fail('a picture without a sign');
+  // QWS's own window goes while the phone looks: nothing more, and QWS ends.
+  await phone.say({ do: 'screen', op: 'shot', fresh: true });
 } catch (e) {
   fail(String(e).split('\n').slice(0, 3).join(' '));
 } finally {
