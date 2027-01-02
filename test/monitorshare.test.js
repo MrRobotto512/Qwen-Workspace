@@ -125,3 +125,17 @@ test('a half character or a control character does not spoil the reply', async (
   assert.deepStrictEqual([r.a, r.b], ['\ufffd', 'ab\nc']);
   s.close();
 });
+
+test('who may not answer learns only that there is a question', async () => {
+  const key = L.newKey();
+  const device = { id: L.idOf(L.rawPublic(key)), name: 'Switch' };
+  const s = await start({ devices: () => [device], snapshot: async () => ({ phase: 'waiting', ask: { id: 'q', kind: 'approval', title: 'Edit .env', text: '@@ +TOKEN=abc', warn: 'Careful' } }) });
+  const d = await new Device(s.base, key).hello();
+  assert.deepStrictEqual((await d.say({ do: 'monitor' })).ask, { id: 'q' });
+  device.answer = true;
+  assert.match((await d.say({ do: 'monitor' })).ask.onPC, /Decide on the PC/);
+  device.risky = true;
+  const ask = (await d.say({ do: 'monitor' })).ask;
+  assert.ok(ask.warn && !ask.onPC);
+  s.close();
+});

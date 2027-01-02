@@ -65,6 +65,8 @@ function createHandler(deps, now = Date.now) {
       const all = await deps.snapshot();
       // A risky step: with a warning where this device may allow it, else for the PC.
       if (all.ask?.warn && !device.risky) all.ask = { ...all.ask, onPC: 'This could delete, overwrite or start something. Decide on the PC, or let this device allow risky steps in QWS (Settings, Remote sessions).' };
+      // Who may not answer learns only that there is a question.
+      if (all.ask && !device.answer) all.ask = { id: all.ask.id };
       return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write };
     }
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };

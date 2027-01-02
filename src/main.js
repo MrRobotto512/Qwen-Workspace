@@ -2005,7 +2005,8 @@ const shareDeps = {
     const vault = R.createVault();
     const known = R.knownSecrets(loadSettings());
     const safe = (t) => R.redactText(t, vault, known).text;
-    return { id: r.chat.id, title: safe(r.chat.title), entries: r.chat.entries.map((e) => ({ ...e, t: safe(e.t), ...(e.m ? { m: safe(e.m) } : {}) })) };
+    const C = require('./renderer/devicechat');
+    return { id: r.chat.id, title: safe(r.chat.title), entries: C.shape(r.chat.entries, safe) };
   },
   // A picture of the conversation on screen, as a small JPEG. PNG and JPEG only: nativeImage reads no others.
   picture: async (name) => {
@@ -2019,7 +2020,7 @@ const shareDeps = {
 };
 ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky })) }));
 ipcMain.handle('monitor:shareForget', (_e, id) => setShareDevices((l) => l.filter((d) => d.id !== id)));
-ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky'].includes(what)) setShareDevices((l) => l.map((d) => (d.id === id ? { ...d, [what]: !!on } : d))); });
+ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky'].includes(what)) setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) }))); });
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

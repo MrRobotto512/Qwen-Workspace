@@ -510,6 +510,9 @@ static void update(const Pc *pc) {
     good = !rename(self, old);
     if (good && rename(part, self)) {
       good = false;
+#ifdef __SWITCH__
+      fsdevCommitDevice("sdmc");
+#endif
       if (rename(old, self)) { // not even the old one goes back: both copies stay, and the user is told
         updateState(4, 0, "The SD card refused the change. On it, rename qws-monitor.nro.old back to qws-monitor.nro.");
         return;
@@ -526,7 +529,7 @@ static void update(const Pc *pc) {
 
 // The chat page: a message of the user goes out first, then the chat comes, when it has changed.
 static char chatRev[20];
-static void chatErrands(const Pc *pc) {
+static void chatErrands(const Pc *pc, bool may) {
   int status;
   SDL_LockMutex(lock);
   json_t *m = S.message;
@@ -544,7 +547,7 @@ static void chatErrands(const Pc *pc) {
     SDL_UnlockMutex(lock);
     json_decref(j);
   }
-  if (!want) return;
+  if (!want || !may) return;
   json_t *j = talkJson(pc, json_pack("{s:s, s:s}", "do", "chat", "rev", chatRev), &status, ASKING);
   const char *rev = json_string_value(json_object_get(j, "rev"));
   if (rev && !json_is_true(json_object_get(j, "same"))) {
@@ -562,6 +565,7 @@ static void chatErrands(const Pc *pc) {
 static void follow(Pc pc) {
   int missed = 0;
   char compared[8] = ""; // the digits the user saw
+  bool chatOk = false;    // may this console show the chat?
   SDL_LockMutex(lock);
   S.again = false;
   SDL_UnlockMutex(lock);
@@ -590,7 +594,8 @@ static void follow(Pc pc) {
       S.dirty = true;
       SDL_UnlockMutex(lock);
       errands(&pc);
-      chatErrands(&pc);
+      chatOk = json_is_true(json_object_get(j, "mayChat"));
+      chatErrands(&pc, chatOk);
       SDL_LockMutex(lock);
       bool wantsUpdate = S.update == 1;
       SDL_UnlockMutex(lock);
@@ -635,7 +640,7 @@ static void follow(Pc pc) {
     json_decref(j);
     if (missed >= 3) show(LOST, "No answer from %s (%s). Is QWS 0.83 or newer running there?", pc.name, pc.ip);
     SDL_LockMutex(lock);
-    bool hurry = S.reply || S.message || (S.wantChat && !chatRev[0]) || strcmp(S.wanted, S.have);
+    bool hurry = S.reply || S.message || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
     SDL_UnlockMutex(lock);
     nap(missed >= 3 ? 3000 : hurry ? 100 : 1000);
   }
@@ -955,7 +960,7 @@ static void drawProgress(json_t *d) {
 // ---------- the chat page ----------
 // The chat is broken into lines once, when it changes; only the lines on screen are drawn.
 typedef struct { int y; Uint8 font, kind; bool last; char *t; } Line; // kind: 0 user, 1 Qwen, 2 step, 3 note, 4 error
-#define MAX_LINES 2500
+#define MAX_LINES 12000
 #define CHAT_TOP 56
 static Line *lines;
 static int nLines, chatH;
@@ -1540,13 +1545,15 @@ int main(int argc, char **argv) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_QUIT) run = false;
+#ifndef __SWITCH__ // on the console SDL reports the USB keyboard as well: keyboard() reads it
       if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) run = false;
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_x) findAgain();
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_y) askAddress();
+      if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym == SDLK_x) findAgain();
+      if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym == SDLK_y) askAddress();
       if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym < 128 && strchr("tudlrabm", e.key.keysym.sym)) key((char)e.key.keysym.sym);
-      if (e.type == SDL_FINGERMOTION && page == 2) scrollChat(e.tfinger.dy * H);
       if (e.type == SDL_TEXTINPUT && page == 2) typed(e.text.text);
       if (e.type == SDL_KEYDOWN && page == 2 && (e.key.keysym.sym == SDLK_BACKSPACE || e.key.keysym.sym == SDLK_RETURN)) typed(e.key.keysym.sym == SDLK_RETURN ? "\n" : "\b");
+#endif
+      if (e.type == SDL_FINGERMOTION && page == 2) scrollChat(e.tfinger.dy * H);
       if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN) {
         int y = e.type == SDL_FINGERDOWN ? (int)(e.tfinger.y * H) : e.button.y;
         SDL_LockMutex(lock);

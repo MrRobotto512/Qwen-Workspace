@@ -184,17 +184,17 @@ try {
     if (!(await until(async () => fs.existsSync(path.join(ws, 'done.txt'))))) fail('the allowed command did not run');
     fs.mkdirSync(path.join(ws, 'old'));
     fs.mkdirSync(path.join(ws, 'older'));
-    await until(async () => (await pad.say({ do: 'monitor' })).ask?.onPC);
+    await until(() => win.evaluate(() => DeviceAsk.open()?.warn));
     await new Promise((r) => setTimeout(r, 2500));
     keep('risky');
     const risky = (await pad.say({ do: 'monitor' })).ask;
-    if (!/Decide on the PC/.test(risky?.onPC || '') || (await pad.say({ do: 'answer', id: risky.id, value: true })).error !== 'This device may only look') fail(`the risky one: ${JSON.stringify(risky)}`);
+    if (!risky?.id || Object.keys(risky).length !== 1 || (await pad.say({ do: 'answer', id: risky.id, value: true })).error !== 'This device may only look') fail(`the risky one: ${JSON.stringify(risky)}`);
     await keys('da'); // Allow: a risky step asks once more
     if (!fs.existsSync(path.join(ws, 'old'))) fail('a risky step ran after one press');
     keep('sure');
     await keys('a');
     if (!(await until(async () => !fs.existsSync(path.join(ws, 'old'))))) fail('the risky step did not run after the second press');
-    await until(async () => /older/.test((await pad.say({ do: 'monitor' })).ask?.text || ''));
+    await until(() => win.evaluate(() => /older/.test(DeviceAsk.open()?.text || '')));
     await new Promise((r) => setTimeout(r, 2500));
     await keys('a'); // the next one: Reject
     await win.waitForFunction(() => !state.conv.busy, null, { timeout: 20_000 }).catch(() => fail('still busy after the last answer'));
