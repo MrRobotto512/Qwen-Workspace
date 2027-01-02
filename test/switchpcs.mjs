@@ -62,8 +62,8 @@ async function scene(title, f) {
   const c = {
     port: p, dir,
     pc: (name, o = {}) => { const x = new Pc(name, L.rawPublic(own), { port: p, ...o }); pcs.push(x); return x; },
-    start: (known) => {
-      fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({ secret: secret.toString('hex'), port: p, last: 0, pcs: known.map(([x, ip, away = '']) => ({ pub: x.pub, name: x.name, ip, home: '', away, port: p })) }));
+    start: (known, as = '') => {
+      fs.writeFileSync(path.join(dir, `config.json${as}`), JSON.stringify({ secret: secret.toString('hex'), port: p, last: 0, pcs: known.map(([x, ip, away = '']) => ({ pub: x.pub, name: x.name, ip, home: '', away, port: p })) }));
       app = spawn(exe, [], { cwd: dir, stdio: 'ignore', env: { ...process.env, QWS_MONITOR_DIR: dir, QWS_MONITOR_KEYS: path.join(dir, 'keys'), SDL_VIDEODRIVER: 'dummy', SDL_RENDER_DRIVER: 'software' } });
     },
     keys: async (k) => { const at = path.join(dir, 'keys'); fs.writeFileSync(`${at}~`, k); fs.renameSync(`${at}~`, at); if (!(await until(() => !fs.existsSync(at), 5000))) throw new Error('the keys were not read'); },
@@ -122,7 +122,7 @@ await Promise.all([
   }),
   scene('a name that is cut, and a row that goes away', async (c) => {
     const pc = await c.pc('a' + 'ж'.repeat(40), { snap: { busy: true } }).up('127.0.0.1');
-    c.start([[pc, '127.0.0.1']]);
+    c.start([[pc, '127.0.0.1']], '.new'); // as after an interrupted save
     c.ok(await until(() => pc.polls > 1), 'not followed');
     c.ok(c.config().pcs.length === 1 && /^aж+$/.test(c.config().pcs[0].name), `the PC was lost: ${JSON.stringify(c.config().pcs)}`);
     await c.keys('p');

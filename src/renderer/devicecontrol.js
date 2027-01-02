@@ -60,6 +60,7 @@ async function newProject({ name, github, device }) {
   }
   const made = await api.projectCreate(folder);
   if (made.error) return made;
+  if (unsaved() || busyNow()) return { error: 'The project was made, but not opened: somebody is working on the PC' }; // begun meanwhile
   await openWorkspace(made.path, true);
   if (state.ws?.root !== made.path) return { error: 'The project was made, but QWS could not open it' };
   toast({ key: 'device-project', icon: 'server', timeout: 9000, text: `New project made on ${device}: ${made.path}` });

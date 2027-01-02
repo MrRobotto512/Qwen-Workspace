@@ -157,6 +157,7 @@ static void fit(char *out, size_t n, const char *t) {
   memset(out + l, 0, n - l);
 }
 static int savedCur = -1; // the last used PC as the file has it
+static int leaves(void) { return nKnown < MAX_KNOWN ? -1 : savedCur == 0 ? 1 : 0; } // who makes room for a new one: the oldest, but not the one in use
 static void saveConfig(void) {
   mkdir(CONFIG_DIR, 0777);
   char path[256], fresh[264], hex[65];
@@ -179,7 +180,12 @@ static bool loadConfig(void) {
   char path[256];
   configPath(path, sizeof path);
   json_t *j = json_load_file(path, 0, NULL);
-  if (!j) { strcat(path, ".new"); j = json_load_file(path, 0, NULL); } // interrupted between the two
+  if (!j) { // interrupted between the two: the new file takes its place, so the next save does not write over the only good one
+    char fresh[264];
+    snprintf(fresh, sizeof fresh, "%s.new", path);
+    j = json_load_file(fresh, 0, NULL);
+    if (j) { remove(path); rename(fresh, path); }
+  }
   bool have = fromHex(secret, json_string_value(json_object_get(j, "secret")), 32);
   int port = (int)json_integer_value(json_object_get(j, "port"));
   if (port > 0 && port < 65536) searchPort = port;
@@ -761,7 +767,7 @@ static bool follow(Pc pc, int as) {
           SDL_LockMutex(lock);
           S.confirm = 0;
           S.confirmAt = 0;
-          S.replaces = nKnown > 0;
+          S.replaces = nKnown > 0 && knownAs(L.pc) < 0;
           SDL_UnlockMutex(lock);
           show(CONFIRMING, "%s", name);
           int said = 0;
@@ -774,8 +780,9 @@ static bool follow(Pc pc, int as) {
           if (said != 1) { json_decref(j); SDL_LockMutex(lock); S.again = true; SDL_UnlockMutex(lock); return met; }
           SDL_LockMutex(lock);
           int at = knownAs(L.pc);
-          if (at < 0) { // the oldest makes room
-            if (nKnown == MAX_KNOWN) { memmove(known, known + 1, sizeof known - sizeof known[0]); nKnown--; }
+          if (at < 0) {
+            int out = leaves();
+            if (out >= 0) { memmove(known + out, known + out + 1, (size_t)(nKnown - out - 1) * sizeof known[0]); nKnown--; }
             at = nKnown++;
             memset(&known[at], 0, sizeof known[at]);
           }
@@ -1670,8 +1677,11 @@ static void draw(void) {
     SDL_LockMutex(lock);
     bool replaces = S.replaces;
     if (!S.confirmAt) S.confirmAt = SDL_GetTicks() | 1;
+    char gone[48] = "";
+    if (replaces && leaves() >= 0) strcpy(gone, known[leaves()].name);
     SDL_UnlockMutex(lock);
-    if (replaces) text(F26, 60, 520, W - 120, 1, YELLOW, "This Switch does not know this PC yet. It is added to the others.");
+    if (gone[0]) textf(F26, 60, 520, W - 120, 1, YELLOW, "This Switch remembers %d PCs. It will forget %s for this one.", MAX_KNOWN, gone);
+    else if (replaces) text(F26, 60, 520, W - 120, 1, YELLOW, "This Switch does not know this PC yet. It is added to the others.");
     text(F26, 60, 460, W - 120, 1, GREEN, "−  Yes, the same number          B  No");
   } else if (s == CHOOSING) {
     logo(90);
