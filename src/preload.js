@@ -159,6 +159,7 @@ contextBridge.exposeInMainWorld('api', {
   peersConfirm: () => ipcRenderer.invoke('peers:confirm'),
   peersForget: (id) => ipcRenderer.invoke('peers:forget', id),
   onPeers: (fn) => ipcRenderer.on('peers:changed', (_e, list) => fn(list)),
+  stamps: (list) => ipcRenderer.invoke('fs:stamps', list),
   monitorShare: () => ipcRenderer.invoke('monitor:share'),
   projectCreate: (name) => ipcRenderer.invoke('project:create', name),
   onMonitorShareChanged: (fn) => ipcRenderer.on('monitor:shareChanged', () => fn()),

@@ -21,7 +21,7 @@ const CALM_MS = 20_000;
 const SLOW_MS = 60_000; // a PC that is not there is looked for less and less often
 const MOST = 12;
 // What the view may send. Pairing and the screen are not among it.
-const DO = new Set(['monitor', 'chat', 'picture', 'message', 'answer', 'control']);
+const DO = new Set(['monitor', 'chat', 'picture', 'message', 'answer', 'control', 'files']);
 
 function post(ip, port, url, body, ms) {
   return new Promise((resolve, reject) => {

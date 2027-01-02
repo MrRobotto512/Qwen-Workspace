@@ -17,11 +17,15 @@ const fail = (msg) => {
 };
 const dirs = ['here', 'there', 'made'].map((n) => fs.mkdtempSync(path.join(os.tmpdir(), `qw-${n}-`)));
 const [wsHere, wsThere, made] = dirs;
+fs.mkdirSync(path.join(wsThere, 'src'));
+fs.writeFileSync(path.join(wsThere, 'src', 'lamp.js'), 'const lamp = 1;\n');
+fs.writeFileSync(path.join(wsThere, '.env'), 'TOKEN=abc\n');
+fs.writeFileSync(path.join(wsHere, 'here.js'), 'const here = 1;\n');
 const sse = (res, events) => { res.writeHead(200, { 'Content-Type': 'text/event-stream' }); for (const e of events) res.write(`data: ${JSON.stringify(e)}\n\n`); res.write('data: [DONE]\n\n'); res.end(); };
 const call = (id, name, args) => [{ choices: [{ delta: { tool_calls: [{ index: 0, id, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }];
 const say = (t) => [{ choices: [{ delta: { content: t }, finish_reason: null }] }, { choices: [{ delta: {}, finish_reason: 'stop' }] }];
 const long = `${Array.from({ length: 120 }, (_, i) => `echo line ${i}`).join(' && ')} && echo made > made-there.txt`;
-const SCRIPT = [() => call('c1', 'run_command', { command: long }), () => call('c2', 'ask_user', { questions: [{ question: 'Which color?', options: ['Teal', 'Red'] }] }), () => say('**All done** <img src=x onerror="document.title=1"> on the other PC.\n```js path=evil.js\nalert(1)\n```\n')];
+const SCRIPT = [() => call('c1', 'run_command', { command: long }), () => call('c2', 'ask_user', { questions: [{ question: 'Which color?', options: ['Teal', 'Red'] }] }), () => call('c3', 'write_file', { path: 'src/new.js', content: 'const teal = 1;\n' }), () => say('**All done** <img src=x onerror="document.title=1"> on the other PC.\n```js path=evil.js\nalert(1)\n```\n')];
 let turn = 0;
 const bodies = [];
 const model = http.createServer((req, res) => {
@@ -101,12 +105,44 @@ try {
   await a.win.waitForTimeout(600);
   await press(a.win, /^Teal$/, '.pv-ask');
   await press(a.win, /^Send$/, '.pv-ask');
+  await shows(a.win, /Create|new\.js/, '.pv-ask', 20_000);
+  await a.win.waitForTimeout(600);
+  await press(a.win, /^(Allow|Run) on|^Press again/, '.pv-ask');
   await shows(a.win, /All done/, '.pv-log', 20_000);
   if (!bodies.some((x) => JSON.stringify(x.messages).includes('Teal'))) fail('the answer did not arrive');
   if (await a.win.evaluate(() => !!document.querySelector('.pv-log [onerror], .pv-log script') || document.title === '1' || !document.querySelector('.pv-log strong'))) fail('the text of the other PC became a page, or no Markdown');
   const tools = await a.win.evaluate(() => document.querySelector('.pv-log .codeblock')?.innerText || '');
   if (!/Copy/.test(tools) || /Insert|Apply/.test(tools)) fail(`code of the other PC: ${tools}`);
   await shot(a.win, 'done');
+
+  // Its files: the folders, one of them read in an editor that only shows, what changed, a search.
+  await press(a.win, /^Files$/, '.pv-seg');
+  await shows(a.win, /src[^]*made-there\.txt/, '.pv-list');
+  if (/here\.js/.test(await a.win.evaluate(() => document.querySelector('.pv-list').innerText))) fail('files of this PC are shown as its own');
+  await press(a.win, /src/, '.pv-list');
+  await press(a.win, /lamp\.js/, '.pv-list');
+  await a.win.waitForFunction(() => monaco.editor.getEditors().some((e) => e.getModel()?.getValue() === 'const lamp = 1;\n' && e.getOption(monaco.editor.EditorOption.readOnly)), null, { timeout: 12_000 });
+  fs.writeFileSync(path.join(wsThere, 'src', 'lamp.js'), 'const lamp = 2;\n');
+  await a.win.waitForFunction(() => monaco.editor.getEditors().some((e) => e.getModel()?.getValue() === 'const lamp = 2;\n'), null, { timeout: 15_000 }).catch(() => fail('a file that changes there does not change here'));
+  await shot(a.win, 'file');
+  // An open folder gets another name there: it goes, the rest of the tree stays.
+  fs.mkdirSync(path.join(wsThere, 'old'));
+  await press(a.win, /old/, '.pv-list', 15_000);
+  await a.win.waitForTimeout(800);
+  fs.renameSync(path.join(wsThere, 'old'), path.join(wsThere, 'renamed'));
+  await shows(a.win, /renamed[^]*src/, '.pv-list', 15_000);
+  if (/\bold\b|not in the project/.test(await a.win.evaluate(() => document.querySelector('.pv-list').innerText))) fail('a renamed folder spoils the tree');
+  await press(a.win, /^\.env$/, '.pv-list');
+  await shows(a.win, /holds secrets/, '.pv-middle');
+  await press(a.win, /^Changes$/, '.pv-seg');
+  await press(a.win, /new\.js/, '.pv-list');
+  await a.win.waitForFunction(() => monaco.editor.getDiffEditors().some((e) => e.getModel()?.modified.getValue() === 'const teal = 1;\n' && e.getModel().original.getValue() === ''), null, { timeout: 12_000 });
+  await shot(a.win, 'changes');
+  await a.win.keyboard.press('Control+p');
+  await a.win.keyboard.type('lamp');
+  await shows(a.win, /lamp\.js\s+src/, '.pv-list');
+  if (await a.win.evaluate(() => state.tabs.length)) fail('a file was opened in this PC\'s own editor');
+  await press(a.win, /^Chats$/, '.pv-seg');
 
   // The keys of the window below do nothing here; a new project and a new chat are there.
   const before = await a.win.evaluate(() => state.conv.id);
@@ -118,6 +154,7 @@ try {
   await a.win.evaluate(() => { document.querySelector('.toast[data-key="peer-project"] input').value = 'Nemo'; });
   await press(a.win, /^Only on/, '.toast[data-key="peer-project"]');
   await shows(a.win, /Nemo\s+open/, '.pv-side');
+  await a.win.waitForFunction(() => document.querySelectorAll('.pv-tab').length === 1, null, { timeout: 12_000 }).catch(() => fail('files of the old project stay open'));
   if (!fs.existsSync(path.join(made, 'Nemo'))) fail('the project was not made there');
   if ((await a.win.evaluate(() => state.ws.root)) !== wsHere) fail('the project was opened here');
 

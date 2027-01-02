@@ -44,6 +44,7 @@ const readAll = (req, limit) => new Promise((resolve, reject) => {
 
 // deps: { privateKey(), devices(): [{ id, name, answer }], allow({ id, name, answer }), ask({ name, pin }): Promise<'look'|'answer'|false>,
 //         chat(): Promise<{ id, title, entries }>, message({ id, mid, text, device }): Promise<object>,
+//         files({ op, path, … }): Promise<object|Buffer> (devicefiles.js),
 //         screen({ op, … }, name): Promise<object|Buffer> (screenshare.js),
 //         control({ op, id, name, github, device }): Promise<object>, addresses(): { home, away }, update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
 function createHandler(deps, now = Date.now) {
@@ -79,7 +80,7 @@ function createHandler(deps, now = Date.now) {
       // Who may not answer learns only that there is a question.
       if (all.ask && !device.answer) all.ask = { id: all.ask.id };
       if (!device.chat) delete all.title; // what the chat is about
-      return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write, mayControl: !!device.control, mayScreen: !!device.screen, at: deps.addresses() };
+      return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write, mayControl: !!device.control, mayScreen: !!device.screen, mayFiles: !!device.files, at: deps.addresses() };
     }
     // This PC and the user's others (peers.js): the figures, and what they work on where the chat may be seen.
     if (msg.do === 'pcs') {
@@ -89,6 +90,7 @@ function createHandler(deps, now = Date.now) {
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
     if (msg.do === 'message') return device.write ? deps.message({ id: String(msg.id || ''), mid: String(msg.mid || '').slice(0, 40), text: String(msg.text || ''), device: device.name }) : { error: 'This device may not write' };
     if (msg.do === 'control') return device.control ? deps.control({ op: String(msg.op || ''), id: String(msg.id || ''), name: String(msg.name || '').slice(0, 200), github: String(msg.github || ''), device: device.name }) : { error: 'This device may not steer QWS' };
+    if (msg.do === 'files') return device.files ? deps.files({ op: String(msg.op || ''), path: String(msg.path || ''), q: String(msg.q || '').slice(0, 200), rev: String(msg.rev || ''), in: String(msg.in || '') }) : { error: 'This PC may not see the files', right: true };
     if (msg.do === 'screen') return device.screen ? deps.screen({ op: String(msg.op || ''), id: String(msg.id || ''), x: msg.x, y: msg.y, w: msg.w, h: msg.h, px: msg.px, fresh: !!msg.fresh, events: msg.events }, `${device.name} (${device.id.slice(0, 4)})`) : { error: 'This device may not see the screen' };
     if (msg.do === 'chat') {
       if (!device.chat) return { error: 'This device may not show the chat' };

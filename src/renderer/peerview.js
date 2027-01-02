@@ -1,7 +1,7 @@
 'use strict';
 
 // Working on another PC of the user's (v0.90): the switch at the top left, and the window of that
-// PC: its chats and projects, its monitor, plan and pictures, its chat with questions and
+// PC: its chats, projects and files, its monitor, plan and pictures, its chat with questions and
 // approvals. All of it is that PC's own: nothing is run or saved here, and everything that is
 // sent names the PC it was made for. Texts from there are shown like Qwen's answers here: as
 // cleaned Markdown or as plain text, never as a page.
@@ -98,12 +98,15 @@ async function follow(me, round) {
     const pics = d.pictures || [], want = (pics.find((x) => x.name === me.pic) || pics.at(-1))?.name;
     if (want && !me.pics.has(want)) { const r = await api.peersSay(id, { do: 'picture', name: want }); if (!me.run) return false; if (!r?.lost) me.pics.set(want, r?.picture ? `data:image/jpeg;base64,${r.picture}` : ''); if (me.pics.size > 24) me.pics.delete(me.pics.keys().next().value); }
   }
+  if (!me.lost && d.mayFiles) await me.files.beat(round);
+  if (!me.run) return false;
   draw(me);
   return true;
 }
 function leave() {
   if (!on) return;
   on.run = false;
+  on.files.dispose();
   on.kick?.();
   drafts.set(on.id, on.parts.draft.value);
   on = null;
@@ -125,15 +128,16 @@ async function act(me, msg) {
   return r;
 }
 function build(me) {
-  const side = el('div', { class: 'pv-side' }), main = el('div', { class: 'pv-main' }), log = el('div', { class: 'pv-log' }), ask = el('div'), title = el('b'), tag = el('span', { class: 'pv-tag' });
+  const files = me.files = PeerFiles.create(me, (m) => api.peersSay(me.id, m), () => draw(me));
+  const list2 = el('div', { class: 'pv-list' }), seg = el('div', { class: 'seg pv-seg' }), side = el('div', { class: 'pv-side' }, seg, files.box, list2), main = el('div', { class: 'pv-main' }), tabs = el('div', { class: 'pv-tabs' }), hint2 = el('div', { class: 'hint pv-path' }), middle = el('div', { class: 'pv-middle' }, tabs, hint2, main, ...files.nodes), log = el('div', { class: 'pv-log' }), ask = el('div'), title = el('b'), tag = el('span', { class: 'pv-tag' });
   const stop = el('button', { class: 'ghost danger-text hidden', text: 'Stop', onclick: () => act(me, { do: 'control', op: 'stop', id: me.chat?.id || '' }) });
   const draft = el('textarea', { rows: 2, spellcheck: true }), send = el('button', { class: 'primary', text: 'Send', onclick: () => write(me) });
   draft.value = drafts.get(me.id) || '';
   draft.oninput = () => { me.mid = ''; };
   draft.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); write(me); } };
   const box = el('div', { class: 'pv-in' }, draft, send);
-  me.parts = { side, main, log, ask, title, tag, stop, draft, send, box };
-  $('#peer-view').replaceChildren(side, main, el('div', { class: 'pv-chat' }, el('div', { class: 'pv-head' }, title, tag, stop), log, ask, box));
+  me.parts = { side: list2, seg, tabs, hint2, main, log, ask, title, tag, stop, draft, send, box };
+  $('#peer-view').replaceChildren(side, middle, el('div', { class: 'pv-chat' }, el('div', { class: 'pv-head' }, title, tag, stop), log, ask, box));
   draw(me);
 }
 async function write(me) {
@@ -159,7 +163,7 @@ function draw(me) {
   if (me !== on) return;
   const d = me.data, p = me.parts, bar = $('#peer-bar');
   bar.classList.toggle('lost', me.lost && !!d);
-  set(bar, [el('b', { text: `You are working on ${me.name}` }), el('span', { text: me.unpaired ? 'It does not know this PC any more. Pair it again.' : me.odd ? 'It sends something this QWS can\'t show. Is one of the two older? Update both.' : me.lost ? (d ? 'The connection is lost. What you see is from before; QWS keeps trying.' : 'Connecting…') : `Chats, commands, projects and figures are those of ${me.name}.${peer(me.id)?.away ? ' Connected over Tailscale.' : ''}` }), el('button', { class: 'ghost', text: 'Back to this PC', onclick: leave })]);
+  set(bar, [el('b', { text: `You are working on ${me.name}` }), el('span', { text: me.unpaired ? 'It does not know this PC any more. Pair it again.' : me.odd ? 'It sends something this QWS can\'t show. Is one of the two older? Update both.' : me.lost ? (d ? 'The connection is lost. What you see is from before; QWS keeps trying.' : 'Connecting…') : `Chats, files, commands and figures are those of ${me.name}.${peer(me.id)?.away ? ' Connected over Tailscale.' : ''}` }), el('button', { class: 'ghost', text: 'Back to this PC', onclick: leave })]);
   const live = !!d && !me.lost;
   p.tag.textContent = `on ${me.name}`;
   p.title.textContent = me.chat?.title || 'Chat';
@@ -168,7 +172,14 @@ function draw(me) {
   p.draft.placeholder = `Write to Qwen on ${me.name}…`;
   p.send.disabled = !live || !!d?.ask;
   drawAsk(me, live ? d.ask : null);
-  drawSide(me);
+  const f = me.f, may2 = d?.mayFiles;
+  set(p.seg, [['chats', 'Chats'], ['files', 'Files'], ['changes', 'Changes']].map(([k, t]) => el('button', { class: f.view === k ? 'on' : '', text: t, onclick: () => { f.view = k; f.why = ''; draw(me); me.kick?.(); } })));
+  me.files.box.classList.toggle('hidden', f.view !== 'files' || !may2);
+  set(p.tabs, me.files.tabs());
+  p.hint2.textContent = me.files.hint();
+  p.hint2.classList.toggle('hidden', !f.at);
+  p.main.classList.toggle('hidden', !!f.at);
+  if (f.view === 'chats' || !d) drawSide(me); else if (!may2) set(p.side, [d.mayFiles === undefined ? el('p', { class: 'hint', text: `QWS on ${me.name} is older than 0.91. Update it there to see its files.` }) : may('files')]); else set(p.side, me.files.side());
   if (d) set(p.main, figures(me, d));
   else set(p.main, [el('p', { class: 'hint', text: me.unpaired ? 'This PC was removed in the settings there.' : `Connecting to ${me.name}…` })]);
   if (d && !d.mayChat) set(p.log, [may('chat')]);
@@ -328,6 +339,10 @@ async function init() {
   window.addEventListener('keydown', (e) => {
     if (!on) return;
     if (e.key === 'Escape' && $('#pc-menu')) { closeMenu(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && ['p', 'f'].includes(e.key.toLowerCase()) && on.data?.mayFiles) { // go to a file there; look in the open one
+      if (e.key.toLowerCase() === 'f' && e.target.closest?.('.pv-editor')) return;
+      e.preventDefault(); e.stopImmediatePropagation(); on.files.find(); return;
+    }
     const k = e.key.toLowerCase(), plain = e.shiftKey ? k === 'z' : ['a', 'c', 'v', 'x', 'z', 'y'].includes(k);
     const typing = e.target.closest?.('input, textarea') && ['arrowleft', 'arrowright', 'arrowup', 'arrowdown', 'backspace', 'delete', 'home', 'end'].includes(k) || (e.shiftKey && k === 'v');
     if (((e.ctrlKey || e.metaKey) && !plain && !typing) || /^F\d+$/.test(e.key)) { e.stopImmediatePropagation(); if (!e.altKey) e.preventDefault(); }
