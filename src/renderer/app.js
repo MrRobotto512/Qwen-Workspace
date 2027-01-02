@@ -1593,6 +1593,7 @@ function addAssistantMessage(c, item, modelLabel) {
   let content = '';
   let reasoning = '';
   let pending = false;
+  DeviceChat.writing.set(item, () => content);
 
   const draw = () => {
     pending = false;

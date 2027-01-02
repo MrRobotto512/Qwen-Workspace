@@ -7,8 +7,8 @@ const diff = (a, b) => `@@ -1 +1 @@\n-${a}\n+${b}`;
 test('what is asked, and what stays on the PC', () => {
   const run = (opts) => D.describe({ id: 'x', opts }, 'approval', diff);
   assert.deepStrictEqual(run({ kind: 'command', question: 'Run this command?', command: 'npm test' }), { id: 'x', kind: 'approval', title: 'Run this command?', text: 'npm test' });
-  assert.match(run({ kind: 'command', question: 'Run this command?', command: 'rm -rf x', dangerous: true }).onPC, /Decide on the PC/);
-  assert.match(run({ kind: 'browser', question: 'Upload?', args: '{}', danger: true }).onPC, /Decide on the PC/);
+  assert.match(run({ kind: 'command', question: 'Run this command?', command: 'rm -rf x', dangerous: true }).warn, /Careful/);
+  assert.match(run({ kind: 'browser', question: 'Upload?', args: '{}', danger: true }).warn, /Careful/);
   assert.match(run({ kind: 'command', question: 'Run?', command: 'x'.repeat(D.LONG + 1) }).onPC, /too long/);
   assert.strictEqual(run({ kind: 'edit', question: 'Edit a', original: 'a', modified: 'b' }).text, '@@ -1 +1 @@\n-a\n+b');
   assert.match(run({ kind: 'mcp', question: 'Run?', args: '{"code":"1"}' }).text, /"code": "1"/);
@@ -17,6 +17,8 @@ test('an answer has to fit the question', () => {
   const risky = D.describe({ id: 'x', opts: { kind: 'command', command: 'rm', dangerous: true } }, 'approval', diff);
   assert.ok(D.check(risky, true).error);
   assert.deepStrictEqual(D.check(risky, false), { value: false }, 'no is always possible');
+  assert.deepStrictEqual(D.check(risky, true, { risky: true }), { value: true });
+  assert.ok(D.check({ ...risky, onPC: 'too long' }, true, { risky: true }).error, 'what is not shown never');
   const plain = D.describe({ id: 'x', opts: { kind: 'command', command: 'ls' } }, 'approval', diff);
   assert.deepStrictEqual(D.check(plain, true), { value: true });
   for (const v of ['yes', 1, null, [], undefined]) assert.ok(D.check(plain, v).error);
@@ -31,8 +33,8 @@ test('what does not surely fit, or hides something, is decided on the PC', () =>
   assert.match(run({ command: ['npm test', ...Array(32).fill('echo step'), 'node wipe.js'].join('\n') }).onPC, /too long/);
   assert.match(run({ command: 'x '.repeat(440) + '\n'.repeat(6) }).onPC, /too long/);
   assert.match(run({ command: 'a', question: `Move a → ${'b/'.repeat(80)}c` }).onPC, /too long/);
-  assert.match(run({ command: 'bpy', once: true }).onPC, /Decide on the PC/);
-  assert.match(D.describe({ id: 'x', opts: { kind: 'edit', question: 'Delete a.js', original: 'a', modified: '', danger: true } }, 'approval', diff).onPC, /Decide on the PC/);
+  assert.match(run({ command: 'bpy', once: true }).warn, /Careful/);
+  assert.match(D.describe({ id: 'x', opts: { kind: 'edit', question: 'Delete a.js', original: 'a', modified: '', danger: true } }, 'approval', diff).warn, /Careful/);
   assert.strictEqual(run({ command: 'echo \u202egnp.exe\u0000' }).text, 'echo □gnp.exe□');
 });
 test('the answer has to come with what was on the screen', () => {

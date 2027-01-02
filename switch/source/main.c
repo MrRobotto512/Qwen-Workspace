@@ -76,6 +76,10 @@ static struct {
   size_t picLen;
   json_t *reply;        // an answer to send
   char said[160];       // what QWS said to the last answer
+  bool wantChat;        // the chat page is on screen
+  json_t *chat;         // the newest chat, until the screen takes it
+  json_t *message;      // a message to send
+  int sent;             // what became of it: 0 on its way, 1 arrived, 2 not
   int update;           // 0 nothing, 1 wanted by the user, 2 running, 3 done, 4 failed
   int updatePct;
   char updateNote[160];
@@ -506,6 +510,9 @@ static void update(const Pc *pc) {
     good = !rename(self, old);
     if (good && rename(part, self)) {
       good = false;
+#ifdef __SWITCH__
+      fsdevCommitDevice("sdmc");
+#endif
       if (rename(old, self)) { // not even the old one goes back: both copies stay, and the user is told
         updateState(4, 0, "The SD card refused the change. On it, rename qws-monitor.nro.old back to qws-monitor.nro.");
         return;
@@ -520,14 +527,50 @@ static void update(const Pc *pc) {
   updateState(good ? 3 : 4, 100, good ? "" : note);
 }
 
+// The chat page: a message of the user goes out first, then the chat comes, when it has changed.
+static char chatRev[20];
+static void chatErrands(const Pc *pc, bool may) {
+  int status;
+  SDL_LockMutex(lock);
+  json_t *m = S.message;
+  S.message = NULL;
+  bool want = S.wantChat;
+  SDL_UnlockMutex(lock);
+  if (m) {
+    json_t *j = talkJson(pc, m, &status, ONCE);
+    const char *e = json_string_value(json_object_get(j, "error"));
+    bool ok = j && json_is_true(json_object_get(j, "ok"));
+    SDL_LockMutex(lock);
+    S.sent = ok ? 1 : 2;
+    snprintf(S.said, sizeof S.said, "%s", ok ? "" : e ? e : "It did not get through. Send it again.");
+    S.dirty = true;
+    SDL_UnlockMutex(lock);
+    json_decref(j);
+  }
+  if (!want || !may) return;
+  json_t *j = talkJson(pc, json_pack("{s:s, s:s}", "do", "chat", "rev", chatRev), &status, ASKING);
+  const char *rev = json_string_value(json_object_get(j, "rev"));
+  if (rev && !json_is_true(json_object_get(j, "same"))) {
+    snprintf(chatRev, sizeof chatRev, "%s", rev);
+    SDL_LockMutex(lock);
+    json_decref(S.chat);
+    S.chat = json_incref(j);
+    S.dirty = true;
+    SDL_UnlockMutex(lock);
+  }
+  json_decref(j);
+}
+
 // Asks until the PC allows this console, then fetches the figures again and again.
 static void follow(Pc pc) {
   int missed = 0;
   char compared[8] = ""; // the digits the user saw
+  bool chatOk = false;    // may this console show the chat?
   SDL_LockMutex(lock);
   S.again = false;
   SDL_UnlockMutex(lock);
   L.up = false;
+  chatRev[0] = 0;
   while (!quitting()) {
     SDL_LockMutex(lock);
     bool again = S.again;
@@ -551,6 +594,8 @@ static void follow(Pc pc) {
       S.dirty = true;
       SDL_UnlockMutex(lock);
       errands(&pc);
+      chatOk = json_is_true(json_object_get(j, "mayChat"));
+      chatErrands(&pc, chatOk);
       SDL_LockMutex(lock);
       bool wantsUpdate = S.update == 1;
       SDL_UnlockMutex(lock);
@@ -595,7 +640,7 @@ static void follow(Pc pc) {
     json_decref(j);
     if (missed >= 3) show(LOST, "No answer from %s (%s). Is QWS 0.83 or newer running there?", pc.name, pc.ip);
     SDL_LockMutex(lock);
-    bool hurry = S.reply || strcmp(S.wanted, S.have);
+    bool hurry = S.reply || S.message || (S.wantChat && chatOk && !chatRev[0]) || strcmp(S.wanted, S.have);
     SDL_UnlockMutex(lock);
     nap(missed >= 3 ? 3000 : hurry ? 100 : 1000);
   }
@@ -810,7 +855,7 @@ static void drawLive(json_t *d, bool stale) {
   }
 }
 // ---------- the Progress page: a picture of the work, and the plan ----------
-static int page = 0;            // 0 the monitor, 1 progress
+static int page = 0;            // 0 the monitor, 1 progress, 2 the chat
 static int back = 0;            // how many pictures before the newest one
 static SDL_Texture *picTex;
 static int picW, picH;
@@ -912,16 +957,217 @@ static void drawProgress(json_t *d) {
   }
 }
 
+// ---------- the chat page ----------
+// The chat is broken into lines once, when it changes; only the lines on screen are drawn.
+typedef struct { int y; Uint8 font, kind; bool last; char *t; } Line; // kind: 0 user, 1 Qwen, 2 step, 3 note, 4 error
+#define MAX_LINES 12000
+#define CHAT_TOP 56
+static Line *lines;
+static int nLines, chatH;
+static double up;              // how far above the end, in pixels
+static char chatId[64], chatTitle[130];
+static char draft[2048];       // what the user is writing
+static char mid[20];           // its number, the same when it is sent again
+static bool sending, chatSeen;
+static size_t fitting(int font, const char *t, int max) { // how many bytes of t fit on one line
+  size_t line = strcspn(t, "\n"), end = 0, word = 0;
+  char buf[400];
+  while (end < line) {
+    size_t k = end + 1;
+    while (((unsigned char)t[k] & 0xC0) == 0x80) k++;
+    if (k >= sizeof buf) break;
+    if (t[end] == ' ') word = end;
+    end = k;
+    if (end == line || t[end] == ' ' || end % 12 == 0) { // measured at words, and now and then in long ones
+      memcpy(buf, t, end);
+      buf[end] = 0;
+      int w;
+      TTF_SizeUTF8(fonts[font], buf, &w, NULL);
+      if (w > max) {
+        if (word) return word;
+        while (end > 1 && w > max) { // one long word: back to what fits
+          do end--; while (((unsigned char)t[end] & 0xC0) == 0x80);
+          buf[end] = 0;
+          TTF_SizeUTF8(fonts[font], buf, &w, NULL);
+        }
+        return end;
+      }
+    }
+  }
+  return end;
+}
+static void addLine(const char *t, size_t n, int font, int kind, int *y) {
+  if (nLines >= MAX_LINES) return;
+  Line *l = &lines[nLines];
+  l->t = malloc(n + 1);
+  if (!l->t) return;
+  memcpy(l->t, t, n);
+  l->t[n] = 0;
+  l->font = font;
+  l->kind = kind;
+  l->last = false;
+  l->y = *y;
+  *y += kind == 2 ? 26 : TTF_FontLineSkip(fonts[font]);
+  nLines++;
+}
+static void layChat(json_t *chat) { // takes chat
+  if (!lines && !(lines = calloc(MAX_LINES, sizeof *lines))) { json_decref(chat); return; }
+  for (int i = 0; i < nLines; i++) free(lines[i].t);
+  nLines = 0;
+  if (strcmp(chatId, str(chat, "id"))) up = 0; // another chat: at its end
+  snprintf(chatId, sizeof chatId, "%s", str(chat, "id"));
+  snprintf(chatTitle, sizeof chatTitle, "%s", str(chat, "title"));
+  int y = 0, before = chatH;
+  json_t *list = json_object_get(chat, "entries");
+  for (size_t i = 0; i < json_array_size(list); i++) {
+    json_t *e = json_array_get(list, i);
+    const char *w = str(e, "w"), *t = str(e, "t");
+    int kind = !strcmp(w, "user") ? 0 : !strcmp(w, "qwen") ? 1 : !strcmp(w, "step") ? 2 : !strcmp(w, "error") ? 4 : 3;
+    if (kind == 2) { // "state, text, tab, result"
+      char row[260];
+      snprintf(row, sizeof row, "%d%.170s\t%.60s", (int)num(e, "s"), t, str(e, "m"));
+      addLine(row, strlen(row), F16, 2, &y);
+      continue;
+    }
+    int font = kind == 3 ? F16 : F20;
+    y += kind == 0 ? 22 : 10;
+    while (*t && nLines < MAX_LINES) {
+      size_t n = fitting(font, t, kind == 0 ? 860 : 1180);
+      if (!n && *t != '\n') break;
+      addLine(t, n, font, kind, &y);
+      t += n;
+      if (*t == '\n') t++; else while (*t == ' ') t++;
+    }
+    if (nLines) lines[nLines - 1].last = true;
+    y += kind == 0 ? 14 : 8;
+  }
+  chatH = y;
+  if (up > 0 && before) up += chatH - before; // what is being read stays where it is
+  if (up < 0) up = 0;
+  chatSeen = true;
+  json_decref(chat);
+}
+static bool mayChat, mayWrite;
+static int chatBottom(void) { return mayWrite ? 628 : 680; }
+static void scrollChat(double by) {
+  int most = chatH - (chatBottom() - CHAT_TOP);
+  up += by;
+  if (up > most) up = most;
+  if (up < 0) up = 0;
+  SDL_LockMutex(lock);
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+}
+static void drawChat(json_t *d) {
+  mayChat = json_is_true(json_object_get(d, "mayChat"));
+  mayWrite = mayChat && json_is_true(json_object_get(d, "mayWrite"));
+  SDL_LockMutex(lock);
+  json_t *fresh = S.chat;
+  S.chat = NULL;
+  int sent = S.sent;
+  char said[160];
+  strcpy(said, S.said);
+  SDL_UnlockMutex(lock);
+  if (fresh) layChat(fresh);
+  if (sending && sent) {
+    sending = false;
+    if (sent == 1) { draft[0] = mid[0] = 0; up = 0; }
+  }
+  if (!mayChat) {
+    text(F26, 20, 290, W - 40, 1, DIM, "This Switch may not show the chat.");
+    text(F20, 20, 334, W - 40, 1, FAINT, "On the PC: QWS → Settings → Remote sessions → tick \"chat\" for this Switch.");
+    return;
+  }
+  int bottom = chatBottom();
+  if (!chatSeen || !nLines) text(F20, 20, 320, W - 40, 1, DIM, chatSeen ? "Nothing was written here yet." : "Fetching the chat…");
+  // y of the chat on screen: its end is at `bottom`, unless it is shorter than the page
+  int room = bottom - CHAT_TOP, top = chatH <= room ? CHAT_TOP : bottom - chatH + (int)up;
+  SDL_Rect clip = { 0, CHAT_TOP, W, room };
+  SDL_RenderSetClipRect(R, &clip);
+  for (int i = 0; i < nLines; i++) {
+    Line *l = &lines[i];
+    int y = top + l->y, h = l->kind == 2 ? 26 : TTF_FontLineSkip(fonts[l->font]);
+    if (y > bottom) break;
+    if (y + h + 16 < CHAT_TOP) continue;
+    if (l->kind == 0) {
+      bool first = !i || lines[i - 1].kind != 0 || lines[i - 1].last;
+      fill(340, y - (first ? 8 : 0), 920, h + (first ? 8 : 0) + (l->last ? 8 : 0), LINE);
+      text(l->font, 360, y, 880, 0, TEXT, l->t);
+    } else if (l->kind == 2) {
+      char row[260];
+      strcpy(row, l->t);
+      char *m = strchr(row, '\t');
+      if (m) *m++ = 0;
+      fill(24, y + 8, 9, 9, row[0] == '1' ? GREEN : row[0] == '2' ? RED : ACCENT);
+      text(F16, 44, y + 2, 920, 0, DIM, row + 1);
+      text(F16, 980, y + 2, 280, 2, FAINT, m);
+    } else text(l->font, l->kind == 3 ? 44 : 20, y, 1230, 0, l->kind == 4 ? RED : l->kind == 3 ? FAINT : TEXT, l->t);
+  }
+  SDL_RenderSetClipRect(R, NULL);
+  fill(0, 0, W, CHAT_TOP - 4, BG);
+  fill(20, 20, 14, 14, json_is_true(json_object_get(d, "busy")) ? GREEN : FAINT);
+  int w = text(F26, 46, 10, 700, 0, TEXT, chatTitle[0] ? chatTitle : "Chat");
+  text(F20, 64 + w, 15, 1196 - w, 2, DIM, str(d, "activity")[0] ? str(d, "activity") : str(d, "label"));
+  if (chatH > room) { // where in the chat
+    int bar = room * room / chatH, at = (int)((chatH - room - up) / (chatH - room) * (room - (bar < 30 ? 30 : bar)));
+    fill(W - 8, CHAT_TOP + at, 4, bar < 30 ? 30 : bar, FAINT);
+  }
+  if (!mayWrite) return;
+  fill(20, 636, 1240, 44, draft[0] ? ACCENT : LINE);
+  fill(21, 637, 1238, 42, PANEL);
+  if (sending) text(F20, 36, 646, 1200, 0, DIM, "Sending…");
+  else if (draft[0]) { // its end, where one is typing
+    const char *t = draft;
+    int tw;
+    for (;;) {
+      TTF_SizeUTF8(fonts[F20], t, &tw, NULL);
+      if (tw <= 1180) break;
+      for (int k = 0; k < 4 && *t; k++) do t++; while (((unsigned char)*t & 0xC0) == 0x80);
+    }
+    tw = text(F20, 36, 646, 1200, 0, TEXT, t);
+    fill(40 + tw, 644, 2, 28, ACCENT);
+  } else text(F20, 36, 646, 1200, 0, FAINT, json_is_true(json_object_get(d, "busy")) ? "Write to Qwen: it reads it at its next step" : "Write to Qwen");
+  if (said[0] && !sending) text(F16, 20, 610, 1240, 2, YELLOW, said);
+}
+static void sendDraft(void) {
+  size_t n = strspn(draft, " \n");
+  if (sending || !mayWrite || !chatSeen || !draft[n]) return;
+  if (!mid[0]) { u8x b[8]; randomBytes(b, 8); toHex(mid, b, 8); }
+  SDL_LockMutex(lock);
+  json_decref(S.message);
+  S.message = json_pack("{s:s, s:s, s:s, s:s}", "do", "message", "id", chatId, "mid", mid, "text", draft);
+  S.sent = S.message ? 0 : 2;
+  S.said[0] = 0;
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+  sending = true;
+}
+// Typing on a real keyboard: one character, or '\b' (back), '\n' (send), 27 (throw away).
+static void typed(const char *c) {
+  if (page != 2 || !mayWrite || sending) return;
+  size_t n = strlen(draft);
+  if (*c == '\n') { sendDraft(); return; }
+  mid[0] = 0; // other words are another message
+  if (*c == 27) draft[0] = 0;
+  else if (*c == '\b') { if (n) { do n--; while (n && ((unsigned char)draft[n] & 0xC0) == 0x80); draft[n] = 0; } }
+  else if (n + strlen(c) < sizeof draft - 1) strcat(draft, c);
+  SDL_LockMutex(lock);
+  S.said[0] = 0;
+  S.dirty = true;
+  SDL_UnlockMutex(lock);
+}
+
 // ---------- a question ----------
 static char askId[48];          // the one on screen; answers are collected for it
 static char hidden[48];         // put aside with B, or answered
 static int askAt, choice, touched = -1; // which question of several, which row
 static char answers[4][1024];
 static json_t *askShown;        // the one on screen, word for word: it goes back with the answer
+static Uint32 sure;             // since when "Allow" of a risky step waits for a second press
 static bool askCut;             // part of it did not fit: no Allow
 static int rowY[12], nRows;
 static void askAddress(void);
-static bool typeAnswer(const char *title, char *out, size_t n);
+static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max);
 static json_t *asking(json_t *d) {
   json_t *a = json_object_get(d, "ask");
   return json_is_object(a) && json_is_true(json_object_get(d, "mayAnswer")) && strcmp(hidden, str(a, "id")) ? a : NULL;
@@ -939,7 +1185,7 @@ static int options(json_t *a) { // rows of the question on screen
   return (int)json_array_size(json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options")) + 2;
 }
 static const char *option(json_t *a, int i) {
-  if (!strcmp(str(a, "kind"), "approval")) return i == 0 ? "Reject" : "Allow";
+  if (!strcmp(str(a, "kind"), "approval")) return i == 0 ? "Reject" : !str(a, "warn")[0] ? "Allow" : sure ? "Press again to allow it all the same" : "Allow…";
   json_t *o = json_object_get(json_array_get(json_object_get(a, "questions"), askAt), "options");
   int n = (int)json_array_size(o);
   const char *t = json_string_value(json_array_get(o, i));
@@ -947,14 +1193,21 @@ static const char *option(json_t *a, int i) {
 }
 static void choose(json_t *a, int i) {
   if (i < 0 || i >= options(a)) return;
-  if (!strcmp(str(a, "kind"), "approval")) { sendAnswer(json_boolean(i == 1)); return; }
+  if (!strcmp(str(a, "kind"), "approval")) {
+    if (i == 1 && str(a, "warn")[0]) { // risky: a second press, not by the same touch
+      if (!sure) { sure = SDL_GetTicks() | 1; return; }
+      if (SDL_GetTicks() - sure < 500) return;
+    }
+    sendAnswer(json_boolean(i == 1));
+    return;
+  }
   json_t *qs = json_object_get(a, "questions"), *q = json_array_get(qs, askAt), *o = json_object_get(q, "options");
   int n = (int)json_array_size(o);
   if (i == n + 1) { sendAnswer(json_null()); return; }
   if (askAt >= 4) return;
-  char typed[1024] = "";
-  if (i == n && !typeAnswer(str(q, "text"), typed, sizeof typed)) return;
-  snprintf(answers[askAt], sizeof answers[askAt], "%s", i == n ? typed : option(a, i));
+  char entered[1024] = "";
+  if (i == n && !typeAnswer(str(q, "text"), "Your answer", "", entered, sizeof entered, 240)) return;
+  snprintf(answers[askAt], sizeof answers[askAt], "%s", i == n ? entered : option(a, i));
   choice = 0;
   if (++askAt < (int)json_array_size(qs) && askAt < 4) return;
   json_t *all = json_array();
@@ -968,6 +1221,7 @@ static void drawAsk(json_t *a) {
     snprintf(askId, sizeof askId, "%s", str(a, "id"));
     askAt = choice = 0;
     touched = -1;
+    sure = 0;
     askCut = false;
   }
   bool yesNo = !strcmp(str(a, "kind"), "approval");
@@ -983,14 +1237,14 @@ static void drawAsk(json_t *a) {
   int y = 86, rows = options(a), room = 640 - rows * 54;
   if (yesNo) {
     y += wrapped(F26, 90, y, 1100, 2, TEXT, str(a, "title"), true) + 8;
-    const char *why = str(a, "onPC")[0] ? str(a, "onPC") : askCut ? "This does not fit on this screen. Decide on the PC." : "";
+    const char *why = str(a, "onPC")[0] ? str(a, "onPC") : askCut ? "This does not fit on this screen. Decide on the PC." : str(a, "warn");
     if (why[0]) room -= 34;
     int big = (room - y - 16) / TTF_FontLineSkip(fonts[F20]); // large while it fits
     int font = wrapped(F20, 0, 0, 1076, big + 1, DIM, str(a, "text"), false) <= big * TTF_FontLineSkip(fonts[F20]) ? F20 : F16;
     int lines = (room - y - 16) / TTF_FontLineSkip(fonts[font]);
     fill(90, y, 1100, room - y - 6, BG);
     wrapped(font, 102, y + 6, 1076, lines < 1 ? 1 : lines, DIM, str(a, "text"), true);
-    if (why[0]) text(F20, 90, room, 1100, 0, YELLOW, why);
+    if (why[0]) { wrapped(F20, 0, 0, 1100, 1, YELLOW, why, false); text(cut ? F16 : F20, 90, room + (cut ? 4 : 0), 1100, 0, YELLOW, why); }
   } else {
     json_t *qs = json_object_get(a, "questions");
     if (askAt >= (int)json_array_size(qs)) askAt = 0;
@@ -1041,8 +1295,9 @@ static void draw(void) {
   SDL_RenderClear(R);
   bool live = (s == LIVE || s == LOST) && d, stale = s == LOST || age > 12000;
   json_t *a = live && !stale ? asking(d) : NULL;
-  const char *keys = a ? "Up / Down  Choose      A  Confirm      B  Later" : page ? "L / R  Monitor      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Progress      X  Find again      +  Close";
-  if (live && page && !stale) drawProgress(d);
+  const char *keys = a ? "Up / Down  Choose      A  Confirm      B  Later" : page == 2 ? (mayWrite ? "L / R  Other pages      Up / Down  Scroll      A  Write      +  Close" : "L / R  Other pages      Up / Down  Scroll      +  Close") : page ? "L / R  Other pages      Left / Right  Other pictures      X  Find again      +  Close" : "L / R  Other pages      X  Find again      +  Close";
+  if (live && page == 2 && !stale) drawChat(d);
+  else if (live && page && !stale) drawProgress(d);
   else if (live) drawLive(d, stale);
   else if (s == PAIRING) {
     logo(90);
@@ -1100,22 +1355,32 @@ static void useAddress(const char *ip) {
   S.again = true;
   SDL_UnlockMutex(lock);
 }
-static bool typeAnswer(const char *title, char *out, size_t n) {
+// The keyboard on the screen. A USB keyboard types into it as well.
+static bool typeAnswer(const char *title, const char *header, const char *start, char *out, size_t n, int max) {
 #ifdef __SWITCH__
   SwkbdConfig k;
   if (R_FAILED(swkbdCreate(&k, 0))) return false;
   swkbdConfigMakePresetDefault(&k);
-  swkbdConfigSetHeaderText(&k, "Your answer");
+  swkbdConfigSetHeaderText(&k, header);
   swkbdConfigSetSubText(&k, title);
-  swkbdConfigSetStringLenMax(&k, 240);
+  swkbdConfigSetInitialText(&k, start);
+  swkbdConfigSetStringLenMax(&k, max);
+  if (max > 240) swkbdConfigSetReturnButtonFlag(&k, 1); // several lines
   bool ok = R_SUCCEEDED(swkbdShow(&k, out, n)) && out[0];
   swkbdClose(&k);
   return ok;
 #else
-  (void)title;
+  (void)title; (void)header; (void)start; (void)max;
   snprintf(out, n, "%s", getenv("QWS_MONITOR_TYPES") ? getenv("QWS_MONITOR_TYPES") : "typed");
   return true;
 #endif
+}
+static void writeMessage(void) {
+  char out[2048] = "";
+  if (!mayWrite || sending || !typeAnswer("Qwen reads it in the chat that is open in QWS.", "Write to Qwen", draft, out, sizeof out, 500)) return;
+  if (strcmp(draft, out)) mid[0] = 0;
+  snprintf(draft, sizeof draft, "%s", out);
+  sendDraft();
 }
 // The buttons, by the letters a PC uses for them in tests.
 static void key(char k) {
@@ -1145,18 +1410,54 @@ static void key(char k) {
   int n = d ? (int)json_array_size(json_object_get(d, "pictures")) : 0;
   if (a && askShown && json_equal(askShown, a)) {
     int rows = options(a);
+    if (k == 'u' || k == 'd') sure = 0;
     if (k == 'u') choice = (choice + rows - 1) % rows;
     if (k == 'd') choice = (choice + 1) % rows;
     if (k == 'a') choose(a, choice);
     if (k == 'b') snprintf(hidden, sizeof hidden, "%s", askId);
   } else if (!a) {
     if (k == 'a' && json_is_object(json_object_get(d, "ask"))) { hidden[0] = 0; json_decref(askShown); askShown = NULL; } // from its start
-    if (k == 't') page = !page;
-    if (k == 'l' && back < n - 1) back++;
-    if (k == 'r' && back > 0) back--;
+    else if (k == 'a' && page == 2) writeMessage();
+    if (k == 't') page = (page + 1) % 3;
+    if (k == 'p') page = (page + 2) % 3;
+    SDL_LockMutex(lock);
+    S.wantChat = page == 2;
+    SDL_UnlockMutex(lock);
+    if (page == 1 && k == 'l' && back < n - 1) back++;
+    if (page == 1 && k == 'r' && back > 0) back--;
+    if (page == 2 && k == 'u') scrollChat(120);
+    if (page == 2 && k == 'd') scrollChat(-120);
   }
   json_decref(d);
 }
+#ifdef __SWITCH__
+// A keyboard in the dock's USB port, or a wireless one with its own USB receiver. US layout.
+static void keyboard(void) {
+  static const char plain[] = "abcdefghijklmnopqrstuvwxyz1234567890\n\x1b\b\t -=[]\\#;'`,./", big[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ!@#$%^&*()\n\x1b\b\t _+{}|~:\"~<>?";
+  static HidKeyboardState was;
+  static Uint32 since;
+  static int held = -1;
+  HidKeyboardState now = { 0 };
+  if (!hidGetKeyboardStates(&now, 1)) return;
+  bool shift = now.modifiers & HidKeyboardModifier_Shift, caps = now.modifiers & HidKeyboardModifier_CapsLock;
+  for (int i = HidKeyboardKey_A; i <= HidKeyboardKey_Slash; i++) {
+    bool on = hidKeyboardStateGetKey(&now, i), before = hidKeyboardStateGetKey(&was, i);
+    if (on && !before) { held = i; since = SDL_GetTicks() + 450; }
+    else if (!(on && held == i && SDL_GetTicks() > since)) continue;
+    else since = SDL_GetTicks() + 45; // held down: again and again
+    int k = i - HidKeyboardKey_A;
+    bool letter = i <= HidKeyboardKey_Z;
+    char c[2] = { (letter ? shift != caps : shift) ? big[k] : plain[k], 0 };
+    if (c[0] == '\n' && !before) typed(c);
+    else if (c[0] == '\t') { if (!before) key('t'); }
+    else if (c[0] != '\n') typed(c);
+  }
+  if (held >= 0 && !hidKeyboardStateGetKey(&now, held)) held = -1;
+  if (page == 2 && hidKeyboardStateGetKey(&now, HidKeyboardKey_UpArrow)) scrollChat(16);
+  if (page == 2 && hidKeyboardStateGetKey(&now, HidKeyboardKey_DownArrow)) scrollChat(-16);
+  was = now;
+}
+#endif
 static void askAddress(void) {
 #ifdef __SWITCH__
   SwkbdConfig k;
@@ -1213,6 +1514,7 @@ int main(int argc, char **argv) {
   PadState pad;
   padConfigureInput(1, HidNpadStyleSet_NpadStandard);
   padInitializeDefault(&pad);
+  hidInitializeKeyboard();
 #endif
   bool run = true;
   Uint32 drawn = 0;
@@ -1224,7 +1526,14 @@ int main(int argc, char **argv) {
     if (down & HidNpadButton_Plus) run = false;
     if (down & HidNpadButton_X) findAgain();
     if (down & HidNpadButton_Y) askAddress();
-    if (down & (HidNpadButton_L | HidNpadButton_R | HidNpadButton_ZL | HidNpadButton_ZR)) key('t');
+    if (down & (HidNpadButton_R | HidNpadButton_ZR)) key('t');
+    if (down & (HidNpadButton_L | HidNpadButton_ZL)) key('p');
+    u64 heldDown = padGetButtons(&pad);
+    if (page == 2 && !(down & (HidNpadButton_AnyUp | HidNpadButton_AnyDown))) { // held: it scrolls on
+      if (heldDown & HidNpadButton_AnyUp) scrollChat(16);
+      if (heldDown & HidNpadButton_AnyDown) scrollChat(-16);
+    }
+    keyboard();
     if (down & HidNpadButton_AnyUp) key('u');
     if (down & HidNpadButton_AnyDown) key('d');
     if (down & HidNpadButton_AnyLeft) key('l');
@@ -1236,10 +1545,15 @@ int main(int argc, char **argv) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
       if (e.type == SDL_QUIT) run = false;
+#ifndef __SWITCH__ // on the console SDL reports the USB keyboard as well: keyboard() reads it
       if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE) run = false;
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_x) findAgain();
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_y) askAddress();
-      if (e.type == SDL_KEYDOWN && e.key.keysym.sym < 128 && strchr("tudlrabm", e.key.keysym.sym)) key((char)e.key.keysym.sym);
+      if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym == SDLK_x) findAgain();
+      if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym == SDLK_y) askAddress();
+      if (e.type == SDL_KEYDOWN && page != 2 && e.key.keysym.sym < 128 && strchr("tudlrabm", e.key.keysym.sym)) key((char)e.key.keysym.sym);
+      if (e.type == SDL_TEXTINPUT && page == 2) typed(e.text.text);
+      if (e.type == SDL_KEYDOWN && page == 2 && (e.key.keysym.sym == SDLK_BACKSPACE || e.key.keysym.sym == SDLK_RETURN)) typed(e.key.keysym.sym == SDLK_RETURN ? "\n" : "\b");
+#endif
+      if (e.type == SDL_FINGERMOTION && page == 2) scrollChat(e.tfinger.dy * H);
       if (e.type == SDL_FINGERDOWN || e.type == SDL_MOUSEBUTTONDOWN) {
         int y = e.type == SDL_FINGERDOWN ? (int)(e.tfinger.y * H) : e.button.y;
         SDL_LockMutex(lock);
@@ -1248,8 +1562,9 @@ int main(int argc, char **argv) {
         SDL_UnlockMutex(lock);
         json_t *a = d ? asking(d) : NULL;
         if (a && askShown && json_equal(askShown, a)) { // a first touch chooses, a second on the same row confirms
-          for (int i = 0; i < nRows; i++) if (y >= rowY[i] && y < rowY[i] + 46) { if (touched == i && choice == i) { touched = -1; key('a'); } else choice = touched = i; }
-        } else if (d && !a) key('t');
+          for (int i = 0; i < nRows; i++) if (y >= rowY[i] && y < rowY[i] + 46) { if (touched == i && choice == i) { touched = -1; key('a'); } else { choice = touched = i; if (i != 1) sure = 0; } }
+        } else if (d && !a && page == 2) { if (y > 632 && y < 684) key('a'); } // the chat is moved with the finger
+        else if (d && !a) key('t');
         json_decref(d);
         SDL_LockMutex(lock);
         S.dirty = true;
@@ -1267,7 +1582,12 @@ int main(int argc, char **argv) {
     const char *keysFile = getenv("QWS_MONITOR_KEYS"); // for the test: buttons to press, from a file
     FILE *kf = keysFile ? fopen(keysFile, "r") : NULL;
     if (kf) {
-      for (int k; (k = fgetc(kf)) != EOF;) if (strchr("tudlrabm", k)) { key((char)k); draw(); }
+      for (int k; (k = fgetc(kf)) != EOF;) {
+        if (k == '"') { // what follows is typed on a keyboard, up to the line's end and with it
+          for (int c; (c = fgetc(kf)) != EOF;) { char one[2] = { c == '<' ? '\b' : (char)c, 0 }; typed(one); if (c == '\n') break; }
+        } else if (strchr("tpudlrabm", k)) key((char)k);
+        draw();
+      }
       fclose(kf);
       remove(keysFile);
     }

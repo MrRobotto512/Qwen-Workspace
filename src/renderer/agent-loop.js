@@ -1355,6 +1355,12 @@ async function send() {
   }
   input.value = '';
   autoGrow();
+  return sendNow(c, text);
+}
+// A message begins a turn of an idle chat. `device`: it was typed on a device that shows the chat
+// (devicechat.js): no commands that begin with "/", and not what the user has attached here.
+// `onAdded`: it is in the conversation.
+async function sendNow(c, text, { device = false, onAdded = null } = {}) {
   // A message after the goal's budget ran out means "keep going": it gets a fresh budget.
   if (c.goal?.paused) {
     c.goal.paused = false;
@@ -1370,7 +1376,7 @@ async function send() {
   if (!c.display.length) {
     c.title = text.length > 70 ? text.slice(0, 67) + '…' : text;
     c.workspace = state.ws?.root || null;
-    $('#chat-title').textContent = c.title;
+    if (c === state.conv) $('#chat-title').textContent = c.title;
   }
   c.mode = state.settings.agentMode ? 'agent' : 'chat';
   c.model = state.settings.model;
@@ -1383,16 +1389,16 @@ async function send() {
 
   // "/<skill> <arguments>" runs that skill: its instructions ride along with the message.
   let invoked = null;
-  if (text.startsWith('/')) {
+  if (text.startsWith('/') && !device) {
     const cmd = SkillRun.parseSkillCommand(text, await api.skillsList().catch(() => c.skills || []));
     if (cmd) {
       const r = await api.skillsRead(cmd.skill.id).catch(() => null);
       if (r) invoked = { ...cmd, r };
     }
   }
-  const att = await buildAttachments();
-  const images = await takePastedImages();
-  renderChips();
+  const att = device ? { names: [], text: '' } : await buildAttachments();
+  const images = device ? [] : await takePastedImages();
+  if (!device) renderChips();
   addUserMessage(c, text, [...att.names, ...images.map((_, i) => `Screenshot ${i + 1}`)]);
   let content = text;
   if (invoked) {
@@ -1409,6 +1415,7 @@ async function send() {
   if (att.text) content += `\n\n---\nAttached context:\n${att.text}`;
   c.taskStart = c.history.length;
   c.history.push(images.length ? { role: 'user', content, images } : { role: 'user', content });
+  onAdded?.();
   if (state.ws) {
     state.settings.lastConversations = { ...(state.settings.lastConversations || {}), [state.ws.root]: c.id };
     api.setSettings({ lastConversations: state.settings.lastConversations });

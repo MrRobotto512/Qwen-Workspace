@@ -1991,11 +1991,23 @@ const shareDeps = {
   name: () => os.hostname(),
   privateKey: monitorKey,
   devices: shareDevices,
-  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, at: Date.now() }]),
+  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, at: Date.now() }]),
   ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
   answer: (a) => askRenderer('deviceAnswer', a, 8000),
   get update() { return (switchApp ||= require('./switchapp').createStore({ dir: path.join(app.getPath('userData'), 'switch-app'), version: app.getVersion(), api: process.env.QWS_GITHUB_API || undefined })); },
   snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
+  message: (m) => askRenderer('deviceMessage', m, 8000),
+  // The chat on screen, always without secrets, whatever the setting for models says.
+  chat: async () => {
+    const r = await askRenderer('chat', {}, 6000);
+    if (!r.chat) return { error: r.error || 'QWS is busy' };
+    const R = require('./redact');
+    const vault = R.createVault();
+    const known = R.knownSecrets(loadSettings());
+    const safe = (t) => R.redactText(t, vault, known).text;
+    const C = require('./renderer/devicechat');
+    return { id: r.chat.id, title: safe(r.chat.title), entries: C.shape(r.chat.entries, safe) };
+  },
   // A picture of the conversation on screen, as a small JPEG. PNG and JPEG only: nativeImage reads no others.
   picture: async (name) => {
     const r = await askRenderer('pictureOf', { name }, 6000);
@@ -2006,9 +2018,9 @@ const shareDeps = {
     return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(82);
   }
 };
-ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer })) }));
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky })) }));
 ipcMain.handle('monitor:shareForget', (_e, id) => setShareDevices((l) => l.filter((d) => d.id !== id)));
-ipcMain.handle('monitor:shareAnswer', (_e, id, answer) => setShareDevices((l) => l.map((d) => (d.id === id ? { ...d, answer: !!answer } : d))));
+ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky'].includes(what)) setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) }))); });
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

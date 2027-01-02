@@ -2,7 +2,7 @@
 
 // What QWS is asking right now, for a device that shows the monitor (v0.83), and its answer. The
 // answer counts only for the question with the same number, while that is open. What can't be
-// judged on a small screen stays on the PC: risky actions, and text too long to show in full.
+// shown there in full stays on the PC; risky steps too, unless the user allows them for the device.
 
 (() => {
 const LONG = 900;
@@ -26,13 +26,16 @@ function describe(p, kind, diff) {
   const title = plain(o.question || 'Allow this?');
   const risky = !!(o.dangerous || o.danger || o.psOffer || o.once);
   const unseen = o.kind === 'edit' && !/^@@/m.test(text); // "too large for a preview", "no changes" (line ends)
-  const why = unseen ? 'This change can\'t be shown here. Decide on the PC.' : risky ? 'This could delete or overwrite something, or QWS can\'t tell what it does. Decide on the PC.' : text.length > LONG || linesOf(text) > LINES || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
-  return { id: p.id, kind: 'approval', title: title.slice(0, 300).toWellFormed(), text: text.length > LONG ? `${text.slice(0, LONG).toWellFormed()}…` : text, ...(why ? { onPC: why } : {}) };
+const why = unseen ? 'This change can\'t be shown here. Decide on the PC.' : text.length > LONG || linesOf(text) > LINES || title.length > 120 || title.includes('\n') ? 'This is too long to show here in full. Decide on the PC.' : '';
+  const warn = risky && !why ? 'Careful: this could delete, overwrite or start something, or QWS can\'t tell what it does.' : '';
+  return { id: p.id, kind: 'approval', title: title.slice(0, 300).toWellFormed(), text: text.length > LONG ? `${text.slice(0, LONG).toWellFormed()}…` : text, ...(why ? { onPC: why } : {}), ...(warn ? { warn } : {}) };
 }
 // Did the device show this very thing? What it had on screen comes back with the answer.
 const sameShown = (ask, shown) => !!shown && ask.kind === shown.kind && ask.title === shown.title && (ask.text ?? null) === (shown.text ?? null) && JSON.stringify((ask.questions || []).map((q) => [q.text, q.options])) === JSON.stringify((Array.isArray(shown.questions) ? shown.questions : []).map((q) => [q?.text, q?.options]));
 // The values for the open question, or an error. Approval: true or false. Question: one text each.
-function check(ask, value) {
+// `risky`: may this device also allow what carries a warning?
+function check(ask, value, { risky = false } = {}) {
+  if (ask.warn && value !== false && !risky) return { error: 'This device may not allow risky steps' };
   if (ask.onPC && value !== false) return { error: ask.onPC }; // saying no is always possible
   if (ask.kind === 'approval') return typeof value === 'boolean' ? { value } : { error: 'yes or no' };
   if (value === null) return { value: null }; // skipped
@@ -51,11 +54,11 @@ function open() {
   }
   return null;
 }
-function answer({ id, value, shown, device }) {
+function answer({ id, value, shown, device, risky }) {
   const now = open();
   if (!now || now.ask.id !== id) return { error: 'This was answered already' };
   if (!sameShown(now.ask, shown)) return { error: 'The device showed something else. Look again.' };
-  const r = check(now.ask, value);
+  const r = check(now.ask, value, { risky: risky === true });
   if (r.error) return r;
   now.p.finish(r.value);
   toast({ key: 'device-answer', icon: 'server', timeout: 8000, text: `Answered on ${device}: ${now.ask.title}${typeof r.value === 'boolean' ? (r.value ? ' — allowed' : ' — rejected') : ''}` });
