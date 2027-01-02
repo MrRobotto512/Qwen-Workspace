@@ -103,10 +103,17 @@ async function more(l) {
     if (want && !pictures.has(want)) { const r = await sayOn(l, { do: 'picture', name: want }); pictures.set(want, r.picture ? `data:image/jpeg;base64,${r.picture}` : ''); if (pictures.size > 16) pictures.delete(pictures.keys().next().value); }
   }
 }
-// Something the user decided, for the PC that is on screen now. Once: never again by itself.
-async function order(msg, on = line) {
-  if (!on || on !== line || status !== 'live') { toast('Not sent: the PC is not there.'); return null; }
-  const r = await sayOn(on, msg);
+// The line to this PC as long as it is the one on screen. A line that broke is made anew: that is waited for.
+async function lineTo(pc) {
+  for (let i = 0; i < 40 && pc && pc === pcs[0] && status === 'live' && !line; i++) await wait(100);
+  return pc && pc === pcs[0] && status === 'live' && line?.pc === pc ? line : null;
+}
+// Something the user decided, for the PC that was on screen then. Once: never again by itself.
+async function order(msg, pc) {
+  const slow = setTimeout(() => toast('Sending…'), 800), l = await lineTo(pc), r = l && (await sayOn(l, msg));
+  clearTimeout(slow);
+  if ($('toast').textContent === 'Sending…') $('toast').hidden = true;
+  if (!l) { toast('Not sent: the PC is not there.'); return null; }
   if (r.lost) { toast('It did not get through. Look whether it happened, then try again.'); return null; }
   if (r.error) { toast(r.error); return r; }
   if (r.note) toast(r.note);
@@ -167,7 +174,11 @@ const PAGES = {
   projects(d) {
     if (!d.mayControl) return [may('steers')];
     if (!menu) return [el('div', { class: 'center', text: 'Loading…' })];
-    const on = line, item = (x, side, op) => el('button', { class: `item${x.open ? ' on' : ''}`, onclick: () => order({ do: 'control', op, id: x.id }, on) }, el('span', { text: x.title || x.name }), el('small', { text: side || '' }));
+    const on = pcs[0], item = (x, side, op) => {
+      const b = el('button', { class: `item${x.open ? ' on' : ''}`, onclick: () => order({ do: 'control', op, id: x.id }, on) }, el('span', { text: x.title || x.name }), el('small', { text: side || '' }));
+      b.dataset.id = x.id; // two may look the same: draw() sees by this that they changed places
+      return b;
+    };
     return [el('h2', { text: `Chats${menu.project ? ` in ${menu.project}` : ''}` }), el('button', { class: 'item plain', text: '+ New chat', onclick: () => order({ do: 'control', op: 'newchat' }, on) }), ...menu.chats.map((c) => item(c, c.busy ? 'working' : c.when, 'openchat')),
       el('h2', { text: 'Projects' }), el('button', { class: 'item plain', text: '+ New project', onclick: () => newProject(on) }), ...(menu.projects || []).map((p) => item(p, p.in, 'openproject'))];
   }
@@ -190,7 +201,7 @@ function draw() {
   const ask = live && d.ask;
   $('banner').hidden = !(ask && (!d.mayAnswer || hiddenAsk === ask.id));
   $('banner').textContent = ask && !d.mayAnswer ? 'QWS is asking something. Answer on the PC.' : 'QWS is waiting for your answer';
-  if (ask && d.mayAnswer && hiddenAsk !== ask.id) showAsk(ask, line); else if (!ask) closeAsk();
+  if (ask && d.mayAnswer && hiddenAsk !== ask.id) showAsk(ask, pc); else if (!ask) closeAsk();
   const kids = (!pc ? [el('div', { class: 'center' }, el('b', { text: 'Connect to QWS' }), 'QWS has to be open on your PC, with “Show the monitor on other devices” switched on (Settings → Remote sessions).'), el('button', { class: 'btn go', text: 'Find my PC', onclick: addPc })]
     : live ? PAGES[tab](d)
       : status === 'unpaired' ? [el('div', { class: 'center' }, el('b', { text: 'This PC does not know the phone any more' }), 'It was removed in the settings of QWS.'), el('button', { class: 'btn go', text: 'Pair again', onclick: addPc })]
@@ -228,7 +239,8 @@ function showAsk(a, on) {
   asked = key;
   const later = () => { hiddenAsk = a.id; closeAsk(); draw(); };
   const give = async (value) => { answered = a.id; closeAsk(); const r = await order({ do: 'answer', id: a.id, value, shown: a }, on); if (!r || r.error) { answered = ''; hiddenAsk = a.id; } draw(); };
-  const opts = { back: later, cls: 'ask' };
+  const opts = { back: later, cls: 'ask' }, born = Date.now();
+  const calm = (f) => () => { if (Date.now() - born > 600) f(); }; // it comes by itself: a tap that was meant for what was there before does not count
   if (a.kind === 'question') {
     const values = (a.questions || []).map(() => '');
     const send = button('Send', 'go', () => give(values.map((v) => v.trim())));
@@ -238,10 +250,10 @@ function showAsk(a, on) {
       const own = el('input', { placeholder: 'Write an answer…', oninput: () => { values[i] = own.value; picks.forEach((p) => p.classList.remove('on')); check(); } });
       const picks = (q.options || []).map((o) => el('button', { class: 'item', onclick: () => { values[i] = o; own.value = ''; picks.forEach((p, k) => p.classList.toggle('on', q.options[k] === o)); check(); } }, el('span', { text: o })));
       return el('div', {}, el('p', { text: q.text }), ...picks, own);
-    })), el('div', { class: 'btns' }, button('Later', '', later), button('Skip', '', () => give(null)), send)], opts);
+    })), el('div', { class: 'btns' }, button('Later', '', calm(later)), button('Skip', '', calm(() => give(null))), send)], opts);
   }
   const text = String(a.text || ''), code = el('div', { class: 'scroll code' }, ...text.split('\n').map((l) => el('div', { text: l })));
-  let seen = 0, end = 0, sure = 0;
+  let seen = 0, whole = 0, tall = 0, end = 0, sure = 0; // seen: down to where, in pixels; whole: how many lines that is
   const allow = button('Allow', 'go', () => {
     if (!end || Date.now() - end < 600) return;
     if (a.warn && !sure) { sure = Date.now(); allow.textContent = 'Press again to allow'; allow.classList.add('sure'); return; }
@@ -250,21 +262,26 @@ function showAsk(a, on) {
   });
   const far = el('p', { class: 'far', text: 'Scroll to the end to allow it.' });
   const look = () => { // Allow comes when every line was on screen
-    if (asked !== key) return;
-    if (code.clientHeight && code.scrollTop <= seen + 2) seen = Math.max(seen, code.scrollTop + code.clientHeight);
+    if (asked !== key || !code.clientHeight) return;
+    const foot = (k) => (k ? code.children[k - 1].getBoundingClientRect().bottom - code.getBoundingClientRect().top + code.scrollTop : 0);
+    if (tall && tall !== code.scrollHeight && !end) seen = foot(whole); // the phone was turned: the lines are broken elsewhere now
+    tall = code.scrollHeight;
+    if (code.scrollTop <= seen + 2) seen = Math.max(seen, code.scrollTop + code.clientHeight);
     else if (code.scrollTop + code.clientHeight >= code.scrollHeight - 2 && !end) far.textContent = 'Part of it went by too fast. Scroll back a little.';
+    while (whole < code.children.length && foot(whole + 1) <= seen + 1) whole++;
     if (!end && seen >= code.scrollHeight - 2) { end = Date.now(); allow.disabled = false; far.hidden = true; }
   };
   allow.disabled = true;
   code.onscroll = look;
-  sheet('ask', [el('div', { class: 'over', text: 'QWS asks for your approval' }), el('h1', { text: a.title }), code, a.onPC || a.warn ? el('p', { class: 'warn', text: a.onPC || a.warn }) : null, a.onPC ? null : far, el('div', { class: 'btns' }, button('Later', '', later), button('Reject', 'no', () => give(false)), a.onPC ? null : allow)], opts);
+  sheet('ask', [el('div', { class: 'over', text: 'QWS asks for your approval' }), el('h1', { text: a.title }), code, a.onPC || a.warn ? el('p', { class: 'warn', text: a.onPC || a.warn }) : null, a.onPC ? null : far, el('div', { class: 'btns' }, button('Later', '', calm(later)), button('Reject', 'no', calm(() => give(false))), a.onPC ? null : allow)], opts);
+  new ResizeObserver(look).observe(code);
   requestAnimationFrame(() => requestAnimationFrame(look));
 }
 
 function newProject(on) {
   const name = el('input', { placeholder: 'Name', maxLength: 60 });
   const go = (github) => async () => { if (!name.value.trim()) return name.focus(); closeSheet(); await order({ do: 'control', op: 'newproject', name: name.value.trim(), github }, on); };
-  sheet('new', [el('h1', { text: 'New project' }), el('p', { class: 'small', text: `It becomes a folder in “QWS Projects” on ${on?.pc.name || 'the PC'}.` }), name, el('div', { class: 'btns' }, button('Only on the PC', 'go', go(''))), el('div', { class: 'btns' }, button('GitHub, private', '', go('private')), button('GitHub, public', '', go('public'))), el('p', { class: 'small', text: 'GitHub asks once more before anything is made there.' })]);
+  sheet('new', [el('h1', { text: 'New project' }), el('p', { class: 'small', text: `It becomes a folder in “QWS Projects” on ${on?.name || 'the PC'}.` }), name, el('div', { class: 'btns' }, button('Only on the PC', 'go', go(''))), el('div', { class: 'btns' }, button('GitHub, private', '', go('private')), button('GitHub, public', '', go('public'))), el('p', { class: 'small', text: 'GitHub asks once more before anything is made there.' })]);
   name.focus();
 }
 function choosePc() {
@@ -324,7 +341,7 @@ const grow = () => { draft.style.height = 'auto'; draft.style.height = `${Math.m
 draft.oninput = () => { mid = ''; grow(); };
 $('write').onsubmit = async (e) => {
   e.preventDefault();
-  const text = draft.value.trim(), on = line;
+  const text = draft.value.trim(), on = pcs[0];
   if (!text || !chat || $('send').disabled) return;
   $('send').disabled = true;
   mid ||= [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, '0')).join(''); // the same when it is sent again: it counts once
@@ -333,7 +350,7 @@ $('write').onsubmit = async (e) => {
   grow();
   if (r?.ok) { const m = $('page'); m.scrollTop = m.scrollHeight; }
 };
-$('stop').onclick = () => { const on = line; sheet('stop', [el('h1', { text: 'Stop Qwen?' }), el('p', { class: 'small', text: 'What is done so far stays.' }), el('div', { class: 'btns' }, button('Go on', '', closeSheet), button('Stop', 'no', async () => { closeSheet(); const m = on && (await sayOn(on, { do: 'control', op: 'menu' })); const id = m?.chats?.find((c) => c.open)?.id; if (id) order({ do: 'control', op: 'stop', id }, on); else toast('Not sent: the PC is not there.'); }))]); };
+$('stop').onclick = () => { const on = pcs[0]; sheet('stop', [el('h1', { text: 'Stop Qwen?' }), el('p', { class: 'small', text: 'What is done so far stays.' }), el('div', { class: 'btns' }, button('Go on', '', closeSheet), button('Stop', 'no', async () => { closeSheet(); const l = await lineTo(on), m = l && (await sayOn(l, { do: 'control', op: 'menu' })); const id = m?.chats?.find((c) => c.open)?.id; if (id) order({ do: 'control', op: 'stop', id }, on); else toast('Not sent: the PC is not there.'); }))]); };
 $('pc').onclick = () => (pcs.length ? choosePc() : addPc());
 $('shade').onclick = () => onBack?.();
 $('banner').onclick = () => { hiddenAsk = ''; draw(); };

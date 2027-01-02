@@ -133,16 +133,19 @@ final class Link {
   private byte[] post(String path, byte[] body, int wait) throws IOException {
     try (Socket s = new Socket()) {
       s.connect(new InetSocketAddress(at, port), 2500);
-      s.setSoTimeout(wait);
       s.getOutputStream().write(join(utf("POST " + path + " HTTP/1.0\r\nHost: " + at.getHostAddress() + "\r\nContent-Length: " + body.length + "\r\nConnection: close\r\n\r\n"), body));
       s.getOutputStream().flush();
       InputStream in = s.getInputStream();
       ByteArrayOutputStream all = new ByteArrayOutputStream();
       byte[] b = new byte[16384];
-      long end = System.nanoTime() + 45_000_000_000L;
-      for (int k; (k = in.read(b)) > 0;) {
+      long end = System.nanoTime() + wait * 1_000_000L; // for all of it, however slowly it comes
+      for (int k; ; ) {
+        long left = (end - System.nanoTime()) / 1_000_000L;
+        if (left <= 0) throw new IOException("too slow");
+        s.setSoTimeout((int) left);
+        if ((k = in.read(b)) <= 0) break;
         all.write(b, 0, k);
-        if (all.size() > MAX || System.nanoTime() > end) throw new IOException("too much");
+        if (all.size() > MAX) throw new IOException("too much");
       }
       byte[] r = all.toByteArray();
       String head = new String(r, 0, Math.min(r.length, 4096), StandardCharsets.ISO_8859_1);
@@ -156,11 +159,11 @@ final class Link {
   static Link hello(InetAddress at, int port, byte[] secret) throws Exception {
     Link l = new Link(at, port);
     byte[] mine = publicOf(secret), rand = random(32);
-    String one = new String(l.post("/v2/hello", utf("{\"pub\":\"" + hex(mine) + "\"}"), 8000), StandardCharsets.UTF_8);
+    String one = new String(l.post("/v2/hello", utf("{\"pub\":\"" + hex(mine) + "\"}"), 6000), StandardCharsets.UTF_8);
     l.sid = bytes(one, "sid", 8);
     l.pc = bytes(one, "pub", 32);
     byte[] promise = bytes(one, "commit", 32);
-    String two = new String(l.post("/v2/hello", utf("{\"sid\":\"" + hex(l.sid) + "\",\"rand\":\"" + hex(rand) + "\"}"), 8000), StandardCharsets.UTF_8);
+    String two = new String(l.post("/v2/hello", utf("{\"sid\":\"" + hex(l.sid) + "\",\"rand\":\"" + hex(rand) + "\"}"), 6000), StandardCharsets.UTF_8);
     byte[] theirs = bytes(two, "rand", 32);
     if (!MessageDigest.isEqual(sha(theirs), promise)) throw new IOException("it chose its number after seeing ours");
     byte[] shared = x25519(secret, l.pc);
@@ -176,14 +179,14 @@ final class Link {
   }
 
   /** One message, one answer: 'J' and JSON, or 'P' and a picture. Never sent twice. One at a time: the counter goes up. */
-  synchronized byte[] say(String json) throws Exception {
+  synchronized byte[] say(String json, int wait) throws Exception {
     if (toQws == null) throw new Ended("over");
     byte[] count = ByteBuffer.allocate(8).putLong(++n).array(), nonce = join(new byte[4], count);
     try {
       Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
       c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(toQws, "AES"), new GCMParameterSpec(128, nonce));
       c.updateAAD(sid);
-      byte[] back = post("/v2/msg", join(sid, count, c.doFinal(utf(json))), 40_000);
+      byte[] back = post("/v2/msg", join(sid, count, c.doFinal(utf(json))), wait);
       c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(toPhone, "AES"), new GCMParameterSpec(128, nonce));
       c.updateAAD(sid);
       byte[] plain = c.doFinal(back);

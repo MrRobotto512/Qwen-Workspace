@@ -27,22 +27,23 @@ class Pc {
     Object.assign(this, { name, got: [], asked: [], devices: [], polls: 0, may: 'answer', away: '', servers: [], entries: [], ...o });
     this.key = L.newKey();
     this.snap = { phase: 'writing', label: 'Writing', busy: true, model: 'qwen4:35b-a3b', seconds: 754, steps: 28, plan: { done: 2, total: 5, step: 'Model the harbor', steps: [{ text: 'Read the project', state: 2 }, { text: 'Plan the scene', state: 2 }, { text: 'Model the harbor', state: 1 }, { text: 'Test it', state: 0 }, { text: 'Write NOTES.md', state: 0 }] }, activity: '', ask: null, pictures: [{ name: 'a.jpg', label: 'First look', at: '' }, { name: 'b.jpg', label: 'After the lights', at: '' }], write: { now: 61, last: 60, avg: 58, max: 67, line: Array.from({ length: 50 }, (_, i) => 50 + 12 * Math.sin(i / 4)) }, read: { last: 812, avg: 640, max: 1490 }, context: { used: 41_000, size: 131_072 }, gpus: [['RTX 4070', 92, 11_302, 12_282, 61, 143, 200], ['RTX 3060', 47, 9000, 12_288, 54, 83, 170]].map(([n, util, used, total, temp, watts, limit], k) => ({ name: n, util, used, total, temp, watts, limit, toCard: 3475, doing: k ? 'Experts, layers 21–41' : 'Experts, layers 0–20', part: `${k ? 20 : 21} layers`, model: 7000, line: Array.from({ length: 50 }, (_, i) => util - 20 + 20 * Math.sin(i / 3 + k)) })), cpu: { pct: 38, temp: 66, cores: Array.from({ length: 24 }, (_, i) => (i * 37) % 100) }, memory: { used: 41.2, total: 48 }, disk: { read: 120.5, write: 3 } };
-    this.handler = S.createHandler({
+    const make = () => S.createHandler({
       privateKey: () => this.key, devices: () => this.devices, name: () => name,
       allow: (d) => this.devices.push({ ...d, chat: d.answer, write: d.answer, risky: d.answer, control: d.answer }),
       ask: async (who) => { this.asked.push(who); await until(() => this.decide !== undefined, 'decided', 60_000); return this.decide; },
       addresses: () => ({ home: ['127.0.0.1'], away: this.away }), snapshot: async () => { this.polls++; return { pc: name, ...this.snap }; },
       picture: async () => JPEG, chat: async () => ({ id: `c-${name}`, title: name, entries: this.entries }),
       control: async (m) => {
-        if (m.op === 'menu') return { project: 'Harbor', busy: true, chats: [{ id: `c-${name}`, title: 'Build "Harbor Night"', open: true, busy: true, when: '' }, { id: 'c2', title: 'Fix the lamp', open: false, when: '1/1/2027' }], projects: [{ id: 'p1', name: 'Harbor', in: 'QWS Projects', open: true }, { id: 'p2', name: 'City', in: 'Games', open: false }] };
+        if (m.op === 'menu') return { project: 'Harbor', busy: true, chats: [{ id: `c-${name}`, title: 'Build "Harbor Night"', open: true, busy: true, when: '' }, { id: 'c2', title: 'Fix the lamp', open: false, when: '1/1/2027' }], projects: this.projects || [{ id: 'p1', name: 'Harbor', in: 'QWS Projects', open: true }, { id: 'p2', name: 'City', in: 'Games', open: false }] };
         this.got.push(m); return { ok: true, note: 'Done' };
       },
       message: async (m) => { this.got.push(m); this.entries.push({ w: 'user', t: m.text }); return { ok: true }; },
       answer: async (m) => { this.got.push(m); this.snap = { ...this.snap, ask: null }; return { ok: true }; }
     });
+    (this.renew = () => { this.handler = make(); })(); // QWS forgets its sessions: the phone needs a new line
   }
   async up(ip, found = true) {
-    const s = http.createServer(this.handler);
+    const s = http.createServer((q, a) => this.handler(q, a));
     await new Promise((r, no) => s.once('error', no).listen(PORT, ip, r));
     this.servers.push(s);
     if (found) { const u = dgram.createSocket('udp4'); u.on('message', (_m, f) => u.send(JSON.stringify({ qws: 1, v: 2, id: this.name, name: this.name, port: PORT }), f.port, f.address)); await new Promise((r) => u.bind(PORT, ip, r)); this.udp = u; }
@@ -130,7 +131,21 @@ try {
   await wait(300);
   ok(await allow.isDisabled(), 'a jump to the end counts as read');
   await page.evaluate(() => { document.querySelector('.code').scrollTop = 0; });
-  for (let i = 0; i < 60 && (await allow.isDisabled()); i++) { await page.evaluate(() => { const c = document.querySelector('.code'); c.scrollTop += c.clientHeight - 30; }); await wait(60); }
+  const down = () => page.evaluate(() => { const c = document.querySelector('.code'); c.scrollTop += c.clientHeight - 30; return (c.scrollTop + c.clientHeight) / c.scrollHeight; });
+  while ((await down()) < 0.6) await wait(60);
+  // Turned, more fits into a row: what was not read yet does not count as read.
+  const unread = await page.evaluate(() => { const c = document.querySelector('.code'), low = c.getBoundingClientRect().bottom; return [...c.children].findIndex((l) => l.getBoundingClientRect().bottom > low + 1); });
+  await page.setViewportSize({ width: 1400, height: 700 });
+  await wait(300);
+  await down();
+  await wait(200);
+  const met = await page.evaluate((k) => { const c = document.querySelector('.code'); return c.children[k].getBoundingClientRect().top - c.getBoundingClientRect().top + c.scrollTop; }, unread);
+  ok(await allow.isDisabled() && unread > 50 && unread < 119, 'turning the phone counted as reading');
+  await page.evaluate((y) => { document.querySelector('.code').scrollTop = y - 40; }, met);
+  for (let i = 0; i < 60 && (await allow.isDisabled()); i++) { await wait(60); await down(); }
+  ok(await allow.isEnabled(), 'read after turning, and no Allow');
+  await page.setViewportSize({ width: 393, height: 852 });
+  robot.renew(); // the line breaks meanwhile: what was read stays read, and the answer gets through
   await allow.tap();
   await wait(700);
   ok(!robot.got.some((m) => m.id === 'a1'), 'the last scroll ran into Allow');
@@ -157,11 +172,29 @@ try {
   await tap(/waiting for your answer/);
   await has('#sheet', /rm x/);
   await tap('Reject');
+  await wait(300);
+  ok(!robot.got.some((m) => m.id === 'a2'), 'a tap the moment the sheet came rejected it');
+  await wait(500);
+  await tap('Reject');
   await until(() => robot.got.some((m) => m.id === 'a2' && m.value === false), 'rejected');
 
   await tap('Projects');
   await has('#page', /Fix the lamp[^]*City/);
   await shot('projects');
+  // Two that look the same change places; and the line breaks: the buttons still mean what they show.
+  robot.projects = [{ id: 't1', name: 'Twin', in: 'Games' }, { id: 't2', name: 'Twin', in: 'Games' }];
+  await has('#page', /Twin/);
+  robot.projects = [...robot.projects].reverse();
+  const polls = robot.polls;
+  await until(() => robot.polls > polls + 2, 'polled');
+  await tap(/Twin/);
+  await until(() => robot.got.some((m) => m.op === 'openproject'), 'the twin');
+  ok(robot.got.find((m) => m.op === 'openproject').id === 't2', 'the other twin was opened');
+  robot.projects = null;
+  await has('#page', /City/);
+  robot.renew();
+  const then = robot.polls;
+  await until(() => robot.polls > then + 1, 'a new line');
   await tap(/City/);
   await until(() => robot.got.some((m) => m.op === 'openproject' && m.id === 'p2'), 'the project');
   await wait(300);

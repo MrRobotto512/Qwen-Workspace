@@ -32,6 +32,7 @@ public final class Main extends Activity {
   private void show() {
     web = new WebView(this);
     web.setBackgroundColor(0xff121215);
+    web.setFilterTouchesWhenObscured(true); // no approval through another app's window on top
     WebSettings s = web.getSettings();
     s.setJavaScriptEnabled(true);
     s.setAllowFileAccess(false);

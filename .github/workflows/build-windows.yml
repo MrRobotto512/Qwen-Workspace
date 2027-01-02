@@ -153,10 +153,6 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 21
       - run: npm ci
       - name: The phone's connection and screens against the real link
         run: npm run test:phone
@@ -174,26 +170,21 @@ jobs:
     needs: [smoke, phone]
     if: github.event_name == 'release' || inputs.release_tag != ''
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_PASS: ${{ secrets.PHONE_KEY_PASSWORD }}
-      PHONE_KEY: ${{ secrets.PHONE_KEY }}
-      SIGNER: 69eb1bf387ffc9d9118d9f9be647adc3674b9e908d8c1d6c8728ccb553cea97e
     steps:
-      - name: Is the signing key here?
-        id: key
-        run: |
-          if [ -n "$PHONE_KEY" ] && [ -n "$KEYSTORE_PASS" ]; then echo "here=yes" >> "$GITHUB_OUTPUT"
-          else echo "::warning::The phone app is not attached: the secrets PHONE_KEY and PHONE_KEY_PASSWORD are not set."; fi
-      - uses: actions/checkout@v4
-        if: steps.key.outputs.here == 'yes'
-      - uses: actions/setup-java@v4
-        if: steps.key.outputs.here == 'yes'
+      # Named by its commit, and run before the key is there: a key that got out could never be replaced.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          distribution: temurin
-          java-version: 21
+          persist-credentials: false
       - name: Build it, signed, and attach it to the release
-        if: steps.key.outputs.here == 'yes'
+        env:
+          KEYSTORE_PASS: ${{ secrets.PHONE_KEY_PASSWORD }}
+          PHONE_KEY: ${{ secrets.PHONE_KEY }}
+          SIGNER: 69eb1bf387ffc9d9118d9f9be647adc3674b9e908d8c1d6c8728ccb553cea97e
+          GH_TOKEN: ${{ github.token }}
         run: |
+          if [ -z "$PHONE_KEY" ] || [ -z "$KEYSTORE_PASS" ]; then
+            echo "::warning::The phone app is not attached: the secrets PHONE_KEY and PHONE_KEY_PASSWORD are not set."; exit 0
+          fi
           VERSION=$(echo "$RELEASE_TAG" | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
           PKG=$(node -p "require('./package.json').version")
           if [ "$VERSION" != "$PKG" ]; then echo "::error::Release tag $RELEASE_TAG says $VERSION but package.json says $PKG."; exit 1; fi
@@ -205,8 +196,6 @@ jobs:
             echo "::error::This is not the key the phones know (PHONE_KEY). Nothing was attached."; exit 1
           fi
           gh release upload "$RELEASE_TAG" android/qws-monitor.apk --clobber
-        env:
-          GH_TOKEN: ${{ github.token }}
 
   build:
     needs: smoke
