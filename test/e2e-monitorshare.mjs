@@ -53,6 +53,13 @@ const script = [
 const newApp = Buffer.concat([Buffer.alloc(16), Buffer.from('NRO0'), crypto.randomBytes(1_300_000)]); // stands for the release's file
 let step = 0;
 const told = [];
+const made = fs.mkdtempSync(path.join(os.tmpdir(), 'qw-made-'));
+const ghLog = path.join(bin, 'gh.log');
+fs.writeFileSync(path.join(bin, 'gh'), `#!/bin/sh
+echo "$PWD: $*" >> '${ghLog}'
+[ "$1" = repo ] && echo https://github.com/me/Nemo
+exit 0
+`, { mode: 0o755 });
 let release;
 const held = new Promise((r) => (release = r));
 const server = http.createServer((req, res) => {
@@ -78,7 +85,7 @@ const server = http.createServer((req, res) => {
 });
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const PORT = Number(process.env.QWS_SHARE_PORT) || 8932;
-const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, QWS_GITHUB_API: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` } });
+const app = await electron.launch({ args: ['.'], env: { ...process.env, ELECTRON_DISABLE_SANDBOX: '1', QWS_OLLAMA_LOG: ollamaLog, QWS_PROJECTS: made, QWS_GITHUB_API: `http://127.0.0.1:${server.address().port}`, PATH: `${bin}:${process.env.PATH}` } });
 const win = await app.firstWindow();
 win.on('dialog', (d) => d.accept().catch(() => {}));
 const base = `http://127.0.0.1:${PORT}`;
@@ -142,24 +149,24 @@ try {
     await press('Allow everything');
     await new Promise((r) => setTimeout(r, 2500));
     keep('confirm');
-    if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('a PC was trusted without a press on the device');
+    if (fs.existsSync(path.join(home, 'config.json')) && JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pcs?.length) fail('a PC was trusted without a press on the device');
     await keys('a'); // not the button for it
-    if (JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pc) fail('A confirmed a PC');
+    if (JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')).pcs?.length) fail('A confirmed a PC');
     await keys('m'); // yes, the same number
-    const conf = await until(async () => { const j = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')); return j.ip && j.pc && j; }, 15000);
+    const conf = await until(async () => { const j = JSON.parse(fs.readFileSync(path.join(home, 'config.json'), 'utf8')); return j.pcs?.[0]?.ip && j; }, 15000);
     if (!conf) fail(`the app did not get figures: ${said.slice(0, 600)}`);
     await new Promise((r) => setTimeout(r, 3000));
     keep('live');
     // The chat page, and a message typed on a real keyboard while Qwen works: it is read at the next step.
     const messages = () => win.evaluate(() => state.conv.display.filter((d) => d.t === 'user').map((d) => d.text));
-    await keys('p');
+    await keys('tt');
     await new Promise((r) => setTimeout(r, 2500));
     await keys('"Use warm lights!<.'); // (the line's end is a key of its own)
     keep('typing');
     await keys('"\n');
     await new Promise((r) => setTimeout(r, 2500));
     keep('chat');
-    await keys('t');
+    await keys('pp');
     // The work goes on: a picture, then two questions, answered on the device.
     release();
     const asks = (re) => win.waitForFunction((x) => new RegExp(x).test(DeviceAsk.open()?.title || ''), re, { timeout: 40_000 }).then(() => new Promise((r) => setTimeout(r, 2500)));
@@ -201,7 +208,7 @@ try {
     if (!told.some((t) => /declined to run this command/.test(t))) fail(`the rejection: ${told.at(-1)?.slice(0, 200)}`);
     if (!told.some((t) => /Use warm lights\./.test(t))) fail(`the message typed on the device: ${JSON.stringify(told.map((t) => t.slice(0, 120)))}`);
     // And one with the keyboard on the screen, when nothing runs: it starts the next turn. Once.
-    await keys('p');
+    await keys('tt');
     await new Promise((r) => setTimeout(r, 2500));
     await keys('a');
     if (!(await until(async () => (await messages()).at(-1) === 'Nemo'))) fail(`the message from the screen's keyboard: ${JSON.stringify(await messages())}`);
@@ -210,6 +217,36 @@ try {
     keep('chatend');
     if ((await messages()).filter((t) => t === 'Nemo').length !== 1) fail('the message counted twice');
     if ((await pad.say({ do: 'chat' })).error !== 'This device may not show the chat' || !(await pad.say({ do: 'message', id: await win.evaluate(() => state.conv.id), mid: '1', text: 'x' })).error) fail('the other device sees the chat');
+    await keys('pp');
+    // The menu: a new project here and on GitHub, which asks with a card; then back to the old one.
+    await keys('p');
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('menu');
+    await keys('dd'); // New chat, this chat, New project
+    await keys('a'); // its name: Nemo
+    keep('where');
+    await keys('d'); // on GitHub, private
+    await keys('a');
+    if (!(await until(() => win.evaluate((d) => state.ws?.root === d, path.join(made, 'Nemo')), 20_000))) fail(`the new project: ${await win.evaluate(() => state.ws?.root)} ${fs.readdirSync(made)}`);
+    await until(() => win.evaluate(() => /private repository "Nemo"/.test(DeviceAsk.open()?.title || '')));
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('github');
+    if (/repo create/.test(fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8') : '')) fail('GitHub was used before it was allowed');
+    await keys('da');
+    if (!(await until(async () => /Nemo: repo create Nemo --private --source \. --remote origin/.test(fs.readFileSync(ghLog, 'utf8'))))) fail(`GitHub: ${fs.existsSync(ghLog) ? fs.readFileSync(ghLog, 'utf8') : 'not asked'}`);
+    if (!fs.existsSync(path.join(made, 'Nemo', '.git'))) fail('the new project has no git');
+    await new Promise((r) => setTimeout(r, 2500));
+    for (let i = 0; i < 12 && (await win.evaluate(() => state.ws?.root)) !== ws; i++) { // down to the old project
+      const names = await win.evaluate(async () => { const m = await DeviceControl.run({ op: 'menu' }); return { id: m.projects.find((x) => !x.open)?.id, n: m.projects.length }; });
+      if (!names.id) fail('the old project is not in the list');
+      await keys('d');
+      if (i >= 2) await keys('a');
+      await new Promise((r) => setTimeout(r, 1200));
+    }
+    if ((await win.evaluate(() => state.ws?.root)) !== ws) fail('the old project was not opened again');
+    await new Promise((r) => setTimeout(r, 2500));
+    keep('back');
+    if ((await pad.say({ do: 'control', op: 'newchat' })).error !== 'This device may not steer QWS') fail('the other device steers');
     await keys('t');
     // The app updates itself from the PC: the release's file, in place of its own, and starts anew.
     const ended = new Promise((r) => device.once('exit', r));
@@ -233,4 +270,4 @@ try {
   await app.close().catch(() => {});
   server.close();
 }
-if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, the chat shown and written to with both keyboards, questions and a command answered on the device, a risky one after a second press, updated itself, and out when removed');
+if (!process.exitCode) console.log('monitorshare smoke ok: found by broadcast, the same six digits on both screens, figures, plan and picture shown, the chat shown and written to with both keyboards, a project made and put on GitHub from it, questions and a command answered on the device, a risky one after a second press, updated itself, and out when removed');

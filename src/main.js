@@ -302,6 +302,20 @@ ipcMain.handle('workspace:pick', async () => {
   if (r.canceled || !r.filePaths[0]) return null;
   return r.filePaths[0];
 });
+// A new, empty project, made from a device (devicecontrol.js): a folder of this name in one place,
+// with git. Never an existing one.
+ipcMain.handle('project:create', async (_e, name) => {
+  const { folderName } = require('./renderer/devicecontrol');
+  const n = folderName(name);
+  if (!n) return { error: 'This name does not work for a folder' };
+  const root = process.env.QWS_PROJECTS || path.join(app.getPath('documents'), 'QWS Projects');
+  const dir = path.join(root, n);
+  if (path.dirname(dir) !== path.resolve(root)) return { error: 'This name does not work for a folder' };
+  await fsp.mkdir(root, { recursive: true });
+  try { await fsp.mkdir(dir); } catch (e) { return { error: e.code === 'EEXIST' ? 'A project with this name is there already' : `The folder could not be made (${e.code || e.message})` }; }
+  await runGit(['init'], dir, 20_000).catch(() => {});
+  return { path: dir };
+});
 ipcMain.handle('workspace:set', async (_e, dir) => {
   if (!dir) return null;
   try {
@@ -520,8 +534,9 @@ let watching = 0; // commands running with a look before and after
 let watchId = 0;
 const savedAt = new Map(); // file -> when QWS itself last saved it (the editor, an edit, a revert)
 const savedHere = (abs) => { if (watching) savedAt.set(path.relative(resolveInWorkspace('.'), abs).replace(/\\/g, '/'), Date.now()); };
-ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own } = {}) => {
+ipcMain.handle('cmd:run', async (_e, rawCommand, timeoutMs = 120_000, owner = null, { quiet, watch, own, inside } = {}) => {
   const cwd = resolveInWorkspace('.');
+  if (inside && path.resolve(inside) !== cwd) return { code: 1, output: 'Another project is open now: the command was not run.' };
   if (!watch) return runCommandIn(cwd, rawCommand, timeoutMs, owner, { quiet });
   const look = async () => {
     const known = filesKnown.root === cwd ? filesKnown.files : null;
@@ -1991,12 +2006,14 @@ const shareDeps = {
   name: () => os.hostname(),
   privateKey: monitorKey,
   devices: shareDevices,
-  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, at: Date.now() }]),
+  allow: ({ id, name, answer }) => setShareDevices((l) => [...l.filter((d) => d.id !== id), { v: 2, id, name, answer: !!answer, chat: !!answer, write: !!answer, risky: !!answer, control: !!answer, at: Date.now() }]),
   ask: async (who) => (await askRenderer('pairMonitor', who, 120_000)).allowed || false,
   answer: (a) => askRenderer('deviceAnswer', a, 8000),
   get update() { return (switchApp ||= require('./switchapp').createStore({ dir: path.join(app.getPath('userData'), 'switch-app'), version: app.getVersion(), api: process.env.QWS_GITHUB_API || undefined })); },
   snapshot: async () => { const r = await askRenderer('monitor', {}, 6000); return { v: 2, pc: os.hostname(), app: app.getVersion(), ...(r.monitor || { error: r.error || 'QWS is busy' }) }; },
   message: (m) => askRenderer('deviceMessage', m, 8000),
+  control: (m) => askRenderer('deviceControl', m, 30_000),
+  addresses: () => monitorShare.ownAddresses(os.networkInterfaces()),
   // The chat on screen, always without secrets, whatever the setting for models says.
   chat: async () => {
     const r = await askRenderer('chat', {}, 6000);
@@ -2018,9 +2035,9 @@ const shareDeps = {
     return (by < 1 ? img.resize({ width: Math.round(width * by), height: Math.round(height * by), quality: 'good' }) : img).toJPEG(82);
   }
 };
-ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky })) }));
+ipcMain.handle('monitor:share', () => ({ ...monitorShare.state(), devices: shareDevices().map((d) => ({ id: d.id, name: d.name, at: d.at, answer: !!d.answer, chat: !!d.chat, write: !!d.write, risky: !!d.risky, control: !!d.control })) }));
 ipcMain.handle('monitor:shareForget', (_e, id) => setShareDevices((l) => l.filter((d) => d.id !== id)));
-ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky'].includes(what)) setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) }))); });
+ipcMain.handle('monitor:shareMay', (_e, id, what, on) => { if (['answer', 'chat', 'write', 'risky', 'control'].includes(what)) setShareDevices((l) => l.map((d) => (d.id !== id ? d : { ...d, [what]: !!on, ...(what === 'write' && on ? { chat: true } : what === 'chat' && !on ? { write: false } : {}) }))); });
 
 function syncRemote() {
   monitorShare.sync(loadSettings(), shareDeps, { port: Number(process.env.QWS_SHARE_PORT) || undefined, log: (m) => console.log(m) });

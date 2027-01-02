@@ -9,7 +9,7 @@ const { Device } = require('./linkclient.js');
 // Time goes on by itself: strangers may finish one hello every two seconds.
 const start = async (deps, clock = { t: 0, step: 3000 }) => {
   const key = L.newKey();
-  const s = http.createServer(S.createHandler({ privateKey: () => key, devices: () => [], name: () => 'Robot', snapshot: async () => ({ v: 2, phase: 'writing' }), picture: async () => null, answer: async () => ({ ok: true }), message: async (m) => ({ ok: true, got: m }), chat: async () => ({ title: 'T', entries: [{ w: 'user', t: 'hi' }] }), update: { offer: async () => ({ version: '9.9.9' }), chunk: (at) => (at === 0 ? Buffer.from('NRO') : null) }, allow: () => {}, ask: async () => false, ...deps }, () => (clock.t += clock.step)));
+  const s = http.createServer(S.createHandler({ privateKey: () => key, devices: () => [], name: () => 'Robot', snapshot: async () => ({ v: 2, phase: 'writing' }), picture: async () => null, answer: async () => ({ ok: true }), message: async (m) => ({ ok: true, got: m }), control: async (m) => ({ ok: true, got: m }), addresses: () => ({ home: [], away: '' }), chat: async () => ({ title: 'T', entries: [{ w: 'user', t: 'hi' }] }), update: { offer: async () => ({ version: '9.9.9' }), chunk: (at) => (at === 0 ? Buffer.from('NRO') : null) }, allow: () => {}, ask: async () => false, ...deps }, () => (clock.t += clock.step)));
   await new Promise((r) => s.listen(0, '127.0.0.1', r));
   return { base: `http://127.0.0.1:${s.address().port}`, close: () => s.close() };
 };
@@ -29,7 +29,7 @@ test('a device is allowed once by the user, with the same digits on both sides, 
   answer('look');
   await soon();
   assert.strictEqual((await d.say({ do: 'pair' })).state, 'allowed');
-  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false, mayChat: false, mayWrite: false });
+  assert.deepStrictEqual(await d.say({ do: 'monitor' }), { v: 2, phase: 'writing', mayAnswer: false, mayChat: false, mayWrite: false, mayControl: false, at: { home: [], away: '' } });
   assert.strictEqual((await d.say({ do: 'picture', name: 'a.png' })).toString(), 'JPEG');
   assert.ok((await d.say({ do: 'picture', name: '../x' })).error);
   assert.deepStrictEqual([await d.say({ do: 'update' }), (await d.say({ do: 'update', at: 0 })).toString(), (await d.say({ do: 'update', at: 9 })).error], [{ version: '9.9.9' }, 'NRO', 'begin the update anew']);
@@ -37,6 +37,9 @@ test('a device is allowed once by the user, with the same digits on both sides, 
   assert.ok((await d.say({ do: 'chat' })).error, 'the chat is another permission');
   assert.ok((await d.say({ do: 'message', id: 'c', mid: '1', text: 'hi' })).error, 'so is writing');
   devices[0].chat = true;
+  assert.ok((await d.say({ do: 'control', op: 'stop', id: 'c' })).error, 'and steering');
+  devices[0].control = true;
+  assert.strictEqual((await d.say({ do: 'control', op: 'stop', id: 'c' })).got.op, 'stop');
   devices[0].write = true;
   assert.deepStrictEqual((await d.say({ do: 'message', id: 'c', mid: '1', text: 'hi' })).got, { id: 'c', mid: '1', text: 'hi', device: 'Switchb' });
   const chat = await d.say({ do: 'chat' });

@@ -355,7 +355,7 @@
 
       <div class="section-title">Remote sessions</div>
       <label class="check"><input type="checkbox" id="s-share-enabled" /> Show the monitor on other devices on this network (for example the QWS Monitor app on a Nintendo Switch)</label>
-      <div class="hint">They see the monitor, the plan and the pictures of the task, no files. Where you allow it for a device, it also shows the chat on screen here (without secrets and thinking), answers Qwen's questions and approves steps (risky ones only if you tick that too), or writes to Qwen. Each new device asks here once. Windows may ask whether QWS may use the network: allow it for private networks.</div>
+      <div class="hint">They see the monitor, the plan and the pictures of the task, no files. Where you allow it for a device, it also shows the chat on screen here (without secrets and thinking), answers Qwen's questions and approves steps (risky ones only if you tick that too), writes to Qwen, or steers: stops it, changes chats, opens and makes projects. Over Tailscale it works away from home too: open the app on the device, and it finds this PC by its Tailscale address. Each new device asks here once. Windows may ask whether QWS may use the network: allow it for private networks.</div>
       <div id="s-share-devices"></div>
       <div class="hint">See and drive this app's conversations from your other PCs (and theirs from here). Pair over your own network — e.g. Tailscale. <b>The pairing code is a password:</b> whoever has it can run this PC's agent with this PC's approval settings.</div>
       <label class="check"><input type="checkbox" id="s-remote-enabled" /> Allow other devices to view and drive this app's sessions</label>
@@ -601,6 +601,7 @@
   <script src="pictures.js"></script>
   <script src="deviceask.js"></script>
   <script src="devicechat.js"></script>
+  <script src="devicecontrol.js"></script>
   <script src="blenderctl.js"></script>
   <script src="skillscan.js"></script>
   <script src="folderhints.js"></script>

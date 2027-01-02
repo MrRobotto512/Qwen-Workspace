@@ -441,10 +441,11 @@ function ghCard(title, fields, confirmLabel, onConfirm) {
 }
 
 // Runs a gh command with the terminal visible, returning the result.
-async function runGh(cmd, timeoutMs = 120_000) {
+// `inside`: only while this folder is the open one.
+async function runGh(cmd, timeoutMs = 120_000, inside = null) {
   showTerminal(true, false);
   termWrite(`\n❯ ${cmd}\n`, 'term-cmd');
-  const r = await api.runCommand(cmd, timeoutMs);
+  const r = await api.runCommand(cmd, timeoutMs, null, inside ? { inside } : undefined);
   termWrite(`[exit code ${r.code}]\n`, 'term-exit');
   return r;
 }

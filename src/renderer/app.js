@@ -183,6 +183,7 @@ function renderAll() {
 async function openWorkspace(dir, silent) {
   const running = [...state.convs.values()].filter((c) => c.busy);
   if (running.length && !confirm(`${running.length} task${running.length === 1 ? ' is' : 's are'} still running in this folder. Stop and switch folders?`)) return;
+  if (!silent && state.tabs.some(isDirty) && !confirm('Open files have unsaved changes. Switch folders and lose them?')) return;
   running.forEach((c) => stopChat(c));
   const ws = await api.setWorkspace(dir);
   if (!ws) {

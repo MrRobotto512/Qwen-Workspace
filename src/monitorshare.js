@@ -22,6 +22,14 @@ function isNear(address) {
   const a = String(address || '').replace(/^::ffff:/, '').toLowerCase();
   return /^(?:127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(a) || a === '::1' || /^f[cd][0-9a-f]{2}:|^fe80:/.test(a);
 }
+// Where a device finds this PC: at home, and over Tailscale from anywhere. Virtual networks of
+// Docker, WSL and the like are left out by their names.
+function ownAddresses(nets) {
+  const all = Object.entries(nets || {}).flatMap(([name, l]) => (l || []).filter((a) => (a.family === 'IPv4' || a.family === 4) && !a.internal).map((a) => ({ name, ip: a.address })));
+  const tail = all.find((a) => /^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(a.ip));
+  const home = all.filter((a) => a !== tail && isNear(a.ip) && !/^169\./.test(a.ip) && !/docker|veth|vethernet|wsl|virtualbox|vmware|hyper-v|^br-/i.test(a.name)).map((a) => a.ip);
+  return { home: home.slice(0, 3), away: tail?.ip || '' };
+}
 const cleanName = (s) => String(s || '').replace(/[^\p{L}\p{N} ._'()-]/gu, '').trim().slice(0, 40) || 'A device';
 // Texts as every JSON reader takes them: no half characters, no control characters.
 const clean = (_k, v) => (typeof v === 'string' ? v.toWellFormed().replace(/[\0-\x08\x0b-\x1f\x7f]/g, '') : v);
@@ -34,7 +42,8 @@ const readAll = (req, limit) => new Promise((resolve, reject) => {
 });
 
 // deps: { privateKey(), devices(): [{ id, name, answer }], allow({ id, name, answer }), ask({ name, pin }): Promise<'look'|'answer'|false>,
-//         chat(): Promise<{ id, title, entries }>, message({ id, mid, text, device }): Promise<object>, update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
+//         chat(): Promise<{ id, title, entries }>, message({ id, mid, text, device }): Promise<object>,
+//         control({ op, id, name, github, device }): Promise<object>, addresses(): { home, away }, update: { offer(), chunk(at) } (switchapp.js), snapshot(): Promise<object>, picture(name): Promise<Buffer|null>, answer({ id, value, device }): Promise<object>, name(): string }
 function createHandler(deps, now = Date.now) {
   const link = createLink({ privateKey: deps.privateKey, known: (id) => deps.devices().some((d) => d.id === id), now });
   let pending = null; // { id, pin }: one question to the user at a time
@@ -67,10 +76,11 @@ function createHandler(deps, now = Date.now) {
       if (all.ask?.warn && !device.risky) all.ask = { ...all.ask, onPC: 'This could delete, overwrite or start something. Decide on the PC, or let this device allow risky steps in QWS (Settings, Remote sessions).' };
       // Who may not answer learns only that there is a question.
       if (all.ask && !device.answer) all.ask = { id: all.ask.id };
-      return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write };
+      return { ...all, mayAnswer: !!device.answer, mayChat: !!device.chat, mayWrite: !!device.write, mayControl: !!device.control, at: deps.addresses() };
     }
     if (msg.do === 'picture') return (await deps.picture(String(msg.name || ''))) || { error: 'This picture is gone' };
     if (msg.do === 'message') return device.write ? deps.message({ id: String(msg.id || ''), mid: String(msg.mid || '').slice(0, 40), text: String(msg.text || ''), device: device.name }) : { error: 'This device may not write' };
+    if (msg.do === 'control') return device.control ? deps.control({ op: String(msg.op || ''), id: String(msg.id || ''), name: String(msg.name || '').slice(0, 200), github: String(msg.github || ''), device: device.name }) : { error: 'This device may not steer QWS' };
     if (msg.do === 'chat') {
       if (!device.chat) return { error: 'This device may not show the chat' };
       const chat = await deps.chat();
@@ -134,4 +144,4 @@ function sync(settings, deps, { port = PORT, log = () => {} } = {}) {
 }
 const state = () => ({ running: !!server, port: PORT, problem });
 
-module.exports = { PORT, ASK, isNear, cleanName, createHandler, sync, stop, state };
+module.exports = { PORT, ASK, isNear, ownAddresses, cleanName, createHandler, sync, stop, state };
